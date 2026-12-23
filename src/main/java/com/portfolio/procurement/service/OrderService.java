@@ -42,19 +42,23 @@ public class OrderService {
         this.auditService = auditService;
     }
 
+    public record CreateOrderResult(PurchaseOrder order, boolean created) {
+    }
+
     @Transactional
-    public PurchaseOrder createOrder(String idempotencyKey, CreateOrderRequest request) {
+    public CreateOrderResult createOrder(String idempotencyKey, CreateOrderRequest request) {
         String requestHash = idempotencyService.computeHash(request);
         Optional<IdempotencyKeyRecord> existing = idempotencyService.findAndValidate(idempotencyKey, requestHash);
         if (existing.isPresent()) {
-            return orderRepository.findById(existing.get().getPurchaseOrderId())
+            PurchaseOrder found = orderRepository.findById(existing.get().getPurchaseOrderId())
                     .orElseThrow(() -> new ResourceNotFoundException("Pedido associado a chave nao encontrado"));
+            return new CreateOrderResult(found, false);
         }
 
         Supplier supplier = supplierRepository.findById(request.supplierId())
                 .orElseThrow(() -> new ResourceNotFoundException("Fornecedor nao encontrado: " + request.supplierId()));
 
-        Budget budget = budgetRepository.findByDepartmentIgnoreCase(PolicyService.ALLOWED_DEPARTMENT)
+        Budget budget = budgetRepository.findByDepartmentForUpdate(PolicyService.ALLOWED_DEPARTMENT)
                 .orElseThrow(() -> new ResourceNotFoundException("Orcamento do departamento TI nao encontrado"));
 
         PolicyService.PolicyDecision decision = policyService.evaluate(
@@ -91,7 +95,7 @@ public class OrderService {
                 request.completionTokens() != null ? request.completionTokens() : 0,
                 request.estimatedCostUsd() != null ? request.estimatedCostUsd() : BigDecimal.ZERO);
 
-        return saved;
+        return new CreateOrderResult(saved, true);
     }
 
     @Transactional
@@ -111,7 +115,7 @@ public class OrderService {
         }
 
         if (request.approved()) {
-            Budget budget = budgetRepository.findByDepartmentIgnoreCase(PolicyService.ALLOWED_DEPARTMENT)
+            Budget budget = budgetRepository.findByDepartmentForUpdate(PolicyService.ALLOWED_DEPARTMENT)
                     .orElseThrow(() -> new ResourceNotFoundException("Orcamento do departamento TI nao encontrado"));
 
             if (order.getTotalAmount().compareTo(budget.getAvailableBudget()) > 0) {

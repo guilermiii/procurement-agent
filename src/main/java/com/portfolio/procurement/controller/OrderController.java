@@ -34,8 +34,9 @@ public class OrderController {
     public ResponseEntity<OrderResponse> createOrder(
             @RequestHeader("Idempotency-Key") @NotBlank String idempotencyKey,
             @Valid @RequestBody CreateOrderRequest request) {
-        PurchaseOrder order = orderService.createOrder(idempotencyKey, request);
-        return ResponseEntity.status(HttpStatus.CREATED).body(OrderResponse.from(order));
+        OrderService.CreateOrderResult result = orderService.createOrder(idempotencyKey, request);
+        HttpStatus status = result.created() ? HttpStatus.CREATED : HttpStatus.OK;
+        return ResponseEntity.status(status).body(OrderResponse.from(result.order()));
     }
 
     @GetMapping("/{id}")

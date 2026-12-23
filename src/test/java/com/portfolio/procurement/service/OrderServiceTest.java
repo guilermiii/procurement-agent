@@ -60,9 +60,10 @@ class OrderServiceTest {
                 .thenReturn(Optional.of(new IdempotencyKeyRecord("key-1", "hash-1", 10L, 201)));
         when(orderRepository.findById(10L)).thenReturn(Optional.of(existing));
 
-        PurchaseOrder result = orderService.createOrder("key-1", req);
+        OrderService.CreateOrderResult result = orderService.createOrder("key-1", req);
 
-        assertThat(result).isSameAs(existing);
+        assertThat(result.created()).isFalse();
+        assertThat(result.order()).isSameAs(existing);
         verify(orderRepository, never()).save(any());
         verify(budgetRepository, never()).save(any());
     }
@@ -88,7 +89,7 @@ class OrderServiceTest {
         ApprovalDecisionRequest approveReq = new ApprovalDecisionRequest("gestor", true, "Aprovado");
 
         when(orderRepository.findById(1L)).thenReturn(Optional.of(order));
-        when(budgetRepository.findByDepartmentIgnoreCase("TI")).thenReturn(Optional.of(budget));
+        when(budgetRepository.findByDepartmentForUpdate("TI")).thenReturn(Optional.of(budget));
         when(orderRepository.save(any(PurchaseOrder.class))).thenAnswer(inv -> inv.getArgument(0));
 
         PurchaseOrder first = orderService.decideApproval(1L, approveReq);
@@ -114,13 +115,14 @@ class OrderServiceTest {
         when(idempotencyService.computeHash(req)).thenReturn("hash-3");
         when(idempotencyService.findAndValidate("key-3", "hash-3")).thenReturn(Optional.empty());
         when(supplierRepository.findById(1L)).thenReturn(Optional.of(supplier));
-        when(budgetRepository.findByDepartmentIgnoreCase("TI")).thenReturn(Optional.of(budget));
+        when(budgetRepository.findByDepartmentForUpdate("TI")).thenReturn(Optional.of(budget));
         when(orderRepository.save(any(PurchaseOrder.class))).thenAnswer(inv -> inv.getArgument(0));
 
-        PurchaseOrder result = orderService.createOrder("key-3", req);
+        OrderService.CreateOrderResult result = orderService.createOrder("key-3", req);
 
-        assertThat(result.getStatus()).isEqualTo(OrderStatus.APPROVED);
-        assertThat(result.isBudgetDebited()).isTrue();
+        assertThat(result.created()).isTrue();
+        assertThat(result.order().getStatus()).isEqualTo(OrderStatus.APPROVED);
+        assertThat(result.order().isBudgetDebited()).isTrue();
         assertThat(budget.getAvailableBudget()).isEqualByComparingTo("9700.00");
         verify(auditService).record(any(), eq("gui"), any(), eq("APPROVED"), eq("AUTO_APPROVAL_UP_TO_500"),
                 eq("menor preco"), eq(100), eq(40), eq(new BigDecimal("0.0002")));

@@ -1,0 +1,58 @@
+package com.portfolio.procurement.service;
+
+import com.portfolio.procurement.dto.CreateOrderRequest;
+import com.portfolio.procurement.model.IdempotencyKeyRecord;
+import com.portfolio.procurement.repository.IdempotencyKeyRepository;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.math.BigDecimal;
+import java.util.Optional;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+class IdempotencyServiceTest {
+
+    @Mock
+    private IdempotencyKeyRepository idempotencyKeyRepository;
+
+    @InjectMocks
+    private IdempotencyService idempotencyService;
+
+    @Test
+    void shouldProduceSameHashRegardlessOfFormattingOrScale() {
+        CreateOrderRequest req1 = new CreateOrderRequest(
+                "gui", "ti", "Mouse Sem Fio", 2, 1L, new BigDecimal("300.00"), "a", 0, 0, BigDecimal.ZERO);
+        CreateOrderRequest req2 = new CreateOrderRequest(
+                " gui ", "TI", " mouse sem fio ", 2, 1L, new BigDecimal("300"), "b", 10, 5, BigDecimal.ONE);
+
+        assertThat(idempotencyService.computeHash(req1))
+                .isEqualTo(idempotencyService.computeHash(req2))
+                .hasSize(64);
+    }
+
+    @Test
+    void shouldReturnExistingRecordWhenHashMatches() {
+        IdempotencyKeyRecord record = new IdempotencyKeyRecord("key-1", "abc123", 10L, 201);
+        when(idempotencyKeyRepository.findById("key-1")).thenReturn(Optional.of(record));
+
+        assertThat(idempotencyService.findAndValidate("key-1", "abc123"))
+                .contains(record);
+    }
+
+    @Test
+    void shouldThrowConflictWhenHashDiffers() {
+        IdempotencyKeyRecord record = new IdempotencyKeyRecord("key-1", "abc123", 10L, 201);
+        when(idempotencyKeyRepository.findById("key-1")).thenReturn(Optional.of(record));
+
+        assertThatThrownBy(() -> idempotencyService.findAndValidate("key-1", "different"))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("payload diferente");
+    }
+}
