@@ -7,7 +7,9 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import java.util.List;
 
 public interface QuoteRepository extends JpaRepository<Quote, Long> {
-    List<Quote> findTop3ByItemNameIgnoreCaseAndSupplierStatusOrderByUnitPriceAsc(
+    List<Quote> findTop3ByItemNameIgnoreCaseAndSupplierStatusOrderByUnitPriceAscDeliveryDaysAsc(
             String itemName,
             SupplierStatus status);
+
+    long countByItemNameIgnoreCaseAndSupplierStatus(String itemName, SupplierStatus status);
 }

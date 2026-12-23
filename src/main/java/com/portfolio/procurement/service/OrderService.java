@@ -7,8 +7,10 @@ import com.portfolio.procurement.model.IdempotencyKeyRecord;
 import com.portfolio.procurement.model.OrderStatus;
 import com.portfolio.procurement.model.PurchaseOrder;
 import com.portfolio.procurement.model.Supplier;
+import com.portfolio.procurement.model.SupplierStatus;
 import com.portfolio.procurement.repository.BudgetRepository;
 import com.portfolio.procurement.repository.PurchaseOrderRepository;
+import com.portfolio.procurement.repository.QuoteRepository;
 import com.portfolio.procurement.repository.SupplierRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -23,6 +25,7 @@ public class OrderService {
     private final PurchaseOrderRepository orderRepository;
     private final SupplierRepository supplierRepository;
     private final BudgetRepository budgetRepository;
+    private final QuoteRepository quoteRepository;
     private final PolicyService policyService;
     private final IdempotencyService idempotencyService;
     private final AuditService auditService;
@@ -31,12 +34,14 @@ public class OrderService {
             PurchaseOrderRepository orderRepository,
             SupplierRepository supplierRepository,
             BudgetRepository budgetRepository,
+            QuoteRepository quoteRepository,
             PolicyService policyService,
             IdempotencyService idempotencyService,
             AuditService auditService) {
         this.orderRepository = orderRepository;
         this.supplierRepository = supplierRepository;
         this.budgetRepository = budgetRepository;
+        this.quoteRepository = quoteRepository;
         this.policyService = policyService;
         this.idempotencyService = idempotencyService;
         this.auditService = auditService;
@@ -61,8 +66,11 @@ public class OrderService {
         Budget budget = budgetRepository.findByDepartmentForUpdate(PolicyService.ALLOWED_DEPARTMENT)
                 .orElseThrow(() -> new ResourceNotFoundException("Orcamento do departamento TI nao encontrado"));
 
+        long activeQuotesCount = quoteRepository
+                .countByItemNameIgnoreCaseAndSupplierStatus(request.itemName(), SupplierStatus.ACTIVE);
+
         PolicyService.PolicyDecision decision = policyService.evaluate(
-                request.department(), supplier, budget, request.totalAmount());
+                request.department(), supplier, budget, request.totalAmount(), request.quantity(), activeQuotesCount);
 
         PurchaseOrder order = new PurchaseOrder(
                 idempotencyKey,

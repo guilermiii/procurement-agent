@@ -49,7 +49,8 @@ public class ProcurementTools {
     public List<QuoteSummary> listQuotesForItem(
             @ToolParam(description = "Nome do item a cotar") String itemName) {
         List<Quote> quotes = quoteRepository
-                .findTop3ByItemNameIgnoreCaseAndSupplierStatusOrderByUnitPriceAsc(itemName, SupplierStatus.ACTIVE);
+                .findTop3ByItemNameIgnoreCaseAndSupplierStatusOrderByUnitPriceAscDeliveryDaysAsc(
+                        itemName, SupplierStatus.ACTIVE);
         return quotes.stream()
                 .map(q -> new QuoteSummary(
                         q.getSupplier().getId(),
