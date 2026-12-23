@@ -1,0 +1,56 @@
+package com.portfolio.procurement.service;
+
+import com.portfolio.procurement.model.AuditLog;
+import com.portfolio.procurement.repository.AuditLogRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+
+import java.math.BigDecimal;
+import java.util.List;
+
+@Service
+public class AuditService {
+
+    private static final Logger log = LoggerFactory.getLogger(AuditService.class);
+
+    private final AuditLogRepository auditLogRepository;
+
+    public AuditService(AuditLogRepository auditLogRepository) {
+        this.auditLogRepository = auditLogRepository;
+    }
+
+    public AuditLog record(
+            Long purchaseOrderId,
+            String requester,
+            Long supplierId,
+            String decision,
+            String ruleTriggered,
+            String agentJustification,
+            int promptTokens,
+            int completionTokens,
+            BigDecimal estimatedCostUsd) {
+        AuditLog entry = new AuditLog(
+                purchaseOrderId,
+                requester,
+                supplierId,
+                decision,
+                ruleTriggered,
+                agentJustification,
+                promptTokens,
+                completionTokens,
+                estimatedCostUsd);
+        AuditLog saved = auditLogRepository.save(entry);
+        log.info("Audit recorded orderId={} decision={} rule={} tokens={}/{} cost={}",
+                purchaseOrderId, decision, ruleTriggered, promptTokens, completionTokens, saved.getEstimatedCostUsd());
+        return saved;
+    }
+
+    public List<AuditLog> findByOrderId(Long purchaseOrderId) {
+        return auditLogRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(purchaseOrderId);
+    }
+
+    public List<AuditLog> findAll() {
+        return auditLogRepository.findAll();
+    }
+}
