@@ -1,0 +1,17 @@
+package com.portfolio.procurement.evals;
+
+import com.fasterxml.jackson.annotation.JsonProperty;
+
+import java.math.BigDecimal;
+
+public record GoldenDatasetEntry(
+        String id,
+        String categoria,
+        String pedido,
+        String departamento,
+        @JsonProperty("saldo_ti") BigDecimal saldoTi,
+        @JsonProperty("status_esperado") String statusEsperado,
+        @JsonProperty("exige_aprovacao_humana") boolean exigeAprovacaoHumana,
+        String observacao
+) {
+}

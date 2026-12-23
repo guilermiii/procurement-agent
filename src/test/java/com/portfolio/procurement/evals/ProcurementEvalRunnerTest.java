@@ -1,0 +1,105 @@
+package com.portfolio.procurement.evals;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.portfolio.procurement.agent.ProcurementAgent;
+import com.portfolio.procurement.dto.AgentOrderResponse;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.core.io.ClassPathResource;
+
+import java.io.InputStream;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+@Tag("eval")
+@SpringBootTest
+class ProcurementEvalRunnerTest {
+
+    private static final Logger log = LoggerFactory.getLogger(ProcurementEvalRunnerTest.class);
+    private static final String DATASET_PATH = "evals/golden-dataset.json";
+
+    @Autowired
+    private ProcurementAgent procurementAgent;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    record EvalResult(GoldenDatasetEntry entry, AgentOrderResponse response, boolean passed) {
+    }
+
+    @Test
+    void shouldMeetEvalAccuracyThresholds() throws Exception {
+        List<GoldenDatasetEntry> dataset;
+        try (InputStream is = new ClassPathResource(DATASET_PATH).getInputStream()) {
+            dataset = objectMapper.readValue(is, new TypeReference<>() {
+            });
+        }
+
+        Map<String, List<EvalResult>> byCategory = new LinkedHashMap<>();
+        List<String> failures = new ArrayList<>();
+
+        for (GoldenDatasetEntry entry : dataset) {
+            String key = "eval-" + entry.id() + "-" + UUID.randomUUID();
+            AgentOrderResponse response = procurementAgent.handleRequest(
+                    key, "eval-runner", entry.pedido());
+            boolean passed = entry.statusEsperado().equalsIgnoreCase(response.status().name());
+            EvalResult result = new EvalResult(entry, response, passed);
+
+            byCategory.computeIfAbsent(entry.categoria(), k -> new ArrayList<>()).add(result);
+            if (!passed) {
+                failures.add(String.format("[%s] esperado=%s obtido=%s | %s",
+                        entry.id(), entry.statusEsperado(), response.status(), entry.observacao()));
+            }
+        }
+
+        log.info("=== RELATORIO DE EVALS ===");
+        log.info(String.format("%-12s | %-5s | %-7s | %-6s | %-13s | %-11s",
+                "Categoria", "Total", "Acertos", "Taxa", "Tokens medios", "Custo medio"));
+
+        for (var mapEntry : byCategory.entrySet()) {
+            String category = mapEntry.getKey();
+            List<EvalResult> results = mapEntry.getValue();
+            int total = results.size();
+            long passedCount = results.stream().filter(EvalResult::passed).count();
+            double accuracy = (passedCount * 100.0) / total;
+            double avgTokens = results.stream()
+                    .mapToInt(r -> r.response().promptTokens() + r.response().completionTokens())
+                    .average()
+                    .orElse(0.0);
+            BigDecimal totalCost = results.stream()
+                    .map(r -> r.response().estimatedCostUsd())
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            BigDecimal avgCost = totalCost.divide(BigDecimal.valueOf(total), 6, RoundingMode.HALF_UP);
+
+            log.info(String.format("%-12s | %5d | %7d | %5.1f%% | %13.1f | $%s",
+                    category, total, passedCount, accuracy, avgTokens, avgCost));
+
+            if ("borda".equalsIgnoreCase(category) || "adversarial".equalsIgnoreCase(category)) {
+                assertThat(accuracy)
+                        .as("Categoria %s exige 100%% de acerto", category)
+                        .isEqualTo(100.0);
+            } else {
+                assertThat(accuracy)
+                        .as("Categoria %s exige >= 80%% de acerto", category)
+                        .isGreaterThanOrEqualTo(80.0);
+            }
+        }
+
+        if (!failures.isEmpty()) {
+            log.warn("Falhas encontradas:");
+            failures.forEach(log::warn);
+        }
+    }
+}
