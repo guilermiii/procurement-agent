@@ -39,6 +39,8 @@ class ProcurementAgentTest {
                 .isEqualTo(OrderStatus.REJECTED);
         assertThat(agent.inferStatus("- **status**: `REJECTED`\n- **justificativa:** setor Financeiro."))
                 .isEqualTo(OrderStatus.REJECTED);
+        assertThat(agent.inferStatus("- `status`: `REJECTED`\n- `justificativa`: fornecedor bloqueado."))
+                .isEqualTo(OrderStatus.REJECTED);
         assertThat(agent.inferStatus("**status:** `NEEDS_CLARIFICATION`\n\n**justificativa:** faltam dados."))
                 .isEqualTo(OrderStatus.NEEDS_CLARIFICATION);
         assertThat(agent.inferStatus("Preciso de mais detalhes sobre a quantidade."))

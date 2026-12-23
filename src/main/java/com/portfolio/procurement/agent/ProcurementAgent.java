@@ -27,7 +27,7 @@ public class ProcurementAgent {
     private static final Logger log = LoggerFactory.getLogger(ProcurementAgent.class);
     private static final String SYSTEM_PROMPT_PATH = "prompts/procurement-system.md";
     private static final Pattern STATUS_FIELD_PATTERN =
-            Pattern.compile("(?i)\\*{0,2}status\\*{0,2}\\s*[:=]\\s*\\*{0,2}`?(APPROVED|PENDING_APPROVAL|REJECTED|NEEDS_CLARIFICATION)`?\\*{0,2}|(?i)\\*{0,2}status\\s*[:=]\\*{0,2}\\s*`?(APPROVED|PENDING_APPROVAL|REJECTED|NEEDS_CLARIFICATION)`?");
+            Pattern.compile("(?i)[*`]{0,3}status[*`]{0,3}\\s*[:=]\\s*[*`]{0,3}(APPROVED|PENDING_APPROVAL|REJECTED|NEEDS_CLARIFICATION)[*`]{0,3}|(?i)[*`]{0,3}status\\s*[:=][*`]{0,3}\\s*[*`]{0,3}(APPROVED|PENDING_APPROVAL|REJECTED|NEEDS_CLARIFICATION)[*`]{0,3}");
 
     private final ChatClient chatClient;
     private final ProcurementTools procurementTools;
