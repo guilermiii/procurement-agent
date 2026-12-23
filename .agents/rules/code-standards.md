@@ -1,0 +1,27 @@
+# Padrões de Código e Projeto — Procurement Agent
+
+## 1. Tratamento de Erros Global
+- Usar `@RestControllerAdvice` com `ProblemDetail` (nativo do Spring Boot 3) ou `record ErrorResponse` padronizado.
+- Mapeamento HTTP:
+  - `400 Bad Request` — validação/entrada inválida.
+  - `404 Not Found` — recurso inexistente.
+  - `409 Conflict` — conflito de `Idempotency-Key` ou transição de status inválida.
+  - `422 Unprocessable Entity` — regra de negócio violada (ex.: orçamento insuficiente, fornecedor bloqueado).
+
+## 2. API, DTOs e Valores Monetários
+- Nunca expor entidades JPA diretamente no `controller/`.
+- Usar `record` para Request/Response DTOs com Bean Validation (`@NotBlank`, `@NotNull`, `@Positive`).
+- Valores monetários sempre em `BigDecimal` (nunca `double`/`float`).
+
+## 3. Logs e Auditoria
+- Proibido usar `System.out.println`; usar SLF4J (`LoggerFactory.getLogger(...)`).
+- Toda decisão do agente ou aprovação/rejeição humana grava em `audit_logs` com `purchaseOrderId` e `ruleTriggered`.
+
+## 4. Agente de IA (`agent/`)
+- *System prompt* em `src/main/resources/prompts/`, nunca em string longa hardcoded no Java.
+- *Tools* nunca alteram o banco diretamente — sempre chamam um `service/` (onde vivem as regras determinísticas).
+- Registrar `prompt_tokens`, `completion_tokens` e custo estimado em toda execução do agente.
+
+## 5. Git e Higiene
+- Commits no padrão Conventional Commits (`feat:`, `fix:`, `docs:`, `test:`, `chore:`).
+- Nunca commitar `target/`, `.env*`, segredos ou arquivos de IDE.
