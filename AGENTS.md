@@ -20,12 +20,15 @@ Agente de compras corporativas com IA, regras de negócio determinísticas, apro
 
 ## Invariantes Rápidas (Não Quebrar)
 - Regras de dinheiro, alçada e fornecedor vivem em `service/` (determinístico), nunca apenas no prompt.
+- Fronteira do LLM (*untrusted*): nunca expor identidade, `Idempotency-Key` ou valores financeiros calculados como `@ToolParam` do modelo, nem derivar status transacional de texto livre do LLM.
 - Nunca expor entidade JPA no `controller/`; usar `record` + `BigDecimal`.
 - Toda decisão ou aprovação grava em `audit_logs` com tokens e custo estimado.
+- Nunca editar migrations Flyway já existentes (volume local persistente valida checksum); evoluir sempre via nova migration `Vn+1`.
 - Sem Lombok e sem `System.out.println` (usar SLF4J).
 
 ## Rules e Referências Obrigatórias
-- Regras de negócio: `.agents/rules/business-rules.md`
+- Regras de negócio vigentes: `.agents/rules/business-rules.md`
+- Precedência em evolução: specs aprovadas em `docs/` guiam novos slices verticais (implementar e validar **1 slice por vez** com testes verdes) e prevalecem durante a mudança; sincronize `.agents/rules/business-rules.md` no mesmo slice que alterar uma regra.
 - Padrões de código e projeto: `.agents/rules/code-standards.md`
 - Estratégia de testes e critérios de evals: `.agents/rules/testing-strategy.md`
 - Golden dataset: `src/test/resources/evals/golden-dataset.json`
@@ -34,4 +37,4 @@ Agente de compras corporativas com IA, regras de negócio determinísticas, apro
 - Subir banco: `docker compose up -d --wait`
 - Build: `mvn package -DskipTests`
 - Testes sem LLM (custo zero): `mvn test -DexcludedGroups=eval`
-- Evals com LLM: `mvn test -Dgroups=eval`
+- Evals com LLM (Maven não lê `.env` sozinho; não rodar em loop no TDD — executar apenas ao fechar mudanças de prompt/agente/regras): `set -a && source .env && set +a && mvn test -Dgroups=eval`
