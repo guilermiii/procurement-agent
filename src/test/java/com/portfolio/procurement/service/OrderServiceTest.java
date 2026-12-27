@@ -10,6 +10,7 @@ import com.portfolio.procurement.model.Supplier;
 import com.portfolio.procurement.model.SupplierStatus;
 import com.portfolio.procurement.repository.BudgetRepository;
 import com.portfolio.procurement.repository.PurchaseOrderRepository;
+import com.portfolio.procurement.repository.QuoteRepository;
 import com.portfolio.procurement.repository.SupplierRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -38,6 +39,8 @@ class OrderServiceTest {
     private SupplierRepository supplierRepository;
     @Mock
     private BudgetRepository budgetRepository;
+    @Mock
+    private QuoteRepository quoteRepository;
     @Spy
     private PolicyService policyService = new PolicyService();
     @Mock
@@ -108,7 +111,7 @@ class OrderServiceTest {
     @Test
     void shouldAutoApproveAndDebitBudgetForOrderUpTo500() {
         CreateOrderRequest req = new CreateOrderRequest(
-                "gui", "TI", "Mouse", 2, 1L, new BigDecimal("300.00"), "menor preco", 100, 40, new BigDecimal("0.0002"));
+                "gui", "TI", "Mouse", 1, 1L, new BigDecimal("300.00"), "menor preco", 100, 40, new BigDecimal("0.0002"));
         Supplier supplier = new Supplier("TechCorp", SupplierStatus.ACTIVE);
         Budget budget = new Budget("TI", new BigDecimal("10000.00"));
 
@@ -116,6 +119,7 @@ class OrderServiceTest {
         when(idempotencyService.findAndValidate("key-3", "hash-3")).thenReturn(Optional.empty());
         when(supplierRepository.findById(1L)).thenReturn(Optional.of(supplier));
         when(budgetRepository.findByDepartmentForUpdate("TI")).thenReturn(Optional.of(budget));
+        when(quoteRepository.countByItemNameIgnoreCaseAndSupplierStatus("Mouse", SupplierStatus.ACTIVE)).thenReturn(3L);
         when(orderRepository.save(any(PurchaseOrder.class))).thenAnswer(inv -> inv.getArgument(0));
 
         OrderService.CreateOrderResult result = orderService.createOrder("key-3", req);

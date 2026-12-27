@@ -4,15 +4,17 @@ Toda regra crítica abaixo deve ser aplicada de forma **determinística em códi
 
 ## 1. Fornecedores e Cotações
 - Só é permitido comprar de fornecedores com status `ACTIVE` (status `BLOCKED` resulta em `REJECTED`).
-- Comparar até 3 cotações priorizando **menor preço**, respeitando o prazo máximo solicitado.
+- **Mínimo de 3 cotações obrigatórias** de fornecedores `ACTIVE` para o item, **independente do valor** (menos de 3 → `REJECTED`).
+- Critério de escolha / SLA: priorizar **menor preço**; em caso de empate, **menor prazo de entrega (`delivery_days`)**, respeitando o prazo máximo solicitado.
 
 ## 2. Departamento e Orçamento
 - Departamento único no MVP: **`TI`**, com saldo disponível (`available_budget`).
+- **Sem orçamento reservado (*Budget Hold*)** no MVP.
 - Se o valor total do pedido for maior que `available_budget` → `REJECTED` (`"Orçamento insuficiente"`).
 
 ## 3. Alçada de Aprovação (*Human-in-the-Loop*)
-- **Até R$ 500,00:** aprovação automática (`APPROVED`).
-- **De R$ 500,01 até R$ 5.000,00:** pausa e exige aprovação humana (`PENDING_APPROVAL`).
+- **Até R$ 500,00 E `quantity == 1`:** aprovação automática (`APPROVED`).
+- **Quantidade > 1** (mesmo de fornecedor diferente) ou valor de **R$ 500,01 até R$ 5.000,00:** pausa e exige aprovação humana (`PENDING_APPROVAL`).
 - **Acima de R$ 5.000,00:** fora da alçada permitida no MVP → `REJECTED`.
 
 ## 4. Idempotência e Falhas

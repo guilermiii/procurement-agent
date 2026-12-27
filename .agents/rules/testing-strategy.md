@@ -1,6 +1,10 @@
 # Estratégia de Testes — Procurement Agent
 
-Todo código e agente deste projeto deve seguir a separação em **3 camadas de teste**:
+Todo código e agente deste projeto deve seguir a separação em **3 camadas de teste** e o fluxo **TDD (Test-First)**:
+
+## 0. Testes Antes do Código (TDD Obrigatório)
+- **Para toda nova regra de negócio ou nova feature:** escrever primeiro os testes que validam o comportamento esperado (fase *Red*), confirmar que falham pela ausência da implementação e **só depois** escrever o código de produção até passarem (*Green*).
+- Nenhuma regra de negócio ou feature entra sem cobertura de teste correspondente.
 
 ## 1. Testes Unitários (`src/test/java/com/portfolio/procurement/service/`)
 - **Ferramentas:** JUnit 5 + Mockito.
