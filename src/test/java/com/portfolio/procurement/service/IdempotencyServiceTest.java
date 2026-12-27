@@ -26,15 +26,26 @@ class IdempotencyServiceTest {
     private IdempotencyService idempotencyService;
 
     @Test
-    void shouldProduceSameHashRegardlessOfFormattingOrScale() {
+    void shouldProduceSameHashRegardlessOfFormattingOrCase() {
         CreateOrderRequest req1 = new CreateOrderRequest(
-                "gui", "ti", "Mouse Sem Fio", 2, 1L, new BigDecimal("300.00"), "a", 0, 0, BigDecimal.ZERO);
+                "gui", "ti", "Mouse Sem Fio", 2, 1L, 5, "a", 0, 0, BigDecimal.ZERO);
         CreateOrderRequest req2 = new CreateOrderRequest(
-                " gui ", "TI", " mouse sem fio ", 2, 1L, new BigDecimal("300"), "b", 10, 5, BigDecimal.ONE);
+                " GUI ", "TI", " mouse sem fio ", 2, 1L, 5, "b", 10, 5, BigDecimal.ONE);
 
         assertThat(idempotencyService.computeHash(req1))
                 .isEqualTo(idempotencyService.computeHash(req2))
                 .hasSize(64);
+    }
+
+    @Test
+    void shouldProduceDifferentHashWhenMaxDeliveryDaysDiffers() {
+        CreateOrderRequest req1 = new CreateOrderRequest(
+                "gui", "TI", "mouse sem fio", 1, null, 3, "a", 0, 0, BigDecimal.ZERO);
+        CreateOrderRequest req2 = new CreateOrderRequest(
+                "gui", "TI", "mouse sem fio", 1, null, 5, "a", 0, 0, BigDecimal.ZERO);
+
+        assertThat(idempotencyService.computeHash(req1))
+                .isNotEqualTo(idempotencyService.computeHash(req2));
     }
 
     @Test

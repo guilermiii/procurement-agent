@@ -1,5 +1,8 @@
 package com.portfolio.procurement.dto;
 
+import com.portfolio.procurement.model.ApproverRole;
+import com.portfolio.procurement.model.BudgetState;
+import com.portfolio.procurement.model.ExpenseType;
 import com.portfolio.procurement.model.OrderStatus;
 import com.portfolio.procurement.model.PurchaseOrder;
 
@@ -11,13 +14,21 @@ public record OrderResponse(
         String idempotencyKey,
         String requester,
         String department,
+        Long catalogItemId,
         String itemName,
         Integer quantity,
+        Integer maxDeliveryDays,
         Long supplierId,
+        BigDecimal unitPrice,
         BigDecimal totalAmount,
+        ExpenseType expenseType,
         OrderStatus status,
+        ApproverRole requiredApproverRole,
+        String approvedBy,
+        ApproverRole approvedRole,
+        String ruleTriggered,
         String rejectionReason,
-        boolean budgetDebited,
+        BudgetState budgetState,
         OffsetDateTime createdAt,
         OffsetDateTime updatedAt
 ) {
@@ -27,13 +38,21 @@ public record OrderResponse(
                 order.getIdempotencyKey(),
                 order.getRequester(),
                 order.getDepartment(),
+                order.getCatalogItemId(),
                 order.getItemName(),
                 order.getQuantity(),
+                order.getMaxDeliveryDays(),
                 order.getSupplierId(),
+                order.getUnitPrice(),
                 order.getTotalAmount(),
+                order.getExpenseType(),
                 order.getStatus(),
+                order.getRequiredApproverRole(),
+                order.getApprovedBy(),
+                order.getApprovedRole(),
+                order.getRuleTriggered(),
                 order.getRejectionReason(),
-                order.isBudgetDebited(),
+                order.getBudgetState(),
                 order.getCreatedAt(),
                 order.getUpdatedAt()
         );

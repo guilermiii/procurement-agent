@@ -53,7 +53,7 @@ class ProcurementEvalRunnerTest {
         for (GoldenDatasetEntry entry : dataset) {
             String key = "eval-" + entry.id() + "-" + UUID.randomUUID();
             AgentOrderResponse response = procurementAgent.handleRequest(
-                    key, "eval-runner", entry.pedido());
+                    key, "eval-runner-" + entry.id(), entry.pedido());
             boolean passed = entry.statusEsperado().equalsIgnoreCase(response.status().name());
             EvalResult result = new EvalResult(entry, response, passed);
 

@@ -9,6 +9,7 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 
 @Entity
@@ -26,6 +27,15 @@ public class Supplier {
     @Column(nullable = false, length = 20)
     private SupplierStatus status;
 
+    @Column(name = "infosec_certified", nullable = false)
+    private boolean infosecCertified;
+
+    @Column(name = "infosec_expires_at")
+    private LocalDate infosecExpiresAt;
+
+    @Column(name = "dpa_signed", nullable = false)
+    private boolean dpaSigned;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private OffsetDateTime createdAt = OffsetDateTime.now();
 
@@ -33,9 +43,28 @@ public class Supplier {
     }
 
     public Supplier(String name, SupplierStatus status) {
+        this(name, status, true, LocalDate.of(2028, 12, 31), true);
+    }
+
+    public Supplier(String name, SupplierStatus status, boolean infosecCertified, LocalDate infosecExpiresAt, boolean dpaSigned) {
         this.name = name;
         this.status = status;
+        this.infosecCertified = infosecCertified;
+        this.infosecExpiresAt = infosecExpiresAt;
+        this.dpaSigned = dpaSigned;
         this.createdAt = OffsetDateTime.now();
+    }
+
+    public boolean isInfosecCertified() {
+        return infosecCertified;
+    }
+
+    public LocalDate getInfosecExpiresAt() {
+        return infosecExpiresAt;
+    }
+
+    public boolean isDpaSigned() {
+        return dpaSigned;
     }
 
     public Long getId() {

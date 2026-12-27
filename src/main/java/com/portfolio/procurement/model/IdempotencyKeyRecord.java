@@ -24,6 +24,9 @@ public class IdempotencyKeyRecord {
     @Column(name = "response_status", nullable = false)
     private Integer responseStatus;
 
+    @Column(name = "response_payload", columnDefinition = "TEXT")
+    private String responsePayload;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private OffsetDateTime createdAt = OffsetDateTime.now();
 
@@ -31,10 +34,20 @@ public class IdempotencyKeyRecord {
     }
 
     public IdempotencyKeyRecord(String idempotencyKey, String requestHash, Long purchaseOrderId, Integer responseStatus) {
+        this(idempotencyKey, requestHash, purchaseOrderId, responseStatus, null);
+    }
+
+    public IdempotencyKeyRecord(
+            String idempotencyKey,
+            String requestHash,
+            Long purchaseOrderId,
+            Integer responseStatus,
+            String responsePayload) {
         this.idempotencyKey = idempotencyKey;
         this.requestHash = requestHash;
         this.purchaseOrderId = purchaseOrderId;
         this.responseStatus = responseStatus;
+        this.responsePayload = responsePayload;
         this.createdAt = OffsetDateTime.now();
     }
 
@@ -52,6 +65,10 @@ public class IdempotencyKeyRecord {
 
     public Integer getResponseStatus() {
         return responseStatus;
+    }
+
+    public String getResponsePayload() {
+        return responsePayload;
     }
 
     public OffsetDateTime getCreatedAt() {

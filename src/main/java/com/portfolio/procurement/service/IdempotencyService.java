@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.Objects;
 import java.util.Optional;
 
 @Service
@@ -29,18 +30,40 @@ public class IdempotencyService {
     }
 
     public IdempotencyKeyRecord save(String key, String requestHash, Long purchaseOrderId, int responseStatus) {
+        return save(key, requestHash, purchaseOrderId, responseStatus, null);
+    }
+
+    public IdempotencyKeyRecord save(
+            String key,
+            String requestHash,
+            Long purchaseOrderId,
+            int responseStatus,
+            String responsePayload) {
         return idempotencyKeyRepository.save(
-                new IdempotencyKeyRecord(key, requestHash, purchaseOrderId, responseStatus));
+                new IdempotencyKeyRecord(key, requestHash, purchaseOrderId, responseStatus, responsePayload));
     }
 
     public String computeHash(CreateOrderRequest request) {
         String canonical = String.join("|",
-                request.requester().trim(),
+                "ORDER",
+                request.requester().trim().toLowerCase(),
                 request.department().trim().toUpperCase(),
                 request.itemName().trim().toLowerCase(),
                 String.valueOf(request.quantity()),
-                String.valueOf(request.supplierId()),
-                request.totalAmount().stripTrailingZeros().toPlainString());
+                Objects.toString(request.supplierId(), "AUTO"),
+                Objects.toString(request.maxDeliveryDays(), "NONE"));
+        return sha256(canonical);
+    }
+
+    public String computeAgentHash(String requester, String message) {
+        String canonical = String.join("|",
+                "AGENT",
+                requester.trim().toLowerCase(),
+                message.trim());
+        return sha256(canonical);
+    }
+
+    private String sha256(String canonical) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] hash = digest.digest(canonical.getBytes(StandardCharsets.UTF_8));

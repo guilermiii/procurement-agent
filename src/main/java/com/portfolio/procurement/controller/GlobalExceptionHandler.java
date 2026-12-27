@@ -2,6 +2,7 @@ package com.portfolio.procurement.controller;
 
 import com.portfolio.procurement.service.ConflictException;
 import com.portfolio.procurement.service.ResourceNotFoundException;
+import com.portfolio.procurement.service.UnprocessableEntityException;
 import jakarta.validation.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
@@ -22,6 +23,13 @@ public class GlobalExceptionHandler {
     @ExceptionHandler({ConflictException.class, DataIntegrityViolationException.class})
     public ProblemDetail handleConflict(Exception ex) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
+    }
+
+    @ExceptionHandler(UnprocessableEntityException.class)
+    public ProblemDetail handleUnprocessable(UnprocessableEntityException ex) {
+        ProblemDetail detail = ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_ENTITY, ex.getMessage());
+        detail.setProperty("ruleTriggered", ex.getRuleTriggered());
+        return detail;
     }
 
     @ExceptionHandler({
