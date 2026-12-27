@@ -29,27 +29,55 @@ public class PurchaseOrder {
     @Column(nullable = false, length = 50)
     private String department;
 
+    @Column(name = "catalog_item_id")
+    private Long catalogItemId;
+
     @Column(name = "item_name", nullable = false, length = 200)
     private String itemName;
 
     @Column(nullable = false)
     private Integer quantity;
 
+    @Column(name = "max_delivery_days")
+    private Integer maxDeliveryDays;
+
     @Column(name = "supplier_id")
     private Long supplierId;
 
-    @Column(name = "total_amount", nullable = false, precision = 12, scale = 2)
+    @Column(name = "unit_price", nullable = false, precision = 14, scale = 2)
+    private BigDecimal unitPrice = BigDecimal.ZERO;
+
+    @Column(name = "total_amount", nullable = false, precision = 14, scale = 2)
     private BigDecimal totalAmount;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "expense_type", length = 20)
+    private ExpenseType expenseType;
 
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 30)
     private OrderStatus status;
 
-    @Column(name = "rejection_reason", length = 255)
+    @Enumerated(EnumType.STRING)
+    @Column(name = "required_approver_role", length = 30)
+    private ApproverRole requiredApproverRole;
+
+    @Column(name = "approved_by", length = 120)
+    private String approvedBy;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "approved_role", length = 30)
+    private ApproverRole approvedRole;
+
+    @Column(name = "rule_triggered", length = 100)
+    private String ruleTriggered;
+
+    @Column(name = "rejection_reason", columnDefinition = "TEXT")
     private String rejectionReason;
 
-    @Column(name = "budget_debited", nullable = false)
-    private boolean budgetDebited;
+    @Enumerated(EnumType.STRING)
+    @Column(name = "budget_state", nullable = false, length = 20)
+    private BudgetState budgetState = BudgetState.NONE;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private OffsetDateTime createdAt = OffsetDateTime.now();
@@ -70,18 +98,43 @@ public class PurchaseOrder {
             BigDecimal totalAmount,
             OrderStatus status,
             String rejectionReason) {
+        this(idempotencyKey, requester, department, null, itemName, quantity, null,
+                supplierId, BigDecimal.ZERO, totalAmount, null, status, null, rejectionReason, OffsetDateTime.now());
+    }
+
+    public PurchaseOrder(
+            String idempotencyKey,
+            String requester,
+            String department,
+            Long catalogItemId,
+            String itemName,
+            Integer quantity,
+            Integer maxDeliveryDays,
+            Long supplierId,
+            BigDecimal unitPrice,
+            BigDecimal totalAmount,
+            ExpenseType expenseType,
+            OrderStatus status,
+            String ruleTriggered,
+            String rejectionReason,
+            OffsetDateTime now) {
         this.idempotencyKey = idempotencyKey;
         this.requester = requester;
         this.department = department;
+        this.catalogItemId = catalogItemId;
         this.itemName = itemName;
         this.quantity = quantity;
+        this.maxDeliveryDays = maxDeliveryDays;
         this.supplierId = supplierId;
-        this.totalAmount = totalAmount;
+        this.unitPrice = unitPrice != null ? unitPrice : BigDecimal.ZERO;
+        this.totalAmount = totalAmount != null ? totalAmount : BigDecimal.ZERO;
+        this.expenseType = expenseType;
         this.status = status;
+        this.ruleTriggered = ruleTriggered;
         this.rejectionReason = rejectionReason;
-        this.budgetDebited = false;
-        this.createdAt = OffsetDateTime.now();
-        this.updatedAt = this.createdAt;
+        this.budgetState = BudgetState.NONE;
+        this.createdAt = now;
+        this.updatedAt = now;
     }
 
     public Long getId() {
@@ -100,6 +153,10 @@ public class PurchaseOrder {
         return department;
     }
 
+    public Long getCatalogItemId() {
+        return catalogItemId;
+    }
+
     public String getItemName() {
         return itemName;
     }
@@ -108,24 +165,66 @@ public class PurchaseOrder {
         return quantity;
     }
 
+    public Integer getMaxDeliveryDays() {
+        return maxDeliveryDays;
+    }
+
     public Long getSupplierId() {
         return supplierId;
+    }
+
+    public BigDecimal getUnitPrice() {
+        return unitPrice;
     }
 
     public BigDecimal getTotalAmount() {
         return totalAmount;
     }
 
+    public ExpenseType getExpenseType() {
+        return expenseType;
+    }
+
     public OrderStatus getStatus() {
         return status;
+    }
+
+    public ApproverRole getRequiredApproverRole() {
+        return requiredApproverRole;
+    }
+
+    public void setRequiredApproverRole(ApproverRole requiredApproverRole) {
+        this.requiredApproverRole = requiredApproverRole;
+    }
+
+    public String getApprovedBy() {
+        return approvedBy;
+    }
+
+    public ApproverRole getApprovedRole() {
+        return approvedRole;
+    }
+
+    public void recordDecisionBy(String approver, ApproverRole role) {
+        this.approvedBy = approver;
+        this.approvedRole = role;
+        this.updatedAt = OffsetDateTime.now();
+    }
+
+    public String getRuleTriggered() {
+        return ruleTriggered;
     }
 
     public String getRejectionReason() {
         return rejectionReason;
     }
 
+    public BudgetState getBudgetState() {
+        return budgetState;
+    }
+
     public boolean isBudgetDebited() {
-        return budgetDebited;
+        return budgetState == BudgetState.DEBITED;
     }
 
     public void markApproved() {
@@ -140,8 +239,13 @@ public class PurchaseOrder {
         this.updatedAt = OffsetDateTime.now();
     }
 
+    public void markBudgetState(BudgetState state) {
+        this.budgetState = state;
+        this.updatedAt = OffsetDateTime.now();
+    }
+
     public void markBudgetDebited() {
-        this.budgetDebited = true;
+        this.budgetState = BudgetState.DEBITED;
         this.updatedAt = OffsetDateTime.now();
     }
 

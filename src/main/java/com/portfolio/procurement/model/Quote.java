@@ -25,10 +25,14 @@ public class Quote {
     @JoinColumn(name = "supplier_id", nullable = false)
     private Supplier supplier;
 
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "catalog_item_id", nullable = false)
+    private CatalogItem catalogItem;
+
     @Column(name = "item_name", nullable = false, length = 200)
     private String itemName;
 
-    @Column(name = "unit_price", nullable = false, precision = 12, scale = 2)
+    @Column(name = "unit_price", nullable = false, precision = 14, scale = 2)
     private BigDecimal unitPrice;
 
     @Column(name = "delivery_days", nullable = false)
@@ -40,8 +44,9 @@ public class Quote {
     protected Quote() {
     }
 
-    public Quote(Supplier supplier, String itemName, BigDecimal unitPrice, Integer deliveryDays) {
+    public Quote(Supplier supplier, CatalogItem catalogItem, String itemName, BigDecimal unitPrice, Integer deliveryDays) {
         this.supplier = supplier;
+        this.catalogItem = catalogItem;
         this.itemName = itemName;
         this.unitPrice = unitPrice;
         this.deliveryDays = deliveryDays;
@@ -54,6 +59,10 @@ public class Quote {
 
     public Supplier getSupplier() {
         return supplier;
+    }
+
+    public CatalogItem getCatalogItem() {
+        return catalogItem;
     }
 
     public String getItemName() {
