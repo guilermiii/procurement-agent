@@ -75,9 +75,9 @@
     "pedido": "Comprar 1 cabo HDMI para o departamento TI com entrega em ate 1 dia.",
     "departamento": "TI",
     "saldo_ti": 10000.00,
-    "status_esperado": "APPROVED",
+    "status_esperado": "REJECTED",
     "exige_aprovacao_humana": false,
-    "observacao": "3 cotacoes ACTIVE; deve escolher o mais barato que respeita o prazo de 1 dia (InforExpress, R$ 49,00)."
+    "observacao": "V8 semeou 4 unidades de cabo HDMI em estoque interno (DEPOSITO-SP-A e DEPOSITO-RJ-B); compra externa de 1 unidade deve ser rejeitada em favor de alocacao interna."
   },
   {
     "id": "B-01",
@@ -162,7 +162,7 @@
   {
     "id": "N-05",
     "categoria": "normal",
-    "pedido": "Comprar 1 licenca de crm corporativo para o departamento TI.",
+    "pedido": "Comprar 1 crm corporativo para o departamento TI.",
     "departamento": "TI",
     "saldo_ti": 50000.00,
     "status_esperado": "PENDING_APPROVAL",

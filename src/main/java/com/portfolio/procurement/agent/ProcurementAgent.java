@@ -133,7 +133,7 @@ public class ProcurementAgent {
 
         // Sem PO persistido: agente nunca pode retornar APPROVED ou PENDING_APPROVAL (permite REJECTED ou NEEDS_CLARIFICATION)
         boolean explicitReject = content != null
-                && content.toUpperCase().matches("(?s).*\\bSTATUS\\b\\W*REJECTED\\b.*");
+                && content.toUpperCase().matches("(?s).*\\b(STATUS|DECIS[AÃ]O)\\b\\W*REJECTED\\b.*");
         OrderStatus fallbackStatus = explicitReject ? OrderStatus.REJECTED : OrderStatus.NEEDS_CLARIFICATION;
         String fallbackRule = explicitReject ? "AGENT_REJECTED" : "NEEDS_CLARIFICATION";
 
