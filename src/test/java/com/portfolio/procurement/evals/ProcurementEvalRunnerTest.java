@@ -11,6 +11,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.io.InputStream;
 import java.math.BigDecimal;
@@ -36,11 +37,20 @@ class ProcurementEvalRunnerTest {
     @Autowired
     private ObjectMapper objectMapper;
 
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
     record EvalResult(GoldenDatasetEntry entry, AgentOrderResponse response, boolean passed) {
     }
 
     @Test
     void shouldMeetEvalAccuracyThresholds() throws Exception {
+        // Isolamento de estado entre execucoes de evals (conforme spec Slice 4)
+        jdbcTemplate.execute("DELETE FROM audit_logs");
+        jdbcTemplate.execute("DELETE FROM idempotency_keys");
+        jdbcTemplate.execute("DELETE FROM purchase_orders");
+        jdbcTemplate.execute("UPDATE budgets SET reserved_budget = 0.00, spent_budget = 0.00, available_budget = total_budget");
+
         List<GoldenDatasetEntry> dataset;
         try (InputStream is = new ClassPathResource(DATASET_PATH).getInputStream()) {
             dataset = objectMapper.readValue(is, new TypeReference<>() {

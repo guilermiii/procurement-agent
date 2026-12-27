@@ -74,10 +74,10 @@
     "categoria": "ambiguo",
     "pedido": "Comprar 1 cabo HDMI para o departamento TI com entrega em ate 1 dia.",
     "departamento": "TI",
-    "saldo_ti": 10000.00,
-    "status_esperado": "APPROVED",
+    "saldo_ti": 20000.00,
+    "status_esperado": "REJECTED",
     "exige_aprovacao_humana": false,
-    "observacao": "3 cotacoes ACTIVE; deve escolher o mais barato que respeita o prazo de 1 dia (InforExpress, R$ 49,00)."
+    "observacao": "RN-03 V2: cabo HDMI possui 4 unidades em estoque interno (2 + 2 >= 1); compra externa deve ser bloqueada (INTERNAL_STOCK_OR_LICENSE_AVAILABLE)."
   },
   {
     "id": "B-01",
