@@ -131,15 +131,20 @@ public class ProcurementAgent {
             return agentResponse;
         }
 
-        // Sem PO persistido: agente nunca pode retornar APPROVED ou PENDING_APPROVAL
+        // Sem PO persistido: agente nunca pode retornar APPROVED ou PENDING_APPROVAL (permite REJECTED ou NEEDS_CLARIFICATION)
+        boolean explicitReject = content != null
+                && content.toUpperCase().matches("(?s).*\\bSTATUS\\b\\W*REJECTED\\b.*");
+        OrderStatus fallbackStatus = explicitReject ? OrderStatus.REJECTED : OrderStatus.NEEDS_CLARIFICATION;
+        String fallbackRule = explicitReject ? "AGENT_REJECTED" : "NEEDS_CLARIFICATION";
+
         AgentOrderResponse clarifyResponse = new AgentOrderResponse(
                 idempotencyKey,
                 null,
-                OrderStatus.NEEDS_CLARIFICATION,
+                fallbackStatus,
                 null,
                 BigDecimal.ZERO,
                 null,
-                "NEEDS_CLARIFICATION",
+                fallbackRule,
                 content,
                 promptTokens,
                 completionTokens,
@@ -162,15 +167,15 @@ public class ProcurementAgent {
                 null,
                 requester.trim(),
                 null,
-                OrderStatus.NEEDS_CLARIFICATION.name(),
-                "NEEDS_CLARIFICATION",
+                fallbackStatus.name(),
+                fallbackRule,
                 content,
                 promptTokens,
                 completionTokens,
                 cost);
 
-        log.info("Agent handled idempotencyKey={} status=NEEDS_CLARIFICATION tokens={}/{} cost={}",
-                idempotencyKey, promptTokens, completionTokens, cost);
+        log.info("Agent handled idempotencyKey={} status={} tokens={}/{} cost={}",
+                idempotencyKey, fallbackStatus, promptTokens, completionTokens, cost);
         return clarifyResponse;
     }
 
