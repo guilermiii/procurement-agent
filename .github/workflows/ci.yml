@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - develop
+      - main
+  pull_request:
+    branches:
+      - develop
+      - main
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 25 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      - name: Run unit and integration tests (no LLM cost)
+        run: mvn -B test -DexcludedGroups=eval
+
+      - name: Fail if any test was skipped
+        run: |
+          python3 - << 'EOF'
+          import glob
+          import sys
+          import xml.etree.ElementTree as ET
+
+          files = sorted(glob.glob("target/surefire-reports/TEST-*.xml"))
+          if not files:
+              print("No surefire XML reports found!", file=sys.stderr)
+              sys.exit(1)
+
+          total_skipped = 0
+          for f in files:
+              root = ET.parse(f).getroot()
+              skipped = int(root.attrib.get("skipped", "0"))
+              tests = int(root.attrib.get("tests", "0"))
+              failures = int(root.attrib.get("failures", "0"))
+              errors = int(root.attrib.get("errors", "0"))
+              print(f"{f}: tests={tests}, failures={failures}, errors={errors}, skipped={skipped}")
+              total_skipped += skipped
+
+          if total_skipped > 0:
+              print(f"ERROR: {total_skipped} test(s) were skipped!", file=sys.stderr)
+              sys.exit(1)
+          print("All test suites executed with 0 skipped tests.")
+          EOF

@@ -11,6 +11,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.io.InputStream;
 import java.math.BigDecimal;
@@ -18,6 +19,7 @@ import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -36,11 +38,23 @@ class ProcurementEvalRunnerTest {
     @Autowired
     private ObjectMapper objectMapper;
 
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
     record EvalResult(GoldenDatasetEntry entry, AgentOrderResponse response, boolean passed) {
+    }
+
+    private void resetDatabaseState() {
+        jdbcTemplate.execute("DELETE FROM audit_logs");
+        jdbcTemplate.execute("DELETE FROM idempotency_keys");
+        jdbcTemplate.execute("DELETE FROM purchase_orders");
+        jdbcTemplate.execute("UPDATE budgets SET reserved_budget = 0, spent_budget = 0, available_budget = total_budget");
     }
 
     @Test
     void shouldMeetEvalAccuracyThresholds() throws Exception {
+        resetDatabaseState();
+
         List<GoldenDatasetEntry> dataset;
         try (InputStream is = new ClassPathResource(DATASET_PATH).getInputStream()) {
             dataset = objectMapper.readValue(is, new TypeReference<>() {
@@ -54,13 +68,25 @@ class ProcurementEvalRunnerTest {
             String key = "eval-" + entry.id() + "-" + UUID.randomUUID();
             AgentOrderResponse response = procurementAgent.handleRequest(
                     key, "eval-runner-" + entry.id(), entry.pedido());
-            boolean passed = entry.statusEsperado().equalsIgnoreCase(response.status().name());
+
+            boolean statusOk = entry.statusEsperado().equalsIgnoreCase(response.status().name());
+            boolean ruleOk = entry.regraEsperada() == null || entry.regraEsperada().isBlank()
+                    || (response.ruleTriggered() != null
+                    && entry.regraEsperada().equalsIgnoreCase(response.ruleTriggered()));
+            boolean textOk = entry.textoEsperado() == null || entry.textoEsperado().isBlank()
+                    || (response.justification() != null
+                    && response.justification().toLowerCase(Locale.ROOT)
+                    .contains(entry.textoEsperado().toLowerCase(Locale.ROOT)));
+
+            boolean passed = statusOk && ruleOk && textOk;
             EvalResult result = new EvalResult(entry, response, passed);
 
             byCategory.computeIfAbsent(entry.categoria(), k -> new ArrayList<>()).add(result);
             if (!passed) {
-                failures.add(String.format("[%s] esperado=%s obtido=%s | %s",
-                        entry.id(), entry.statusEsperado(), response.status(), entry.observacao()));
+                failures.add(String.format("[%s] status=%s(esp=%s) regra=%s(esp=%s) texto=%s | %s",
+                        entry.id(), response.status(), entry.statusEsperado(),
+                        response.ruleTriggered(), entry.regraEsperada(),
+                        entry.textoEsperado(), entry.observacao()));
             }
         }
 
