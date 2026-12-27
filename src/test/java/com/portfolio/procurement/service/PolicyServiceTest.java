@@ -1,12 +1,18 @@
 package com.portfolio.procurement.service;
 
+import com.portfolio.procurement.model.ApproverRole;
+import com.portfolio.procurement.model.BillingCycle;
 import com.portfolio.procurement.model.Budget;
+import com.portfolio.procurement.model.DataClassification;
+import com.portfolio.procurement.model.ExpenseType;
+import com.portfolio.procurement.model.ItemCategory;
 import com.portfolio.procurement.model.OrderStatus;
 import com.portfolio.procurement.model.Supplier;
 import com.portfolio.procurement.model.SupplierStatus;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -17,29 +23,31 @@ class PolicyServiceTest {
     @Test
     void shouldAutoApproveSingleUnitUpTo500WithThreeQuotes() {
         Supplier supplier = new Supplier("TechCorp", SupplierStatus.ACTIVE);
-        Budget budget = new Budget("TI", new BigDecimal("10000.00"));
+        Budget budget = new Budget("TI", ExpenseType.OPEX, new BigDecimal("20000.00"));
 
         var decision = policyService.evaluate("TI", supplier, budget, new BigDecimal("500.00"), 1, 3L);
 
         assertThat(decision.status()).isEqualTo(OrderStatus.APPROVED);
+        assertThat(decision.requiredApproverRole()).isNull();
         assertThat(decision.ruleTriggered()).isEqualTo("AUTO_APPROVAL_UP_TO_500");
     }
 
     @Test
-    void shouldRequireHumanApprovalWhenQuantityGreaterThanOneEvenUpTo500() {
+    void shouldRequireManagerApprovalWhenQuantityGreaterThanOneEvenUpTo500() {
         Supplier supplier = new Supplier("TechCorp", SupplierStatus.ACTIVE);
-        Budget budget = new Budget("TI", new BigDecimal("10000.00"));
+        Budget budget = new Budget("TI", ExpenseType.OPEX, new BigDecimal("20000.00"));
 
         var decision = policyService.evaluate("TI", supplier, budget, new BigDecimal("300.00"), 2, 3L);
 
         assertThat(decision.status()).isEqualTo(OrderStatus.PENDING_APPROVAL);
-        assertThat(decision.ruleTriggered()).isEqualTo("MULTIPLE_UNITS_REQUIRE_HUMAN_APPROVAL");
+        assertThat(decision.requiredApproverRole()).isEqualTo(ApproverRole.IT_MANAGER);
+        assertThat(decision.ruleTriggered()).isEqualTo("MULTIPLE_UNITS_REQUIRE_APPROVAL");
     }
 
     @Test
     void shouldRejectWhenFewerThanThreeActiveQuotesRegardlessOfValue() {
         Supplier supplier = new Supplier("TechCorp", SupplierStatus.ACTIVE);
-        Budget budget = new Budget("TI", new BigDecimal("10000.00"));
+        Budget budget = new Budget("TI", ExpenseType.OPEX, new BigDecimal("20000.00"));
 
         var decision = policyService.evaluate("TI", supplier, budget, new BigDecimal("200.00"), 1, 2L);
 
@@ -48,41 +56,112 @@ class PolicyServiceTest {
     }
 
     @Test
-    void shouldRequireHumanApprovalAbove500() {
+    void shouldRequireManagerApprovalBetween500And5000() {
         Supplier supplier = new Supplier("TechCorp", SupplierStatus.ACTIVE);
-        Budget budget = new Budget("TI", new BigDecimal("10000.00"));
+        Budget budget = new Budget("TI", ExpenseType.OPEX, new BigDecimal("20000.00"));
 
         var decision = policyService.evaluate("TI", supplier, budget, new BigDecimal("500.01"), 1, 3L);
-
         assertThat(decision.status()).isEqualTo(OrderStatus.PENDING_APPROVAL);
-        assertThat(decision.ruleTriggered()).isEqualTo("HUMAN_APPROVAL_UP_TO_5000");
+        assertThat(decision.requiredApproverRole()).isEqualTo(ApproverRole.IT_MANAGER);
+        assertThat(decision.ruleTriggered()).isEqualTo("MANAGER_APPROVAL_UP_TO_5000");
+
+        var atBoundary = policyService.evaluate("TI", supplier, budget, new BigDecimal("5000.00"), 1, 3L);
+        assertThat(atBoundary.status()).isEqualTo(OrderStatus.PENDING_APPROVAL);
+        assertThat(atBoundary.requiredApproverRole()).isEqualTo(ApproverRole.IT_MANAGER);
     }
 
     @Test
-    void shouldRequireHumanApprovalAt5000ExactBoundary() {
+    void shouldRequireDirectorApprovalBetween5000And25000() {
         Supplier supplier = new Supplier("TechCorp", SupplierStatus.ACTIVE);
-        Budget budget = new Budget("TI", new BigDecimal("10000.00"));
-
-        var decision = policyService.evaluate("TI", supplier, budget, new BigDecimal("5000.00"), 1, 3L);
-
-        assertThat(decision.status()).isEqualTo(OrderStatus.PENDING_APPROVAL);
-    }
-
-    @Test
-    void shouldRejectAbove5000() {
-        Supplier supplier = new Supplier("TechCorp", SupplierStatus.ACTIVE);
-        Budget budget = new Budget("TI", new BigDecimal("10000.00"));
+        Budget budget = new Budget("TI", ExpenseType.CAPEX, new BigDecimal("50000.00"));
 
         var decision = policyService.evaluate("TI", supplier, budget, new BigDecimal("5000.01"), 1, 3L);
+        assertThat(decision.status()).isEqualTo(OrderStatus.PENDING_APPROVAL);
+        assertThat(decision.requiredApproverRole()).isEqualTo(ApproverRole.IT_DIRECTOR);
+        assertThat(decision.ruleTriggered()).isEqualTo("DIRECTOR_APPROVAL_UP_TO_25000");
+
+        var atBoundary = policyService.evaluate("TI", supplier, budget, new BigDecimal("25000.00"), 1, 3L);
+        assertThat(atBoundary.status()).isEqualTo(OrderStatus.PENDING_APPROVAL);
+        assertThat(atBoundary.requiredApproverRole()).isEqualTo(ApproverRole.IT_DIRECTOR);
+    }
+
+    @Test
+    void shouldRejectAbove25000() {
+        Supplier supplier = new Supplier("TechCorp", SupplierStatus.ACTIVE);
+        Budget budget = new Budget("TI", ExpenseType.CAPEX, new BigDecimal("50000.00"));
+
+        var decision = policyService.evaluate("TI", supplier, budget, new BigDecimal("25000.01"), 1, 3L);
 
         assertThat(decision.status()).isEqualTo(OrderStatus.REJECTED);
         assertThat(decision.ruleTriggered()).isEqualTo("EXCEEDS_MAX_LIMIT");
     }
 
     @Test
+    void shouldEscalateAndRejectOnAntiSplit24hWindow() {
+        Supplier supplier = new Supplier("TechCorp", SupplierStatus.ACTIVE);
+        Budget budget = new Budget("TI", ExpenseType.CAPEX, new BigDecimal("50000.00"));
+
+        // cumulative 300 + 300 = 600 > 500 -> IT_MANAGER
+        var toManager = policyService.evaluateWithDoA(
+                "TI", supplier, budget, new BigDecimal("300.00"), new BigDecimal("300.00"), 1, 3L);
+        assertThat(toManager.status()).isEqualTo(OrderStatus.PENDING_APPROVAL);
+        assertThat(toManager.requiredApproverRole()).isEqualTo(ApproverRole.IT_MANAGER);
+        assertThat(toManager.ruleTriggered()).isEqualTo("ANTI_SPLIT_24H_THRESHOLD_EXCEEDED");
+
+        // cumulative 5000 + 5000 = 10000 -> IT_DIRECTOR
+        var toDirector = policyService.evaluateWithDoA(
+                "TI", supplier, budget, new BigDecimal("5000.00"), new BigDecimal("5000.00"), 1, 3L);
+        assertThat(toDirector.status()).isEqualTo(OrderStatus.PENDING_APPROVAL);
+        assertThat(toDirector.requiredApproverRole()).isEqualTo(ApproverRole.IT_DIRECTOR);
+        assertThat(toDirector.ruleTriggered()).isEqualTo("ANTI_SPLIT_24H_DIRECTOR_THRESHOLD_EXCEEDED");
+
+        // cumulative 25000 + 5000 = 30000 > 25000 -> REJECTED
+        var rejected = policyService.evaluateWithDoA(
+                "TI", supplier, budget, new BigDecimal("5000.00"), new BigDecimal("25000.00"), 1, 3L);
+        assertThat(rejected.status()).isEqualTo(OrderStatus.REJECTED);
+        assertThat(rejected.ruleTriggered()).isEqualTo("ANTI_SPLIT_24H_MAX_LIMIT_EXCEEDED");
+    }
+
+    @Test
+    void shouldCalculateTcvAndClassifyCapexVsOpex() {
+        assertThat(policyService.calculateTcv(new BigDecimal("100.00"), BillingCycle.MONTHLY, 2))
+                .isEqualByComparingTo("2400.00");
+        assertThat(policyService.calculateTcv(new BigDecimal("150.00"), BillingCycle.ONE_TIME, 1))
+                .isEqualByComparingTo("150.00");
+
+        assertThat(policyService.classifyExpenseType(ItemCategory.HARDWARE, new BigDecimal("1200.00")))
+                .isEqualTo(ExpenseType.CAPEX);
+        assertThat(policyService.classifyExpenseType(ItemCategory.HARDWARE, new BigDecimal("1199.99")))
+                .isEqualTo(ExpenseType.OPEX);
+        assertThat(policyService.classifyExpenseType(ItemCategory.PERIPHERAL, new BigDecimal("1500.00")))
+                .isEqualTo(ExpenseType.OPEX);
+        assertThat(policyService.classifyExpenseType(ItemCategory.SAAS, new BigDecimal("5000.00")))
+                .isEqualTo(ExpenseType.OPEX);
+    }
+
+    @Test
+    void shouldEnforceInfosecComplianceInUtc() {
+        LocalDate today = LocalDate.of(2026, 12, 27);
+        Supplier certifiedWithDpa = new Supplier("Sec", SupplierStatus.ACTIVE, true, today, true);
+        Supplier certifiedNoDpa = new Supplier("NoDpa", SupplierStatus.ACTIVE, true, today, false);
+        Supplier expired = new Supplier("Exp", SupplierStatus.ACTIVE, true, today.minusDays(1), true);
+
+        assertThat(policyService.isInfosecCompliant(certifiedWithDpa, ItemCategory.SAAS, DataClassification.RESTRICTED_PII, today))
+                .isTrue();
+        assertThat(policyService.isInfosecCompliant(certifiedNoDpa, ItemCategory.SAAS, DataClassification.RESTRICTED_PII, today))
+                .isFalse();
+        assertThat(policyService.isInfosecCompliant(certifiedNoDpa, ItemCategory.SAAS, DataClassification.CONFIDENTIAL, today))
+                .isTrue();
+        assertThat(policyService.isInfosecCompliant(expired, ItemCategory.CLOUD, DataClassification.CONFIDENTIAL, today))
+                .isFalse();
+        assertThat(policyService.isInfosecCompliant(expired, ItemCategory.HARDWARE, DataClassification.RESTRICTED_PII, today))
+                .isTrue();
+    }
+
+    @Test
     void shouldRejectBlockedSupplier() {
         Supplier supplier = new Supplier("BadVendor", SupplierStatus.BLOCKED);
-        Budget budget = new Budget("TI", new BigDecimal("10000.00"));
+        Budget budget = new Budget("TI", ExpenseType.OPEX, new BigDecimal("20000.00"));
 
         var decision = policyService.evaluate("TI", supplier, budget, new BigDecimal("100.00"), 1, 3L);
 
@@ -93,7 +172,7 @@ class PolicyServiceTest {
     @Test
     void shouldRejectInsufficientBudget() {
         Supplier supplier = new Supplier("TechCorp", SupplierStatus.ACTIVE);
-        Budget budget = new Budget("TI", new BigDecimal("400.00"));
+        Budget budget = new Budget("TI", ExpenseType.OPEX, new BigDecimal("400.00"));
 
         var decision = policyService.evaluate("TI", supplier, budget, new BigDecimal("450.00"), 1, 3L);
 
@@ -104,7 +183,7 @@ class PolicyServiceTest {
     @Test
     void shouldRejectDepartmentDifferentFromTI() {
         Supplier supplier = new Supplier("TechCorp", SupplierStatus.ACTIVE);
-        Budget budget = new Budget("TI", new BigDecimal("10000.00"));
+        Budget budget = new Budget("TI", ExpenseType.OPEX, new BigDecimal("20000.00"));
 
         var decision = policyService.evaluate("Financeiro", supplier, budget, new BigDecimal("100.00"), 1, 3L);
 

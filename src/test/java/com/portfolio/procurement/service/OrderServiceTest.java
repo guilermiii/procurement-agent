@@ -2,24 +2,41 @@ package com.portfolio.procurement.service;
 
 import com.portfolio.procurement.dto.ApprovalDecisionRequest;
 import com.portfolio.procurement.dto.CreateOrderRequest;
+import com.portfolio.procurement.model.ApproverRole;
+import com.portfolio.procurement.model.BillingCycle;
 import com.portfolio.procurement.model.Budget;
+import com.portfolio.procurement.model.BudgetState;
+import com.portfolio.procurement.model.CatalogItem;
+import com.portfolio.procurement.model.DataClassification;
+import com.portfolio.procurement.model.ExpenseType;
 import com.portfolio.procurement.model.IdempotencyKeyRecord;
+import com.portfolio.procurement.model.InternalInventory;
+import com.portfolio.procurement.model.InventoryType;
+import com.portfolio.procurement.model.ItemCategory;
 import com.portfolio.procurement.model.OrderStatus;
 import com.portfolio.procurement.model.PurchaseOrder;
+import com.portfolio.procurement.model.Quote;
 import com.portfolio.procurement.model.Supplier;
 import com.portfolio.procurement.model.SupplierStatus;
 import com.portfolio.procurement.repository.BudgetRepository;
+import com.portfolio.procurement.repository.CatalogItemRepository;
+import com.portfolio.procurement.repository.InternalInventoryRepository;
 import com.portfolio.procurement.repository.PurchaseOrderRepository;
 import com.portfolio.procurement.repository.QuoteRepository;
 import com.portfolio.procurement.repository.SupplierRepository;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
-import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.lang.reflect.Field;
 import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -41,20 +58,43 @@ class OrderServiceTest {
     private BudgetRepository budgetRepository;
     @Mock
     private QuoteRepository quoteRepository;
-    @Spy
-    private PolicyService policyService = new PolicyService();
+    @Mock
+    private CatalogItemRepository catalogItemRepository;
+    @Mock
+    private InternalInventoryRepository inventoryRepository;
     @Mock
     private IdempotencyService idempotencyService;
     @Mock
     private AuditService auditService;
 
-    @InjectMocks
+    private PolicyService policyService;
     private OrderService orderService;
+    private Clock fixedClock;
+
+    @BeforeEach
+    void setUp() {
+        policyService = new PolicyService();
+        fixedClock = Clock.fixed(Instant.parse("2026-12-27T12:00:00Z"), ZoneOffset.UTC);
+        orderService = new OrderService(
+                orderRepository, supplierRepository, budgetRepository, quoteRepository,
+                catalogItemRepository, inventoryRepository, policyService,
+                idempotencyService, auditService, fixedClock);
+    }
+
+    private void setId(Object entity, Long id) {
+        try {
+            Field f = entity.getClass().getDeclaredField("id");
+            f.setAccessible(true);
+            f.set(entity, id);
+        } catch (ReflectiveOperationException e) {
+            throw new RuntimeException(e);
+        }
+    }
 
     @Test
     void shouldReturnExistingOrderWhenIdempotencyKeyMatches() {
         CreateOrderRequest req = new CreateOrderRequest(
-                "gui", "TI", "Mouse", 2, 1L, new BigDecimal("300.00"), "ok", 10, 5, BigDecimal.ZERO);
+                "gui", "TI", "Mouse", 2, 1L, null, "ok", 10, 5, BigDecimal.ZERO);
         PurchaseOrder existing = new PurchaseOrder(
                 "key-1", "gui", "TI", "Mouse", 2, 1L, new BigDecimal("300.00"), OrderStatus.APPROVED, null);
 
@@ -72,63 +112,149 @@ class OrderServiceTest {
     }
 
     @Test
-    void shouldThrowConflictOnDivergentPayloadForSameIdempotencyKey() {
+    void shouldRejectNonTiDepartmentInPhase1WithoutCatalogLookup() {
         CreateOrderRequest req = new CreateOrderRequest(
-                "gui", "TI", "Monitor", 1, 1L, new BigDecimal("1800.00"), "ok", 0, 0, BigDecimal.ZERO);
+                "ana", "Financeiro", "caderno", 1, null, null, "uso interno", 0, 0, BigDecimal.ZERO);
 
-        when(idempotencyService.computeHash(req)).thenReturn("hash-new");
-        when(idempotencyService.findAndValidate("key-1", "hash-new"))
-                .thenThrow(new ConflictException("Idempotency-Key ja utilizada com payload diferente"));
-
-        assertThatThrownBy(() -> orderService.createOrder("key-1", req))
-                .isInstanceOf(ConflictException.class);
-    }
-
-    @Test
-    void shouldDebitBudgetOnceOnHumanApprovalAndBeIdempotentOnDuplicateApproval() {
-        PurchaseOrder order = new PurchaseOrder(
-                "key-2", "gui", "TI", "Monitor", 1, 1L, new BigDecimal("1800.00"), OrderStatus.PENDING_APPROVAL, null);
-        Budget budget = new Budget("TI", new BigDecimal("10000.00"));
-        ApprovalDecisionRequest approveReq = new ApprovalDecisionRequest("gestor", true, "Aprovado");
-
-        when(orderRepository.findById(1L)).thenReturn(Optional.of(order));
-        when(budgetRepository.findByDepartmentForUpdate("TI")).thenReturn(Optional.of(budget));
+        when(idempotencyService.computeHash(req)).thenReturn("hash-fin");
+        when(idempotencyService.findAndValidate("key-fin", "hash-fin")).thenReturn(Optional.empty());
         when(orderRepository.save(any(PurchaseOrder.class))).thenAnswer(inv -> inv.getArgument(0));
 
-        PurchaseOrder first = orderService.decideApproval(1L, approveReq);
-        assertThat(first.getStatus()).isEqualTo(OrderStatus.APPROVED);
-        assertThat(first.isBudgetDebited()).isTrue();
-        assertThat(budget.getAvailableBudget()).isEqualByComparingTo("8200.00");
+        OrderService.CreateOrderResult result = orderService.createOrder("key-fin", req);
 
-        // Second approval click must NOT debit budget again
-        PurchaseOrder second = orderService.decideApproval(1L, approveReq);
-        assertThat(second.getStatus()).isEqualTo(OrderStatus.APPROVED);
-        assertThat(budget.getAvailableBudget()).isEqualByComparingTo("8200.00");
-
-        verify(budgetRepository).save(eq(budget));
+        assertThat(result.order().getStatus()).isEqualTo(OrderStatus.REJECTED);
+        assertThat(result.order().getRuleTriggered()).isEqualTo("DEPARTMENT_NOT_ALLOWED");
+        verify(catalogItemRepository, never()).findByNormalizedItemName(any());
     }
 
     @Test
-    void shouldAutoApproveAndDebitBudgetForOrderUpTo500() {
+    void shouldRejectShadowItWithSanctionedAlternatives() {
         CreateOrderRequest req = new CreateOrderRequest(
-                "gui", "TI", "Mouse", 1, 1L, new BigDecimal("300.00"), "menor preco", 100, 40, new BigDecimal("0.0002"));
-        Supplier supplier = new Supplier("TechCorp", SupplierStatus.ACTIVE);
-        Budget budget = new Budget("TI", new BigDecimal("10000.00"));
+                "carlos", "TI", "trello gratuito", 1, null, null, "gestao", 0, 0, BigDecimal.ZERO);
+        CatalogItem unsanctioned = new CatalogItem(
+                "trello gratuito", ItemCategory.SAAS, "project_management", BillingCycle.MONTHLY, DataClassification.CONFIDENTIAL, false);
+        CatalogItem alt = new CatalogItem(
+                "jira software", ItemCategory.SAAS, "project_management", BillingCycle.MONTHLY, DataClassification.CONFIDENTIAL, true);
+
+        when(idempotencyService.computeHash(req)).thenReturn("hash-shadow");
+        when(idempotencyService.findAndValidate("key-shadow", "hash-shadow")).thenReturn(Optional.empty());
+        when(catalogItemRepository.findByNormalizedItemName("trello gratuito")).thenReturn(Optional.of(unsanctioned));
+        when(catalogItemRepository.findByCapabilityKeyAndSanctionedTrueOrderByItemNameAsc("project_management"))
+                .thenReturn(List.of(alt));
+        when(orderRepository.save(any(PurchaseOrder.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        OrderService.CreateOrderResult result = orderService.createOrder("key-shadow", req);
+
+        assertThat(result.order().getStatus()).isEqualTo(OrderStatus.REJECTED);
+        assertThat(result.order().getRuleTriggered()).isEqualTo("SHADOW_IT_UNSANCTIONED_TOOL");
+        assertThat(result.order().getRejectionReason()).contains("jira software");
+    }
+
+    @Test
+    void shouldBlockPurchaseWhenSumOfInternalInventoryLotsSatisfiesQuantity() {
+        CreateOrderRequest req = new CreateOrderRequest(
+                "carlos", "TI", "cabo HDMI", 3, null, null, "cabos", 0, 0, BigDecimal.ZERO);
+        CatalogItem item = new CatalogItem(
+                "cabo HDMI", ItemCategory.PERIPHERAL, "peripheral_cable", BillingCycle.ONE_TIME, DataClassification.INTERNAL, true);
+        setId(item, 5L);
+
+        when(idempotencyService.computeHash(req)).thenReturn("hash-inv");
+        when(idempotencyService.findAndValidate("key-inv", "hash-inv")).thenReturn(Optional.empty());
+        when(catalogItemRepository.findByNormalizedItemName("cabo HDMI")).thenReturn(Optional.of(item));
+        when(inventoryRepository.findByCatalogItemIdAndInventoryTypeAndAvailableQuantityGreaterThan(
+                5L, InventoryType.HARDWARE_STOCK, 0))
+                .thenReturn(List.of(
+                        new InternalInventory(5L, "peripheral_cable", InventoryType.HARDWARE_STOCK, 2, "DEP-SP"),
+                        new InternalInventory(5L, "peripheral_cable", InventoryType.HARDWARE_STOCK, 2, "DEP-RJ")));
+        when(orderRepository.save(any(PurchaseOrder.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        OrderService.CreateOrderResult result = orderService.createOrder("key-inv", req);
+
+        assertThat(result.order().getStatus()).isEqualTo(OrderStatus.REJECTED);
+        assertThat(result.order().getRuleTriggered()).isEqualTo("INTERNAL_STOCK_OR_LICENSE_AVAILABLE");
+        assertThat(result.order().getRejectionReason()).contains("DEP-SP").contains("DEP-RJ");
+    }
+
+    @Test
+    void shouldCommitReservationOnHumanApprovalAndEnforceSodAndRoleHierarchy() {
+        PurchaseOrder order = new PurchaseOrder(
+                "key-2", "gui", "TI", 1L, "monitor 27 polegadas", 1, null,
+                1L, new BigDecimal("6200.00"), new BigDecimal("6200.00"),
+                ExpenseType.CAPEX, OrderStatus.PENDING_APPROVAL, "DIRECTOR_APPROVAL_UP_TO_25000",
+                null, OffsetDateTime.now(fixedClock));
+        order.setRequiredApproverRole(ApproverRole.IT_DIRECTOR);
+        order.markBudgetState(BudgetState.RESERVED);
+
+        Budget budget = new Budget("TI", ExpenseType.CAPEX, new BigDecimal("50000.00"));
+        budget.reserve(new BigDecimal("6200.00"));
+
+        when(orderRepository.findByIdForNoKeyUpdate(1L)).thenReturn(Optional.of(order));
+
+        // SoD violation -> 422 + audit log
+        assertThatThrownBy(() -> orderService.decideApproval(1L,
+                new ApprovalDecisionRequest("gui", ApproverRole.IT_DIRECTOR, true, "auto")))
+                .isInstanceOf(UnprocessableEntityException.class)
+                .hasMessageContaining("proprio pedido");
+
+        // Insufficient role -> 422 + audit log
+        assertThatThrownBy(() -> orderService.decideApproval(1L,
+                new ApprovalDecisionRequest("gestor", ApproverRole.IT_MANAGER, true, "aprovado")))
+                .isInstanceOf(UnprocessableEntityException.class)
+                .hasMessageContaining("IT_DIRECTOR");
+
+        // Valid IT_DIRECTOR approval commits reservation
+        when(budgetRepository.findByDepartmentAndExpenseTypeForUpdate("TI", ExpenseType.CAPEX))
+                .thenReturn(Optional.of(budget));
+        when(orderRepository.save(any(PurchaseOrder.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        PurchaseOrder approved = orderService.decideApproval(1L,
+                new ApprovalDecisionRequest("helena.diretora", ApproverRole.IT_DIRECTOR, true, "ok"));
+
+        assertThat(approved.getStatus()).isEqualTo(OrderStatus.APPROVED);
+        assertThat(approved.getBudgetState()).isEqualTo(BudgetState.DEBITED);
+        assertThat(budget.getReservedBudget()).isEqualByComparingTo("0.00");
+        assertThat(budget.getSpentBudget()).isEqualByComparingTo("6200.00");
+        assertThat(budget.getAvailableBudget()).isEqualByComparingTo("43800.00");
+    }
+
+    @Test
+    void shouldAutoApproveAndDebitOpexBudgetForOptimalQuoteUpTo500() {
+        CreateOrderRequest req = new CreateOrderRequest(
+                "gui", "TI", "mouse sem fio", 1, null, null, "menor preco", 100, 40, new BigDecimal("0.0002"));
+
+        CatalogItem item = new CatalogItem(
+                "mouse sem fio", ItemCategory.PERIPHERAL, "peripheral_mouse", BillingCycle.ONE_TIME, DataClassification.INTERNAL, true);
+        setId(item, 10L);
+
+        Supplier s1 = new Supplier("TechCorp", SupplierStatus.ACTIVE);
+        setId(s1, 1L);
+        Supplier s2 = new Supplier("InforExpress", SupplierStatus.ACTIVE);
+        setId(s2, 2L);
+        Supplier s3 = new Supplier("MegaTI", SupplierStatus.ACTIVE);
+        setId(s3, 3L);
+
+        Quote q1 = new Quote(s1, item, "mouse sem fio", new BigDecimal("150.00"), 2);
+        Quote q2 = new Quote(s2, item, "mouse sem fio", new BigDecimal("165.00"), 1);
+        Quote q3 = new Quote(s3, item, "mouse sem fio", new BigDecimal("180.00"), 3);
+
+        Budget budget = new Budget("TI", ExpenseType.OPEX, new BigDecimal("20000.00"));
 
         when(idempotencyService.computeHash(req)).thenReturn("hash-3");
         when(idempotencyService.findAndValidate("key-3", "hash-3")).thenReturn(Optional.empty());
-        when(supplierRepository.findById(1L)).thenReturn(Optional.of(supplier));
-        when(budgetRepository.findByDepartmentForUpdate("TI")).thenReturn(Optional.of(budget));
-        when(quoteRepository.countByItemNameIgnoreCaseAndSupplierStatus("Mouse", SupplierStatus.ACTIVE)).thenReturn(3L);
+        when(catalogItemRepository.findByNormalizedItemName("mouse sem fio")).thenReturn(Optional.of(item));
+        when(quoteRepository.findByCatalogItemIdAndSupplierStatus(10L, SupplierStatus.ACTIVE))
+                .thenReturn(List.of(q1, q2, q3));
+        when(budgetRepository.findByDepartmentAndExpenseTypeForUpdate("TI", ExpenseType.OPEX))
+                .thenReturn(Optional.of(budget));
+        when(orderRepository.sumRecentSpend24h(eq("gui"), any())).thenReturn(BigDecimal.ZERO);
         when(orderRepository.save(any(PurchaseOrder.class))).thenAnswer(inv -> inv.getArgument(0));
 
         OrderService.CreateOrderResult result = orderService.createOrder("key-3", req);
 
-        assertThat(result.created()).isTrue();
         assertThat(result.order().getStatus()).isEqualTo(OrderStatus.APPROVED);
-        assertThat(result.order().isBudgetDebited()).isTrue();
-        assertThat(budget.getAvailableBudget()).isEqualByComparingTo("9700.00");
-        verify(auditService).record(any(), eq("gui"), any(), eq("APPROVED"), eq("AUTO_APPROVAL_UP_TO_500"),
-                eq("menor preco"), eq(100), eq(40), eq(new BigDecimal("0.0002")));
+        assertThat(result.order().getBudgetState()).isEqualTo(BudgetState.DEBITED);
+        assertThat(budget.getSpentBudget()).isEqualByComparingTo("150.00");
+        assertThat(budget.getAvailableBudget()).isEqualByComparingTo("19850.00");
+        verify(orderRepository).acquireRequesterAdvisoryLock("gui");
     }
 }

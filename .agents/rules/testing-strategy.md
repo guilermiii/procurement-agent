@@ -2,8 +2,9 @@
 
 Todo código e agente deste projeto deve seguir a separação em **3 camadas de teste** e o fluxo **TDD (Test-First)**:
 
-## 0. Testes Antes do Código (TDD Obrigatório)
-- **Para toda nova regra de negócio ou nova feature:** escrever primeiro os testes que validam o comportamento esperado (fase *Red*), confirmar que falham pela ausência da implementação e **só depois** escrever o código de produção até passarem (*Green*).
+## 0. Testes Antes do Código (TDD Rigoroso Obrigatório)
+- **Para toda nova feature, regra de negócio ou slice vertical:** escreva **primeiro** os testes que validam todo o slice (unitários + integração/E2E), confirme que falham pela ausência da implementação (*Red*), e **só depois** escreva o código de produção até passarem (*Green*), refatorando apenas com a suíte verde.
+- **Cobertura obrigatória do slice:** nenhum slice ou feature pode ser entregue apenas com testes unitários mockados; os testes devem cobrir também o fluxo E2E/integração (endpoint REST, serviço, Flyway/PostgreSQL e auditoria).
 - Nenhuma regra de negócio ou feature entra sem cobertura de teste correspondente.
 
 ## 1. Testes Unitários (`src/test/java/com/portfolio/procurement/service/`)

@@ -27,6 +27,7 @@ Agente de compras corporativas com IA, regras de negócio determinísticas, apro
 - Sem Lombok e sem `System.out.println` (usar SLF4J).
 
 ## Rules e Referências Obrigatórias
+- **TDD rigoroso (obrigatório):** para cada feature/slice, escreva **primeiro** os testes cobrindo todo o slice (unitários + integração/E2E) antes do código de produção (*Red → Green → Refactor*). Nenhum slice é considerado concluído sem testes verdes cobrindo o fluxo ponta a ponta.
 - Regras de negócio vigentes: `.agents/rules/business-rules.md`
 - Precedência em evolução: specs aprovadas em `docs/` guiam novos slices verticais (implementar e validar **1 slice por vez** com testes verdes) e prevalecem durante a mudança; sincronize `.agents/rules/business-rules.md` no mesmo slice que alterar uma regra.
 - Padrões de código e projeto: `.agents/rules/code-standards.md`
