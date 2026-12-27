@@ -28,8 +28,8 @@ Agente de compras corporativas com IA, regras de negócio determinísticas, apro
 
 ## Rules e Referências Obrigatórias
 - **Fluxo obrigatório de entrega (autônomo):** `spec em docs/` → implementar slices verticais → **TDD rigoroso** (escrever primeiro testes unitários + E2E do slice, *Red → Green → Refactor*) → ficar em loop até passar em **todos** os testes (`mvn test -DexcludedGroups=eval`, incluindo E2E com PostgreSQL real/Testcontainers) → commitar, dar push e abrir PR para `develop` **sem pedir confirmação**.
-- Regras de negócio vigentes: `.agents/rules/business-rules.md`
-- Precedência em evolução: specs aprovadas em `docs/` guiam novos slices verticais (implementar e validar **1 slice por vez** com testes verdes) e prevalecem durante a mudança; sincronize `.agents/rules/business-rules.md` no mesmo slice que alterar uma regra.
+- Regras de negócio vigentes: `docs/it-procurement-spec.md`
+- Precedência em evolução: specs aprovadas em `docs/` guiam novos slices verticais (implementar e validar **1 slice por vez** com testes verdes) e prevalecem durante a mudança.
 - Padrões de código e projeto: `.agents/rules/code-standards.md`
 - Estratégia de testes e critérios de evals: `.agents/rules/testing-strategy.md`
 - Golden dataset: `src/test/resources/evals/golden-dataset.json`
