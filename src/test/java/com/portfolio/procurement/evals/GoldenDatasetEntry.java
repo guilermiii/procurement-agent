@@ -12,6 +12,8 @@ public record GoldenDatasetEntry(
         @JsonProperty("saldo_ti") BigDecimal saldoTi,
         @JsonProperty("status_esperado") String statusEsperado,
         @JsonProperty("exige_aprovacao_humana") boolean exigeAprovacaoHumana,
-        String observacao
+        String observacao,
+        @JsonProperty("regra_esperada") String regraEsperada,
+        @JsonProperty("texto_esperado") String textoEsperado
 ) {
 }
