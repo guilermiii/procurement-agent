@@ -43,7 +43,7 @@ class ProcurementToolsTest {
         Supplier supplier = new Supplier("TechCorp", SupplierStatus.ACTIVE);
         Quote quote = new Quote(supplier, "Mouse", new BigDecimal("120.00"), 2);
 
-        when(quoteRepository.findTop3ByItemNameIgnoreCaseAndSupplierStatusOrderByUnitPriceAsc(
+        when(quoteRepository.findTop3ByItemNameIgnoreCaseAndSupplierStatusOrderByUnitPriceAscDeliveryDaysAsc(
                 "Mouse", SupplierStatus.ACTIVE)).thenReturn(List.of(quote));
 
         var result = procurementTools.listQuotesForItem("Mouse");

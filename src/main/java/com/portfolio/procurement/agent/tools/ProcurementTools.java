@@ -11,6 +11,7 @@ import com.portfolio.procurement.service.OrderService;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -43,11 +44,13 @@ public class ProcurementTools {
     public record BudgetSummary(String department, BigDecimal availableBudget) {
     }
 
+    @Transactional(readOnly = true)
     @Tool(description = "Lista ate 3 cotacoes de fornecedores ACTIVE para um item, ordenadas pelo menor preco.")
     public List<QuoteSummary> listQuotesForItem(
             @ToolParam(description = "Nome do item a cotar") String itemName) {
         List<Quote> quotes = quoteRepository
-                .findTop3ByItemNameIgnoreCaseAndSupplierStatusOrderByUnitPriceAsc(itemName, SupplierStatus.ACTIVE);
+                .findTop3ByItemNameIgnoreCaseAndSupplierStatusOrderByUnitPriceAscDeliveryDaysAsc(
+                        itemName, SupplierStatus.ACTIVE);
         return quotes.stream()
                 .map(q -> new QuoteSummary(
                         q.getSupplier().getId(),
