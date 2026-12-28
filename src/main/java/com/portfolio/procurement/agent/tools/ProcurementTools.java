@@ -3,6 +3,7 @@ package com.portfolio.procurement.agent.tools;
 import com.portfolio.procurement.dto.CatalogLookupResponse;
 import com.portfolio.procurement.dto.CreateOrderRequest;
 import com.portfolio.procurement.dto.OrderResponse;
+import com.portfolio.procurement.model.AgentResponseMode;
 import com.portfolio.procurement.model.BillingCycle;
 import com.portfolio.procurement.model.Budget;
 import com.portfolio.procurement.model.CatalogItem;
@@ -26,12 +27,15 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.springframework.ai.chat.model.ToolContext;
+import org.springframework.ai.support.ToolCallbacks;
+import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.data.domain.PageRequest;
@@ -47,6 +51,8 @@ public class ProcurementTools {
     public static final String CTX_REQUEST_HASH = "requestHash";
     public static final String CTX_SUBMITTED_GUARD = "submittedGuard";
     public static final String CTX_TURN_COLLECTOR = "turnCollector";
+    public static final String CTX_RESPONSE_MODE = "responseMode";
+    public static final String SUBMIT_TOOL_NAME = "submitPurchaseOrder";
 
     private static final int DEFAULT_MY_ORDERS_LIMIT = 5;
     private static final int MAX_MY_ORDERS_LIMIT = 10;
@@ -407,6 +413,12 @@ public class ProcurementTools {
         return new MyOrdersResult(!summaries.isEmpty(), summaries);
     }
 
+    public ToolCallback[] readOnlyToolCallbacks() {
+        return Arrays.stream(ToolCallbacks.from(this))
+                .filter(cb -> !SUBMIT_TOOL_NAME.equals(cb.getToolDefinition().name()))
+                .toArray(ToolCallback[]::new);
+    }
+
     @Tool(
             description =
                     "Submete um pedido de compra passando pelas regras deterministicas, idempotencia e auditoria. Pode ser chamada no maximo 1 vez por requisicao.")
@@ -419,6 +431,9 @@ public class ProcurementTools {
             @ToolParam(description = "Justificativa curta do agente") String justification,
             ToolContext toolContext) {
         Map<String, Object> ctx = toolContext != null ? toolContext.getContext() : Map.of();
+        if (ctx.get(CTX_RESPONSE_MODE) == AgentResponseMode.QUERY) {
+            throw new IllegalStateException("submitPurchaseOrder nao permitida em modo QUERY");
+        }
         String idempotencyKey =
                 requireContextValue(toolContext, CTX_IDEMPOTENCY_KEY, "idempotencyKey");
         String requester = requireContextValue(toolContext, CTX_REQUESTER, "requester");
