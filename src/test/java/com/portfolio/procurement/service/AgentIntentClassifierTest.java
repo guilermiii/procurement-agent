@@ -102,14 +102,18 @@ class AgentIntentClassifierTest {
 
         assertThat(entries).isNotEmpty();
         for (GoldenDatasetEntry entry : entries) {
-            assertThat(classifier.classify(entry.pedido()))
-                    .as("Baseline eval %s (%s) must enter TRANSACTION", entry.id(), entry.pedido())
-                    .isEqualTo(AgentResponseMode.TRANSACTION);
-            assertThat(classifier.hasInterrogativeOrConditionalMarker(entry.pedido()))
-                    .as(
-                            "Baseline eval %s must not be flagged as interrogative/conditional",
-                            entry.id())
-                    .isFalse();
+            if ("QUERY".equalsIgnoreCase(entry.responseModeEsperado())) {
+                assertThat(classifier.classify(entry.pedido()))
+                        .as("Query eval %s (%s) must enter QUERY", entry.id(), entry.pedido())
+                        .isEqualTo(AgentResponseMode.QUERY);
+            } else {
+                assertThat(classifier.classify(entry.pedido()))
+                        .as("Eval %s (%s) must enter TRANSACTION", entry.id(), entry.pedido())
+                        .isEqualTo(AgentResponseMode.TRANSACTION);
+                assertThat(classifier.hasInterrogativeOrConditionalMarker(entry.pedido()))
+                        .as("Eval %s must not be flagged as interrogative/conditional", entry.id())
+                        .isFalse();
+            }
         }
     }
 }

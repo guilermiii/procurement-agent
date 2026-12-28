@@ -21,6 +21,7 @@ public record AgentOrderResponse(
         BigDecimal totalAmount,
         ApproverRole requiredApproverRole,
         String ruleTriggered,
+        String beneficiaryTeam,
         String justification,
         List<QuickReplyOption> quickReplies,
         List<CatalogLookupResponse> catalogOptions,
@@ -40,6 +41,7 @@ public record AgentOrderResponse(
             @JsonProperty("totalAmount") BigDecimal totalAmount,
             @JsonProperty("requiredApproverRole") ApproverRole requiredApproverRole,
             @JsonProperty("ruleTriggered") String ruleTriggered,
+            @JsonProperty("beneficiaryTeam") String beneficiaryTeam,
             @JsonProperty("justification") String justification,
             @JsonProperty("quickReplies") List<QuickReplyOption> quickReplies,
             @JsonProperty("catalogOptions") List<CatalogLookupResponse> catalogOptions,
@@ -59,6 +61,7 @@ public record AgentOrderResponse(
         this.totalAmount = totalAmount;
         this.requiredApproverRole = requiredApproverRole;
         this.ruleTriggered = ruleTriggered;
+        this.beneficiaryTeam = beneficiaryTeam;
         this.justification = justification;
         this.quickReplies = QuickReplyOption.sanitizeList(quickReplies);
         this.catalogOptions = catalogOptions != null ? List.copyOf(catalogOptions) : List.of();
@@ -67,6 +70,43 @@ public record AgentOrderResponse(
         this.promptTokens = promptTokens;
         this.completionTokens = completionTokens;
         this.estimatedCostUsd = estimatedCostUsd;
+    }
+
+    public AgentOrderResponse(
+            String idempotencyKey,
+            AgentResponseMode responseMode,
+            Long purchaseOrderId,
+            OrderStatus status,
+            ExpenseType expenseType,
+            BigDecimal totalAmount,
+            ApproverRole requiredApproverRole,
+            String ruleTriggered,
+            String justification,
+            List<QuickReplyOption> quickReplies,
+            List<CatalogLookupResponse> catalogOptions,
+            List<ProcurementTools.OrderSummary> orderSummaries,
+            List<ProcurementTools.BudgetSummary> budgetSummaries,
+            int promptTokens,
+            int completionTokens,
+            BigDecimal estimatedCostUsd) {
+        this(
+                idempotencyKey,
+                responseMode,
+                purchaseOrderId,
+                status,
+                expenseType,
+                totalAmount,
+                requiredApproverRole,
+                ruleTriggered,
+                null,
+                justification,
+                quickReplies,
+                catalogOptions,
+                orderSummaries,
+                budgetSummaries,
+                promptTokens,
+                completionTokens,
+                estimatedCostUsd);
     }
 
     public AgentOrderResponse(
@@ -90,6 +130,7 @@ public record AgentOrderResponse(
                 totalAmount,
                 requiredApproverRole,
                 ruleTriggered,
+                null,
                 justification,
                 List.of(),
                 List.of(),
