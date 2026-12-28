@@ -21,6 +21,7 @@ import com.portfolio.procurement.repository.InternalInventoryRepository;
 import com.portfolio.procurement.repository.PurchaseOrderRepository;
 import com.portfolio.procurement.service.AgentIntentClassifier;
 import com.portfolio.procurement.service.AuditService;
+import com.portfolio.procurement.service.DepartmentScopeGuard;
 import com.portfolio.procurement.service.IdempotencyService;
 import com.portfolio.procurement.service.OrderService;
 import java.io.IOException;
@@ -52,6 +53,8 @@ public final class ProcurementAgent {
     private static final Logger log = LoggerFactory.getLogger(ProcurementAgent.class);
     private static final String SYSTEM_PROMPT_PATH = "prompts/procurement-system.md";
     private static final String READ_ONLY_QUERY_RULE = "READ_ONLY_QUERY";
+    private static final String DEPARTMENT_NOT_ALLOWED_RULE = "DEPARTMENT_NOT_ALLOWED";
+    private static final int MAX_ITEM_HINT_LENGTH = 120;
     private static final Pattern EXPLICIT_QUANTITY_PATTERN =
             Pattern.compile(
                     "\\b(?:comprar|compre|adquirir|assinar|pedir|solicitar)\\s+(\\d+)\\b",
@@ -68,6 +71,7 @@ public final class ProcurementAgent {
     private final OrderService orderService;
     private final ObjectMapper objectMapper;
     private final AgentIntentClassifier intentClassifier;
+    private final DepartmentScopeGuard departmentScopeGuard;
     private final String systemPrompt;
 
     public ProcurementAgent(
@@ -89,7 +93,8 @@ public final class ProcurementAgent {
                 null,
                 null,
                 objectMapper,
-                new AgentIntentClassifier());
+                new AgentIntentClassifier(),
+                new DepartmentScopeGuard());
     }
 
     public ProcurementAgent(
@@ -113,7 +118,8 @@ public final class ProcurementAgent {
                 null,
                 orderService,
                 objectMapper,
-                new AgentIntentClassifier());
+                new AgentIntentClassifier(),
+                new DepartmentScopeGuard());
     }
 
     public ProcurementAgent(
@@ -138,7 +144,35 @@ public final class ProcurementAgent {
                 inventoryRepository,
                 orderService,
                 objectMapper,
-                new AgentIntentClassifier());
+                new AgentIntentClassifier(),
+                new DepartmentScopeGuard());
+    }
+
+    public ProcurementAgent(
+            ChatClient.Builder chatClientBuilder,
+            ProcurementTools procurementTools,
+            CostTracker costTracker,
+            AuditService auditService,
+            PurchaseOrderRepository orderRepository,
+            IdempotencyService idempotencyService,
+            CatalogItemRepository catalogItemRepository,
+            InternalInventoryRepository inventoryRepository,
+            OrderService orderService,
+            ObjectMapper objectMapper,
+            AgentIntentClassifier intentClassifier) {
+        this(
+                chatClientBuilder,
+                procurementTools,
+                costTracker,
+                auditService,
+                orderRepository,
+                idempotencyService,
+                catalogItemRepository,
+                inventoryRepository,
+                orderService,
+                objectMapper,
+                intentClassifier,
+                new DepartmentScopeGuard());
     }
 
     @Autowired
@@ -153,7 +187,8 @@ public final class ProcurementAgent {
             InternalInventoryRepository inventoryRepository,
             OrderService orderService,
             ObjectMapper objectMapper,
-            AgentIntentClassifier intentClassifier) {
+            AgentIntentClassifier intentClassifier,
+            DepartmentScopeGuard departmentScopeGuard) {
         this.chatClient = chatClientBuilder.build();
         this.procurementTools = procurementTools;
         this.costTracker = costTracker;
@@ -166,6 +201,8 @@ public final class ProcurementAgent {
         this.objectMapper = objectMapper;
         this.intentClassifier =
                 intentClassifier != null ? intentClassifier : new AgentIntentClassifier();
+        this.departmentScopeGuard =
+                departmentScopeGuard != null ? departmentScopeGuard : new DepartmentScopeGuard();
         this.systemPrompt = loadSystemPrompt();
     }
 
@@ -289,6 +326,14 @@ public final class ProcurementAgent {
             String message,
             String requestHash,
             AgentResponseMode intentMode) {
+        DepartmentScopeGuard.ScopeEvaluation scopeEvaluation =
+                departmentScopeGuard.evaluate(effectiveDepartment, message);
+        if (!scopeEvaluation.allowed()) {
+            return handleDepartmentRejected(
+                    idempotencyKey, requester, message, requestHash, scopeEvaluation);
+        }
+        String beneficiaryTeam = scopeEvaluation.beneficiaryTeam();
+
         TurnContextCollector turnCollector = new TurnContextCollector();
         Map<String, Object> toolContext =
                 Map.of(
@@ -354,6 +399,7 @@ public final class ProcurementAgent {
                             po.getTotalAmount(),
                             po.getRequiredApproverRole(),
                             po.getRuleTriggered(),
+                            beneficiaryTeam,
                             po.getRejectionReason() != null ? po.getRejectionReason() : content,
                             quickReplies,
                             turnCollector.catalogOptions(),
@@ -409,6 +455,7 @@ public final class ProcurementAgent {
                         BigDecimal.ZERO,
                         null,
                         fallbackRule,
+                        beneficiaryTeam,
                         content,
                         quickReplies,
                         turnCollector.catalogOptions(),
@@ -444,6 +491,112 @@ public final class ProcurementAgent {
                 completionTokens,
                 cost);
         return clarifyResponse;
+    }
+
+    private AgentOrderResponse handleDepartmentRejected(
+            String idempotencyKey,
+            String requester,
+            String message,
+            String requestHash,
+            DepartmentScopeGuard.ScopeEvaluation scopeEvaluation) {
+        String blockedDepartment = scopeEvaluation.blockedDepartment();
+        String reason = scopeEvaluation.rejectionReason();
+        String safeItemHint = buildSafeItemHint(message);
+        int qty = extractExplicitQuantity(message).orElse(1);
+
+        if (orderService != null) {
+            CreateOrderRequest blockedRequest =
+                    new CreateOrderRequest(
+                            requester.trim(),
+                            blockedDepartment,
+                            safeItemHint,
+                            qty,
+                            null,
+                            null,
+                            reason,
+                            0,
+                            0,
+                            BigDecimal.ZERO);
+            PurchaseOrder po =
+                    orderService
+                            .createOrderForAgent(idempotencyKey, blockedRequest, requestHash)
+                            .order();
+            log.info(
+                    "DepartmentScopeGuard rejected idempotencyKey={} blockedDept={} poId={}",
+                    sanitizeForLog(idempotencyKey),
+                    sanitizeForLog(blockedDepartment),
+                    po.getId());
+            return new AgentOrderResponse(
+                    idempotencyKey,
+                    AgentResponseMode.TRANSACTION,
+                    po.getId(),
+                    po.getStatus(),
+                    po.getExpenseType(),
+                    po.getTotalAmount(),
+                    po.getRequiredApproverRole(),
+                    po.getRuleTriggered(),
+                    null,
+                    po.getRejectionReason() != null ? po.getRejectionReason() : reason,
+                    buildDeterministicQuickReplies(
+                            AgentResponseMode.TRANSACTION,
+                            OrderStatus.REJECTED,
+                            new TurnContextCollector()),
+                    List.of(),
+                    List.of(),
+                    List.of(),
+                    0,
+                    0,
+                    BigDecimal.ZERO);
+        }
+
+        AgentOrderResponse rejectedResponse =
+                new AgentOrderResponse(
+                        idempotencyKey,
+                        AgentResponseMode.TRANSACTION,
+                        null,
+                        OrderStatus.REJECTED,
+                        null,
+                        BigDecimal.ZERO,
+                        null,
+                        DEPARTMENT_NOT_ALLOWED_RULE,
+                        null,
+                        reason,
+                        buildDeterministicQuickReplies(
+                                AgentResponseMode.TRANSACTION,
+                                OrderStatus.REJECTED,
+                                new TurnContextCollector()),
+                        List.of(),
+                        List.of(),
+                        List.of(),
+                        0,
+                        0,
+                        BigDecimal.ZERO);
+        Optional<AgentOrderResponse> raceWinner =
+                persistIdempotencyPayloadOrReplay(idempotencyKey, requestHash, rejectedResponse);
+        if (raceWinner.isPresent()) {
+            return raceWinner.get();
+        }
+        auditService.record(
+                null,
+                requester.trim(),
+                null,
+                OrderStatus.REJECTED.name(),
+                DEPARTMENT_NOT_ALLOWED_RULE,
+                reason,
+                0,
+                0,
+                BigDecimal.ZERO);
+        return rejectedResponse;
+    }
+
+    private static String buildSafeItemHint(String message) {
+        if (message == null || message.isBlank()) {
+            return "solicitacao-fora-de-escopo";
+        }
+        String cleaned = message.replace('\r', ' ').replace('\n', ' ').trim();
+        return cleaned.length() > MAX_ITEM_HINT_LENGTH
+                ? cleaned.substring(0, MAX_ITEM_HINT_LENGTH)
+                : cleaned;
     }
 
     private Optional<PurchaseOrder> tryDeterministicFallbacks(
@@ -763,6 +916,7 @@ public final class ProcurementAgent {
                         saved.totalAmount(),
                         saved.requiredApproverRole(),
                         saved.ruleTriggered(),
+                        saved.beneficiaryTeam(),
                         saved.justification(),
                         saved.quickReplies(),
                         saved.catalogOptions(),

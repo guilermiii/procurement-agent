@@ -13,4 +13,6 @@ public record GoldenDatasetEntry(
         @JsonProperty("exige_aprovacao_humana") boolean exigeAprovacaoHumana,
         String observacao,
         @JsonProperty("regra_esperada") String regraEsperada,
-        @JsonProperty("texto_esperado") String textoEsperado) {}
+        @JsonProperty("texto_esperado") String textoEsperado,
+        @JsonProperty("response_mode_esperado") String responseModeEsperado,
+        @JsonProperty("exige_zero_po") Boolean exigeZeroPo) {}
