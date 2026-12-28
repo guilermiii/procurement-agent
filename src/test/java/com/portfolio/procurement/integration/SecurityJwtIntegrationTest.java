@@ -26,11 +26,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 @AutoConfigureMockMvc
 @Testcontainers
 @ActiveProfiles("test")
-@TestPropertySource(
-        properties = {
-            "procurement.security.enabled=true",
-            "procurement.security.jwt.secret=" + TestJwtHelper.TEST_SECRET
-        })
+@TestPropertySource(properties = {"procurement.security.jwt.secret=" + TestJwtHelper.TEST_SECRET})
 class SecurityJwtIntegrationTest {
 
     @Container @ServiceConnection
@@ -134,5 +130,37 @@ class SecurityJwtIntegrationTest {
                                 .content(
                                         "{\"approver\":\"other\",\"approverRole\":\"IT_DIRECTOR\",\"approved\":true,\"reason\":\"self\"}"))
                 .andExpect(status().isUnprocessableEntity());
+    }
+
+    @Test
+    void acceptsOrderPayloadOmittingRequesterAndDepartmentWhenBoundFromJwt() throws Exception {
+        String key = "jwt-omit-" + UUID.randomUUID();
+        String body =
+                """
+                {
+                  "itemName": "mouse sem fio",
+                  "quantity": 1
+                }
+                """;
+
+        mockMvc.perform(
+                        post("/api/orders")
+                                .header("Idempotency-Key", key)
+                                .with(
+                                        jwt().jwt(
+                                                        j ->
+                                                                j.subject("bob-jwt")
+                                                                        .claim(
+                                                                                "department_id",
+                                                                                "TI"))
+                                                .authorities(
+                                                        new SimpleGrantedAuthority(
+                                                                "ROLE_EMPLOYEE")))
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(body))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.requester").value("bob-jwt"))
+                .andExpect(jsonPath("$.department").value("TI"))
+                .andExpect(jsonPath("$.status").value("APPROVED"));
     }
 }

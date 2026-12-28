@@ -52,7 +52,7 @@ class ProcurementAgentTest {
                         null,
                         OffsetDateTime.now(ZoneOffset.UTC));
 
-        when(idempotencyService.computeAgentHash("gui", "1 mouse")).thenReturn("hash-replay");
+        when(idempotencyService.computeAgentHash("gui", "TI", "1 mouse")).thenReturn("hash-replay");
         when(idempotencyService.findAndValidate("key-replay", "hash-replay"))
                 .thenReturn(
                         Optional.of(
@@ -75,6 +75,40 @@ class ProcurementAgentTest {
         assertThat(response.totalAmount()).isEqualByComparingTo("150.00");
         assertThat(response.expenseType()).isEqualTo(ExpenseType.OPEX);
         assertThat(response.promptTokens()).isZero();
+        verify(chatClient, never()).prompt();
+    }
+
+    @Test
+    void shouldFallbackSafelyWhenCorruptReplayPayloadHasCrLfInIdempotencyKey() {
+        ChatClient.Builder builder = mock(ChatClient.Builder.class);
+        ChatClient chatClient = mock(ChatClient.class);
+        when(builder.build()).thenReturn(chatClient);
+
+        PurchaseOrderRepository orderRepo = mock(PurchaseOrderRepository.class);
+        IdempotencyService idempotencyService = mock(IdempotencyService.class);
+        String dirtyKey = "key\r\nforged=log";
+
+        when(idempotencyService.computeAgentHash("gui", "TI", "1 mouse")).thenReturn("hash-bad");
+        when(idempotencyService.findAndValidate(dirtyKey, "hash-bad"))
+                .thenReturn(
+                        Optional.of(
+                                new IdempotencyKeyRecord(
+                                        dirtyKey, "hash-bad", null, 200, "{invalid-json")));
+
+        ProcurementAgent agent =
+                new ProcurementAgent(
+                        builder,
+                        mock(ProcurementTools.class),
+                        new CostTracker(),
+                        mock(AuditService.class),
+                        orderRepo,
+                        idempotencyService,
+                        new ObjectMapper());
+
+        AgentOrderResponse response = agent.handleRequest(dirtyKey, "gui", "1 mouse");
+
+        assertThat(response.status()).isEqualTo(OrderStatus.NEEDS_CLARIFICATION);
+        assertThat(response.ruleTriggered()).isEqualTo("IDEMPOTENT_REPLAY");
         verify(chatClient, never()).prompt();
     }
 }

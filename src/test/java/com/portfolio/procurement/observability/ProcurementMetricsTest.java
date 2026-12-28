@@ -45,6 +45,24 @@ class ProcurementMetricsTest {
     }
 
     @Test
+    void shouldRecordOrderRejectedWithRuleTag() {
+        metrics.recordOrderRejected("SHADOW_IT_UNSANCTIONED_TOOL");
+        metrics.recordOrderRejected(" ");
+
+        Counter shadow =
+                registry.find(ProcurementMetrics.ORDERS_REJECTED)
+                        .tag("rule", "SHADOW_IT_UNSANCTIONED_TOOL")
+                        .counter();
+        Counter unknown =
+                registry.find(ProcurementMetrics.ORDERS_REJECTED).tag("rule", "UNKNOWN").counter();
+
+        assertThat(shadow).isNotNull();
+        assertThat(shadow.count()).isEqualTo(1.0);
+        assertThat(unknown).isNotNull();
+        assertThat(unknown.count()).isEqualTo(1.0);
+    }
+
+    @Test
     void shouldRecordBudgetHoldExpired() {
         metrics.recordBudgetHoldExpired();
         metrics.recordBudgetHoldExpired();
