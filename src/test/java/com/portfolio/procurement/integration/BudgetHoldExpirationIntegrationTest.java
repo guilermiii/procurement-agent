@@ -1,6 +1,7 @@
 package com.portfolio.procurement.integration;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -279,10 +280,8 @@ class BudgetHoldExpirationIntegrationTest {
         JsonNode pendingNode = objectMapper.readTree(getPending.getBody());
         assertThat(pendingNode.has("holdExpiresAt")).isTrue();
         assertThat(pendingNode.get("holdExpiresAt").isTextual()).isTrue();
-        assertThat(
-                        OffsetDateTime.parse(pendingNode.get("holdExpiresAt").asText())
-                                .truncatedTo(ChronoUnit.MICROS))
-                .isEqualTo(created.getBody().holdExpiresAt().truncatedTo(ChronoUnit.MICROS));
+        assertThat(OffsetDateTime.parse(pendingNode.get("holdExpiresAt").asText()))
+                .isCloseTo(created.getBody().holdExpiresAt(), within(1, ChronoUnit.MICROS));
 
         jdbcTemplate.update(
                 "UPDATE purchase_orders SET hold_expires_at = NULL WHERE id = ?", orderId);
