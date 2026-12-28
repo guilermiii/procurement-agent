@@ -79,6 +79,9 @@ public class PurchaseOrder {
     @Column(name = "budget_state", nullable = false, length = 20)
     private BudgetState budgetState = BudgetState.NONE;
 
+    @Column(name = "hold_expires_at")
+    private OffsetDateTime holdExpiresAt;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private OffsetDateTime createdAt = OffsetDateTime.now();
 
@@ -247,6 +250,22 @@ public class PurchaseOrder {
     public void markBudgetDebited() {
         this.budgetState = BudgetState.DEBITED;
         this.updatedAt = OffsetDateTime.now();
+    }
+
+    public OffsetDateTime getHoldExpiresAt() {
+        return holdExpiresAt;
+    }
+
+    public void setHoldExpiresAt(OffsetDateTime holdExpiresAt) {
+        this.holdExpiresAt = holdExpiresAt;
+    }
+
+    public void markExpiredHold(String reason, String ruleTriggered, OffsetDateTime now) {
+        this.status = OrderStatus.REJECTED;
+        this.budgetState = BudgetState.RELEASED;
+        this.rejectionReason = reason;
+        this.ruleTriggered = ruleTriggered;
+        this.updatedAt = now;
     }
 
     public OffsetDateTime getCreatedAt() {
