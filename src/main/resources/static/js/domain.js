@@ -14,10 +14,9 @@ const ORDER_STATUS_LABELS = {
 };
 
 const BUDGET_STATE_LABELS = {
-  ACTIVE: { label: "Ativo", tone: "ok" },
+  NONE: { label: "Sem reserva", tone: "neutral" },
   RESERVED: { label: "Reservado", tone: "warn" },
-  EXHAUSTED: { label: "Esgotado", tone: "danger" },
-  EXPIRED: { label: "Expirado", tone: "neutral" },
+  DEBITED: { label: "Debitado", tone: "ok" },
   RELEASED: { label: "Liberado", tone: "ok" },
 };
 
@@ -66,6 +65,14 @@ const RULE_TRIGGERED_LABELS = {
   CATALOG_ITEM_NOT_FOUND: "Item não encontrado no catálogo",
   BUDGET_EXCEEDED: "Orçamento insuficiente",
   INSUFFICIENT_BUDGET: "Orçamento insuficiente",
+  BUDGET_HOLD_EXPIRED: "Reserva de orçamento expirada",
+  HUMAN_APPROVED: "Aprovado manualmente",
+  HUMAN_REJECTED: "Rejeitado manualmente",
+  APPROVAL_DENIED: "Aprovação negada",
+  AGENT_EXECUTION: "Decisão processada pelo agente",
+  AGENT_REJECTED: "Rejeitado pelo agente",
+  NEEDS_CLARIFICATION: "Esclarecimento necessário",
+  IDEMPOTENT_REPLAY: "Requisição idempotente reutilizada",
   SOD_VIOLATION: "Violação de segregação de funções (SoD)",
   SELF_APPROVAL_FORBIDDEN: "Autoaprovação não permitida",
   INSUFFICIENT_APPROVER_ROLE: "Alçada de aprovação insuficiente",
@@ -144,6 +151,35 @@ function decodeBase64Url(segment) {
   return new TextDecoder("utf-8").decode(bytes);
 }
 
+function addNormalizedRoles(raw, target) {
+  if (!raw) return;
+  const values = Array.isArray(raw) ? raw : String(raw).split(/[\s,]+/);
+  for (const item of values) {
+    if (item === null || item === undefined) continue;
+    let role = String(item).trim().toUpperCase();
+    if (!role) continue;
+    if (role.startsWith("ROLE_")) {
+      role = role.slice(5);
+    }
+    if (role) target.add(role);
+  }
+}
+
+function extractRoles(payload) {
+  const roles = new Set();
+  addNormalizedRoles(payload?.roles, roles);
+  addNormalizedRoles(payload?.scope, roles);
+  addNormalizedRoles(payload?.scp, roles);
+  addNormalizedRoles(payload?.role, roles);
+  return Array.from(roles);
+}
+
+function resolvePrimaryRole(roles) {
+  if (roles.includes("IT_DIRECTOR")) return "IT_DIRECTOR";
+  if (roles.includes("IT_MANAGER")) return "IT_MANAGER";
+  return roles[0] || "-";
+}
+
 /**
  * Decodes JWT payload strictly for UX display (session chip, role label, expiry hint).
  * Never used for authorization or security decisions — the backend enforces all checks.
@@ -152,22 +188,34 @@ export function decodeJwtSession(token) {
   const clean = String(token || "").trim();
   if (!clean) return null;
   const parts = clean.split(".");
-  if (parts.length < 2) {
-    return { validFormat: false, sub: "-", role: "-", departmentId: "-", exp: null, isExpired: false };
+  if (parts.length !== 3 || parts.some((segment) => !segment)) {
+    return { validFormat: false, sub: "-", role: "-", roles: [], departmentId: "-", exp: null, isExpired: false };
   }
   try {
     const payload = JSON.parse(decodeBase64Url(parts[1]));
-    const expSeconds = typeof payload.exp === "number" ? payload.exp : null;
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      return { validFormat: false, sub: "-", role: "-", roles: [], departmentId: "-", exp: null, isExpired: false };
+    }
+    const expSeconds = typeof payload.exp === "number" && Number.isFinite(payload.exp) ? payload.exp : null;
     const isExpired = expSeconds !== null ? expSeconds * 1000 <= Date.now() : false;
+    const roles = extractRoles(payload);
+    const sub = typeof payload.sub === "string" && payload.sub.trim() ? payload.sub.trim() : "-";
+    const departmentId =
+      typeof payload.department_id === "string" && payload.department_id.trim()
+        ? payload.department_id.trim()
+        : typeof payload.department === "string" && payload.department.trim()
+          ? payload.department.trim()
+          : "-";
     return {
       validFormat: true,
-      sub: payload.sub || "-",
-      role: payload.role || "-",
-      departmentId: payload.department_id || payload.department || "-",
+      sub,
+      role: resolvePrimaryRole(roles),
+      roles,
+      departmentId,
       exp: expSeconds,
       isExpired,
     };
   } catch {
-    return { validFormat: false, sub: "-", role: "-", departmentId: "-", exp: null, isExpired: false };
+    return { validFormat: false, sub: "-", role: "-", roles: [], departmentId: "-", exp: null, isExpired: false };
   }
 }
