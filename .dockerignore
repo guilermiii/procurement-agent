@@ -8,6 +8,9 @@ target/
 docs/
 *.md
 docker-compose*.yml
+Dockerfile
+src/test/
 .idea/
 .vscode/
 *.log
+*.tmp

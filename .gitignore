@@ -7,3 +7,6 @@ target/
 *.iml
 .DS_Store
 docs/*-spec.md
+e2e/node_modules/
+e2e/playwright-report/
+e2e/test-results/
