@@ -71,13 +71,18 @@ function updateSessionUi() {
   if (session.departmentId && session.departmentId !== "-") {
     parts.push(session.departmentId);
   }
-  if (session.isExpired) {
+  if (!session.validFormat) {
+    sessionChip.classList.add("session-chip--expired");
+    sessionChipLabel.textContent = "Token inválido";
+  } else if (session.isExpired) {
     sessionChip.classList.add("session-chip--expired");
     parts.push("Expirada");
+    sessionChipLabel.textContent = parts.join(" · ");
   } else {
     sessionChip.classList.add("session-chip--active");
+    parts.push("Ativa");
+    sessionChipLabel.textContent = parts.join(" · ");
   }
-  sessionChipLabel.textContent = parts.join(" · ");
 
   sessionPreview.classList.remove("hidden");
   sessionPreview.replaceChildren();

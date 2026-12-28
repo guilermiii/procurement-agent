@@ -8,15 +8,15 @@ function makeJwt(payload) {
 
 const SAMPLE_JWT = makeJwt({
   sub: "joao",
-  role: "MANAGER",
+  role: "IT_MANAGER",
   department_id: "TI",
   exp: Math.floor(Date.now() / 1000) + 3600,
 });
 
 const EXPIRED_JWT = makeJwt({
   sub: "maria",
-  role: "FINANCE",
-  department_id: "FIN",
+  role: "IT_DIRECTOR",
+  department_id: "TI",
   exp: Math.floor(Date.now() / 1000) - 60,
 });
 
@@ -39,8 +39,13 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     const stored = await page.evaluate(() => sessionStorage.getItem("procurement_jwt"));
     expect(stored).toBe(SAMPLE_JWT);
     await expect(page.locator("#session-chip")).toContainText("joao");
-    await expect(page.locator("#session-chip")).toContainText("Gestor");
+    await expect(page.locator("#session-chip")).toContainText("Gestor de TI");
     await expect(page.locator("#session-chip")).toContainText("TI");
+    await expect(page.locator("#session-chip")).toContainText("Ativa");
+
+    await connectSession(page, "not-a-jwt");
+    await expect(page.locator("#session-chip")).toContainText("Token inválido");
+    await expect(page.locator("#session-chip")).toHaveClass(/session-chip--expired/);
 
     await connectSession(page, EXPIRED_JWT);
     await expect(page.locator("#session-chip")).toContainText("Expirada");
@@ -187,11 +192,57 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
 
     const banner = page.locator("#banner");
     await expect(banner).toBeVisible();
+    await expect(banner).toHaveAttribute("role", "alert");
+    await expect(banner).toHaveClass(/error/);
     await expect(banner).toContainText("Shadow IT: ferramenta não homologada");
     await expect(banner).toContainText("SHADOW_IT_UNSANCTIONED_TOOL");
 
     await page.click("#banner-dismiss");
     await expect(banner).toHaveClass(/hidden/);
+  });
+
+  test("6b. Approvals view handles 422 SOD_VIOLATION and renders untrusted text safely", async ({ page }) => {
+    const xssItem = '<img src=x onerror="window.__xss=1">Notebook';
+    await page.route("**/api/orders", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([
+          {
+            id: 77,
+            itemName: xssItem,
+            requester: "joao",
+            totalAmount: 4500,
+            requiredApproverRole: "IT_DIRECTOR",
+            status: "PENDING_APPROVAL",
+          },
+        ]),
+      }),
+    );
+    await page.route("**/api/approvals/77/decision", (route) =>
+      route.fulfill({
+        status: 422,
+        contentType: "application/problem+json",
+        body: JSON.stringify({
+          title: "Unprocessable Entity",
+          status: 422,
+          detail: "Autoaprovação não permitida.",
+          ruleTriggered: "SOD_VIOLATION",
+        }),
+      }),
+    );
+
+    page.on("dialog", (dialog) => dialog.accept("aprovando"));
+    await page.goto("/#approvals");
+    await expect(page.locator("body")).toContainText("Diretor de TI");
+    await expect(page.locator("body")).toContainText("Aguardando aprovação");
+    expect(await page.evaluate(() => Boolean(window.__xss))).toBe(false);
+
+    await page.getByRole("button", { name: "Aprovar" }).click();
+    const banner = page.locator("#banner");
+    await expect(banner).toBeVisible();
+    await expect(banner).toHaveAttribute("role", "alert");
+    await expect(banner).toContainText("SOD_VIOLATION");
   });
 
   test("7. Resources view handles partial failure (budgets ok, inventory 500)", async ({ page }) => {

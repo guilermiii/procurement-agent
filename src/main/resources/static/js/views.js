@@ -107,35 +107,46 @@ export async function renderOrdersView(root, notify, onOpenSession) {
   // Direct order form
   const directForm = el("form", {}, [
     el("div", { class: "field" }, [
-      el("label", { text: "Solicitante" }),
-      el("input", { name: "requester", required: true, placeholder: "ex: ana.silva" }),
+      el("label", { for: "direct-requester", text: "Solicitante" }),
+      el("input", { id: "direct-requester", name: "requester", required: true, placeholder: "ex: ana.silva" }),
     ]),
     el("div", { class: "field" }, [
-      el("label", { text: "Departamento" }),
-      el("input", { name: "department", required: true, placeholder: "ex: TI" }),
+      el("label", { for: "direct-department", text: "Departamento" }),
+      el("input", { id: "direct-department", name: "department", required: true, placeholder: "ex: TI" }),
     ]),
     el("div", { class: "field" }, [
-      el("label", { text: "Item" }),
-      el("input", { name: "itemName", required: true, placeholder: "ex: Notebook Dell" }),
+      el("label", { for: "direct-item", text: "Item" }),
+      el("input", { id: "direct-item", name: "itemName", required: true, placeholder: "ex: Notebook Dell" }),
     ]),
     el("div", { class: "grid-2" }, [
       el("div", { class: "field" }, [
-        el("label", { text: "Quantidade" }),
-        el("input", { name: "quantity", type: "number", min: 1, max: 10000, value: 1, required: true }),
+        el("label", { for: "direct-quantity", text: "Quantidade" }),
+        el("input", {
+          id: "direct-quantity",
+          name: "quantity",
+          type: "number",
+          min: 1,
+          max: 10000,
+          value: 1,
+          required: true,
+        }),
       ]),
       el("div", { class: "field" }, [
-        el("label", { text: "ID Fornecedor (opcional)" }),
-        el("input", { name: "supplierId", type: "number", min: 1 }),
+        el("label", { for: "direct-supplier", text: "ID Fornecedor (opcional)" }),
+        el("input", { id: "direct-supplier", name: "supplierId", type: "number", min: 1 }),
       ]),
     ]),
     el("div", { class: "field" }, [
-      el("label", { text: "Prazo máx. entrega (dias, opcional)" }),
-      el("input", { name: "maxDeliveryDays", type: "number", min: 1 }),
+      el("label", { for: "direct-sla", text: "Prazo máx. entrega (dias, opcional)" }),
+      el("input", { id: "direct-sla", name: "maxDeliveryDays", type: "number", min: 1 }),
     ]),
     el("button", { type: "submit", class: "btn btn-primary", text: "Criar pedido direto" }),
   ]);
 
   let directKey = newIdempotencyKey();
+  directForm.addEventListener("input", () => {
+    directKey = newIdempotencyKey();
+  });
   directForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     const btn = directForm.querySelector("button[type=submit]");
@@ -178,12 +189,13 @@ export async function renderOrdersView(root, notify, onOpenSession) {
   // Agent order form
   const agentForm = el("form", {}, [
     el("div", { class: "field" }, [
-      el("label", { text: "Solicitante" }),
-      el("input", { name: "requester", required: true, placeholder: "ex: ana.silva" }),
+      el("label", { for: "agent-requester", text: "Solicitante" }),
+      el("input", { id: "agent-requester", name: "requester", required: true, placeholder: "ex: ana.silva" }),
     ]),
     el("div", { class: "field" }, [
-      el("label", { text: "Pedido em linguagem natural" }),
+      el("label", { for: "agent-message", text: "Pedido em linguagem natural" }),
       el("textarea", {
+        id: "agent-message",
         name: "message",
         required: true,
         placeholder: "Ex: Preciso comprar 2 monitores 27 polegadas para o time de engenharia.",
@@ -193,6 +205,9 @@ export async function renderOrdersView(root, notify, onOpenSession) {
   ]);
 
   let agentKey = newIdempotencyKey();
+  agentForm.addEventListener("input", () => {
+    agentKey = newIdempotencyKey();
+  });
   agentForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     const btn = agentForm.querySelector("button[type=submit]");
@@ -207,6 +222,7 @@ export async function renderOrdersView(root, notify, onOpenSession) {
         agentKey,
       );
       const statusDesc = describeOrderStatus(resp.status);
+      const ruleDesc = describeRuleTriggered(resp.ruleTriggered);
       notify(`Agente respondeu: ${statusDesc.label}.`, "ok");
       resultBox.classList.remove("hidden");
       resultBox.replaceChildren(
@@ -219,6 +235,7 @@ export async function renderOrdersView(root, notify, onOpenSession) {
             text: ` · Total: ${formatMoney(resp.totalAmount)} · Tokens: ${(resp.promptTokens || 0) + (resp.completionTokens || 0)}`,
           }),
         ]),
+        ruleDesc.code ? el("p", { class: "code-hint", text: `Regra: ${ruleDesc.label} (${ruleDesc.code})` }) : null,
         el("p", { class: "muted", text: resp.justification || "" }),
       );
       agentForm.reset();
