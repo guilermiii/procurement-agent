@@ -42,6 +42,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class OrderService {
 
     public static final String RULE_BUDGET_HOLD_EXPIRED = "BUDGET_HOLD_EXPIRED";
+    public static final String RULE_CATALOG_ITEM_NOT_FOUND = "CATALOG_ITEM_NOT_FOUND";
 
     private final PurchaseOrderRepository orderRepository;
     private final SupplierRepository supplierRepository;
@@ -141,12 +142,26 @@ public class OrderService {
 
     @Transactional
     public CreateOrderResult createOrder(String idempotencyKey, CreateOrderRequest request) {
-        return createOrder(idempotencyKey, request, null);
+        return createOrderInternal(idempotencyKey, request, null, false);
     }
 
     @Transactional
     public CreateOrderResult createOrder(
             String idempotencyKey, CreateOrderRequest request, String overrideRequestHash) {
+        return createOrderInternal(idempotencyKey, request, overrideRequestHash, false);
+    }
+
+    @Transactional
+    public CreateOrderResult createOrderForAgent(
+            String idempotencyKey, CreateOrderRequest request, String overrideRequestHash) {
+        return createOrderInternal(idempotencyKey, request, overrideRequestHash, true);
+    }
+
+    private CreateOrderResult createOrderInternal(
+            String idempotencyKey,
+            CreateOrderRequest request,
+            String overrideRequestHash,
+            boolean rejectMissingCatalogItem) {
         if (request.requester() == null || request.requester().isBlank()) {
             throw new IllegalArgumentException("Solicitante obrigatorio");
         }
@@ -197,13 +212,28 @@ public class OrderService {
         }
 
         // Fase 1 — RN-02: Lookup no catalogo + Combate a Shadow IT
-        CatalogItem catalogItem =
-                catalogItemRepository
-                        .findByNormalizedItemName(itemName)
-                        .orElseThrow(
-                                () ->
-                                        new ResourceNotFoundException(
-                                                "Item nao encontrado no catalogo: " + itemName));
+        Optional<CatalogItem> catalogItemOpt =
+                catalogItemRepository.findByNormalizedItemName(itemName);
+        if (catalogItemOpt.isEmpty()) {
+            if (rejectMissingCatalogItem) {
+                return persistAndAuditRejected(
+                        idempotencyKey,
+                        requestHash,
+                        requester,
+                        department,
+                        null,
+                        itemName,
+                        request.quantity(),
+                        request.maxDeliveryDays(),
+                        null,
+                        RULE_CATALOG_ITEM_NOT_FOUND,
+                        "Item nao homologado no catalogo de TI: " + itemName,
+                        request,
+                        now);
+            }
+            throw new ResourceNotFoundException("Item nao encontrado no catalogo: " + itemName);
+        }
+        CatalogItem catalogItem = catalogItemOpt.get();
 
         if (!catalogItem.isSanctioned()) {
             List<CatalogItem> alternatives =

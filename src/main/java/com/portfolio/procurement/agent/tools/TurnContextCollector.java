@@ -1,0 +1,68 @@
+package com.portfolio.procurement.agent.tools;
+
+import com.portfolio.procurement.dto.CatalogLookupResponse;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+public final class TurnContextCollector {
+
+    public static final int MAX_CATALOG_OPTIONS = 5;
+    public static final int MAX_ORDER_SUMMARIES = 10;
+    public static final int MAX_BUDGET_SUMMARIES = 4;
+
+    private final Map<String, CatalogLookupResponse> catalogOptionsByItemName =
+            new LinkedHashMap<>();
+    private final Map<Long, ProcurementTools.OrderSummary> orderSummariesById =
+            new LinkedHashMap<>();
+    private final Map<String, ProcurementTools.BudgetSummary> budgetSummariesByKey =
+            new LinkedHashMap<>();
+
+    public synchronized void addCatalogOption(CatalogLookupResponse option) {
+        if (option == null || option.itemName() == null) {
+            return;
+        }
+        if (catalogOptionsByItemName.size() >= MAX_CATALOG_OPTIONS) {
+            return;
+        }
+        String key = option.itemName().trim().toLowerCase(Locale.ROOT);
+        catalogOptionsByItemName.putIfAbsent(key, option);
+    }
+
+    public synchronized void addOrderSummary(ProcurementTools.OrderSummary summary) {
+        if (summary == null || summary.id() == null) {
+            return;
+        }
+        if (orderSummariesById.size() >= MAX_ORDER_SUMMARIES) {
+            return;
+        }
+        orderSummariesById.putIfAbsent(summary.id(), summary);
+    }
+
+    public synchronized void addBudgetSummary(ProcurementTools.BudgetSummary summary) {
+        if (summary == null || summary.department() == null || summary.expenseType() == null) {
+            return;
+        }
+        if (budgetSummariesByKey.size() >= MAX_BUDGET_SUMMARIES) {
+            return;
+        }
+        String key =
+                summary.department().trim().toUpperCase(Locale.ROOT)
+                        + ":"
+                        + summary.expenseType().trim().toUpperCase(Locale.ROOT);
+        budgetSummariesByKey.putIfAbsent(key, summary);
+    }
+
+    public synchronized List<CatalogLookupResponse> catalogOptions() {
+        return List.copyOf(catalogOptionsByItemName.values());
+    }
+
+    public synchronized List<ProcurementTools.OrderSummary> orderSummaries() {
+        return List.copyOf(orderSummariesById.values());
+    }
+
+    public synchronized List<ProcurementTools.BudgetSummary> budgetSummaries() {
+        return List.copyOf(budgetSummariesByKey.values());
+    }
+}

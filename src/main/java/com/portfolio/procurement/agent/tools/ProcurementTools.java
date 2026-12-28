@@ -1,5 +1,6 @@
 package com.portfolio.procurement.agent.tools;
 
+import com.portfolio.procurement.dto.CatalogLookupResponse;
 import com.portfolio.procurement.dto.CreateOrderRequest;
 import com.portfolio.procurement.dto.OrderResponse;
 import com.portfolio.procurement.model.BillingCycle;
@@ -9,17 +10,22 @@ import com.portfolio.procurement.model.DataClassification;
 import com.portfolio.procurement.model.InternalInventory;
 import com.portfolio.procurement.model.InventoryType;
 import com.portfolio.procurement.model.ItemCategory;
+import com.portfolio.procurement.model.OrderStatus;
+import com.portfolio.procurement.model.PurchaseOrder;
 import com.portfolio.procurement.model.Quote;
 import com.portfolio.procurement.model.SupplierStatus;
 import com.portfolio.procurement.repository.BudgetRepository;
 import com.portfolio.procurement.repository.CatalogItemRepository;
 import com.portfolio.procurement.repository.InternalInventoryRepository;
+import com.portfolio.procurement.repository.PurchaseOrderRepository;
 import com.portfolio.procurement.repository.QuoteRepository;
+import com.portfolio.procurement.service.CatalogLookupService;
 import com.portfolio.procurement.service.OrderService;
 import com.portfolio.procurement.service.PolicyService;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -28,6 +34,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -39,11 +46,20 @@ public class ProcurementTools {
     public static final String CTX_DEPARTMENT = "department";
     public static final String CTX_REQUEST_HASH = "requestHash";
     public static final String CTX_SUBMITTED_GUARD = "submittedGuard";
+    public static final String CTX_TURN_COLLECTOR = "turnCollector";
+
+    private static final int DEFAULT_MY_ORDERS_LIMIT = 5;
+    private static final int MAX_MY_ORDERS_LIMIT = 10;
+    private static final int UNIQUE_MATCH_MIN_SCORE =
+            CatalogLookupService.SCORE_ALL_TOKENS_ITEM_NAME;
+    private static final int SIMILAR_SOFTWARE_LIMIT = 3;
 
     private final QuoteRepository quoteRepository;
     private final BudgetRepository budgetRepository;
     private final CatalogItemRepository catalogItemRepository;
     private final InternalInventoryRepository inventoryRepository;
+    private final PurchaseOrderRepository orderRepository;
+    private final CatalogLookupService catalogLookupService;
     private final OrderService orderService;
     private final PolicyService policyService;
     private final Clock clock;
@@ -53,6 +69,8 @@ public class ProcurementTools {
             BudgetRepository budgetRepository,
             CatalogItemRepository catalogItemRepository,
             InternalInventoryRepository inventoryRepository,
+            PurchaseOrderRepository orderRepository,
+            CatalogLookupService catalogLookupService,
             OrderService orderService,
             PolicyService policyService,
             Clock clock) {
@@ -60,10 +78,18 @@ public class ProcurementTools {
         this.budgetRepository = budgetRepository;
         this.catalogItemRepository = catalogItemRepository;
         this.inventoryRepository = inventoryRepository;
+        this.orderRepository = orderRepository;
+        this.catalogLookupService = catalogLookupService;
         this.orderService = orderService;
         this.policyService = policyService;
         this.clock = clock;
     }
+
+    public record SearchCatalogResult(
+            boolean found,
+            String normalizedQuery,
+            List<CatalogLookupResponse> matches,
+            List<CatalogLookupResponse> similarSoftwareItems) {}
 
     public record CatalogInventorySummary(
             boolean found,
@@ -75,7 +101,8 @@ public class ProcurementTools {
             boolean sanctioned,
             List<String> sanctionedAlternatives,
             int totalAvailableInternalQuantity,
-            List<String> sourceReferences) {}
+            List<String> sourceReferences,
+            List<CatalogLookupResponse> suggestedItems) {}
 
     public record QuoteSummary(
             Long supplierId,
@@ -97,18 +124,109 @@ public class ProcurementTools {
             BigDecimal spentBudget,
             BigDecimal availableBudget) {}
 
+    public record OrderSummary(
+            Long id,
+            String itemName,
+            Integer quantity,
+            BigDecimal totalAmount,
+            OrderStatus status,
+            String ruleTriggered,
+            String expenseType,
+            OffsetDateTime createdAt) {}
+
+    public record MyOrdersResult(boolean found, List<OrderSummary> orders) {}
+
+    @Transactional(readOnly = true)
+    @Tool(
+            description =
+                    "Busca itens no catalogo de TI com tolerancia a plural, acentos, hifens, prefixos de compra e sinonimos comuns. Use antes de concluir que um item nao existe.")
+    public SearchCatalogResult searchCatalog(
+            @ToolParam(description = "Termo de busca em linguagem natural") String query,
+            @ToolParam(description = "Quantidade maxima de resultados (padrao 5, maximo 10)")
+                    Integer limit,
+            ToolContext toolContext) {
+        int effectiveLimit =
+                (limit == null || limit <= 0)
+                        ? CatalogLookupService.DEFAULT_SEARCH_LIMIT
+                        : Math.min(limit, CatalogLookupService.MAX_SEARCH_LIMIT);
+
+        String normalizedQuery = catalogLookupService.normalizeSearchTerm(query);
+        List<CatalogLookupResponse> matches =
+                catalogLookupService.searchCatalogScored(query, effectiveLimit).stream()
+                        .map(CatalogLookupService.ScoredCatalogMatch::item)
+                        .toList();
+
+        TurnContextCollector collector = extractCollector(toolContext);
+        if (collector != null) {
+            matches.forEach(collector::addCatalogOption);
+        }
+
+        if (matches.isEmpty()) {
+            List<CatalogLookupResponse> similarSoftware =
+                    catalogLookupService.findSanctionedByCategory(
+                            ItemCategory.SAAS, SIMILAR_SOFTWARE_LIMIT);
+            return new SearchCatalogResult(false, normalizedQuery, List.of(), similarSoftware);
+        }
+        return new SearchCatalogResult(true, normalizedQuery, matches, List.of());
+    }
+
     @Transactional(readOnly = true)
     @Tool(
             description =
                     "Consulta metadados do catalogo de TI (homologacao/Shadow IT, alternativas) e saldo de estoque interno ou pool de licencas SaaS.")
     public CatalogInventorySummary checkInternalInventoryAndCatalog(
-            @ToolParam(description = "Nome do item a consultar") String itemName) {
+            @ToolParam(description = "Nome do item a consultar") String itemName,
+            ToolContext toolContext) {
+        TurnContextCollector collector = extractCollector(toolContext);
         Optional<CatalogItem> itemOpt = catalogItemRepository.findByNormalizedItemName(itemName);
+        CatalogLookupResponse matchedDto = null;
+
+        if (itemOpt.isEmpty()) {
+            List<CatalogLookupService.ScoredCatalogMatch> candidates =
+                    catalogLookupService.searchCatalogScored(
+                            itemName, CatalogLookupService.DEFAULT_SEARCH_LIMIT);
+            List<CatalogLookupService.ScoredCatalogMatch> strongMatches =
+                    candidates.stream().filter(c -> c.score() >= UNIQUE_MATCH_MIN_SCORE).toList();
+            if (strongMatches.size() == 1 && strongMatches.getFirst().item().id() != null) {
+                matchedDto = strongMatches.getFirst().item();
+                itemOpt = catalogItemRepository.findById(matchedDto.id());
+            } else {
+                List<CatalogLookupResponse> suggestions =
+                        candidates.stream()
+                                .map(CatalogLookupService.ScoredCatalogMatch::item)
+                                .toList();
+                return new CatalogInventorySummary(
+                        false,
+                        itemName,
+                        null,
+                        null,
+                        null,
+                        null,
+                        false,
+                        List.of(),
+                        0,
+                        List.of(),
+                        suggestions);
+            }
+        }
+
         if (itemOpt.isEmpty()) {
             return new CatalogInventorySummary(
-                    false, itemName, null, null, null, null, false, List.of(), 0, List.of());
+                    false, itemName, null, null, null, null, false, List.of(), 0, List.of(),
+                    List.of());
         }
+
         CatalogItem item = itemOpt.get();
+        if (collector != null) {
+            if (matchedDto != null) {
+                collector.addCatalogOption(matchedDto);
+            } else if (item.getId() != null) {
+                catalogLookupService
+                        .lookupByItemId(item.getId())
+                        .ifPresent(collector::addCatalogOption);
+            }
+        }
+
         List<String> alternatives =
                 item.isSanctioned()
                         ? List.of()
@@ -147,7 +265,8 @@ public class ProcurementTools {
                 item.isSanctioned(),
                 alternatives,
                 totalQty,
-                refs);
+                refs,
+                List.of());
     }
 
     @Transactional(readOnly = true)
@@ -159,6 +278,20 @@ public class ProcurementTools {
         LocalDate todayUtc = LocalDate.now(clock);
         List<Quote> quotes =
                 quoteRepository.findActiveQuotesByItemName(itemName, SupplierStatus.ACTIVE);
+        if (quotes.isEmpty()) {
+            List<CatalogLookupService.ScoredCatalogMatch> strongMatches =
+                    catalogLookupService
+                            .searchCatalogScored(
+                                    itemName, CatalogLookupService.DEFAULT_SEARCH_LIMIT)
+                            .stream()
+                            .filter(c -> c.score() >= UNIQUE_MATCH_MIN_SCORE)
+                            .toList();
+            if (strongMatches.size() == 1 && strongMatches.getFirst().item().id() != null) {
+                quotes =
+                        quoteRepository.findByCatalogItemIdAndSupplierStatus(
+                                strongMatches.getFirst().item().id(), SupplierStatus.ACTIVE);
+            }
+        }
         return quotes.stream()
                 .map(
                         q -> {
@@ -194,29 +327,89 @@ public class ProcurementTools {
                 .toList();
     }
 
-    @Tool(description = "Consulta os saldos CAPEX e OPEX do orcamento de um departamento.")
-    public List<BudgetSummary> getDepartmentBudgets(
-            @ToolParam(description = "Nome do departamento (atende apenas TI)") String department) {
+    @Transactional(readOnly = true)
+    @Tool(
+            description =
+                    "Consulta os saldos CAPEX e OPEX do orcamento do departamento autenticado do usuario.")
+    public List<BudgetSummary> getDepartmentBudgets(ToolContext toolContext) {
+        String department = requireContextValue(toolContext, CTX_DEPARTMENT, "department");
+        TurnContextCollector collector = extractCollector(toolContext);
         List<Budget> budgets =
                 budgetRepository.findByDepartmentIgnoreCaseOrderByExpenseTypeAsc(department.trim());
-        return budgets.stream()
-                .map(
-                        b ->
-                                new BudgetSummary(
-                                        b.getDepartment(),
-                                        b.getExpenseType().name(),
-                                        b.getTotalBudget(),
-                                        b.getReservedBudget(),
-                                        b.getSpentBudget(),
-                                        b.getAvailableBudget()))
-                .toList();
+        List<BudgetSummary> summaries =
+                budgets.stream()
+                        .map(
+                                b ->
+                                        new BudgetSummary(
+                                                b.getDepartment(),
+                                                b.getExpenseType().name(),
+                                                b.getTotalBudget(),
+                                                b.getReservedBudget(),
+                                                b.getSpentBudget(),
+                                                b.getAvailableBudget()))
+                        .toList();
+        if (collector != null) {
+            summaries.forEach(collector::addBudgetSummary);
+        }
+        return summaries;
+    }
+
+    @Transactional(readOnly = true)
+    @Tool(
+            description =
+                    "Lista apenas os pedidos do usuario autenticado ou consulta um pedido especifico pelo ID.")
+    public MyOrdersResult listMyOrders(
+            @ToolParam(description = "ID especifico do pedido (opcional)") Long orderId,
+            @ToolParam(description = "Quantidade maxima de pedidos recentes (padrao 5, maximo 10)")
+                    Integer limit,
+            ToolContext toolContext) {
+        String requester = requireContextValue(toolContext, CTX_REQUESTER, "requester");
+        TurnContextCollector collector = extractCollector(toolContext);
+
+        List<PurchaseOrder> orders;
+        if (orderId != null) {
+            orders =
+                    orderRepository
+                            .findByIdAndRequesterNormalized(orderId, requester)
+                            .map(List::of)
+                            .orElseGet(List::of);
+        } else {
+            int effectiveLimit =
+                    (limit == null || limit <= 0)
+                            ? DEFAULT_MY_ORDERS_LIMIT
+                            : Math.min(limit, MAX_MY_ORDERS_LIMIT);
+            orders =
+                    orderRepository.findByRequesterNormalizedOrderByCreatedAtDescIdDesc(
+                            requester, PageRequest.of(0, effectiveLimit));
+        }
+
+        List<OrderSummary> summaries =
+                orders.stream()
+                        .map(
+                                po ->
+                                        new OrderSummary(
+                                                po.getId(),
+                                                po.getItemName(),
+                                                po.getQuantity(),
+                                                po.getTotalAmount(),
+                                                po.getStatus(),
+                                                po.getRuleTriggered(),
+                                                po.getExpenseType() != null
+                                                        ? po.getExpenseType().name()
+                                                        : null,
+                                                po.getCreatedAt()))
+                        .toList();
+
+        if (collector != null) {
+            summaries.forEach(collector::addOrderSummary);
+        }
+        return new MyOrdersResult(!summaries.isEmpty(), summaries);
     }
 
     @Tool(
             description =
                     "Submete um pedido de compra passando pelas regras deterministicas, idempotencia e auditoria. Pode ser chamada no maximo 1 vez por requisicao.")
     public OrderResponse submitPurchaseOrder(
-            @ToolParam(description = "Departamento solicitante") String department,
             @ToolParam(description = "Nome do item") String itemName,
             @ToolParam(description = "Quantidade desejada") Integer quantity,
             @ToolParam(description = "ID do fornecedor escolhido (opcional)") Long supplierId,
@@ -231,21 +424,24 @@ public class ProcurementTools {
         String requestHash = (String) ctx.get(CTX_REQUEST_HASH);
         AtomicBoolean guard = (AtomicBoolean) ctx.get(CTX_SUBMITTED_GUARD);
 
-        if (idempotencyKey == null || requester == null) {
+        if (idempotencyKey == null
+                || idempotencyKey.isBlank()
+                || requester == null
+                || requester.isBlank()) {
             throw new IllegalStateException(
                     "ToolContext ausente: idempotencyKey e requester sao obrigatorios");
+        }
+        if (ctxDepartment == null || ctxDepartment.isBlank()) {
+            throw new IllegalStateException("ToolContext ausente: department e obrigatorio");
         }
         if (guard != null && !guard.compareAndSet(false, true)) {
             throw new IllegalStateException("submitPurchaseOrder ja foi chamada nesta requisicao");
         }
 
-        String effectiveDepartment =
-                (ctxDepartment != null && !ctxDepartment.isBlank()) ? ctxDepartment : department;
-
         CreateOrderRequest request =
                 new CreateOrderRequest(
                         requester,
-                        effectiveDepartment,
+                        ctxDepartment,
                         itemName,
                         quantity,
                         supplierId,
@@ -255,7 +451,25 @@ public class ProcurementTools {
                         0,
                         BigDecimal.ZERO);
         OrderService.CreateOrderResult result =
-                orderService.createOrder(idempotencyKey, request, requestHash);
+                orderService.createOrderForAgent(idempotencyKey, request, requestHash);
         return OrderResponse.from(result.order());
+    }
+
+    private static String requireContextValue(
+            ToolContext toolContext, String key, String fieldLabel) {
+        Map<String, Object> ctx = toolContext != null ? toolContext.getContext() : Map.of();
+        Object value = ctx.get(key);
+        if (value instanceof String str && !str.isBlank()) {
+            return str;
+        }
+        throw new IllegalStateException("ToolContext ausente: " + fieldLabel + " e obrigatorio");
+    }
+
+    private static TurnContextCollector extractCollector(ToolContext toolContext) {
+        if (toolContext == null) {
+            return null;
+        }
+        Object value = toolContext.getContext().get(CTX_TURN_COLLECTOR);
+        return value instanceof TurnContextCollector collector ? collector : null;
     }
 }

@@ -15,18 +15,134 @@ import com.portfolio.procurement.repository.InternalInventoryRepository;
 import com.portfolio.procurement.repository.QuoteRepository;
 import com.portfolio.procurement.repository.SupplierRepository;
 import java.math.BigDecimal;
+import java.text.Normalizer;
 import java.time.Clock;
 import java.time.LocalDate;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class CatalogLookupService {
+
+    public static final int DEFAULT_SEARCH_LIMIT = 5;
+    public static final int MAX_SEARCH_LIMIT = 10;
+    public static final int SCORE_EXACT_ITEM_NAME = 100;
+    public static final int SCORE_EXACT_CAPABILITY_KEY = 85;
+    public static final int SCORE_ALL_TOKENS_ITEM_NAME = 70;
+    public static final int SCORE_PARTIAL_CAPABILITY_KEY = 60;
+    public static final int SCORE_PARTIAL_ITEM_NAME = 50;
+
+    private static final Pattern COMBINING_MARKS = Pattern.compile("\\p{M}+");
+    private static final Pattern SEPARATORS = Pattern.compile("[-_/]+");
+    private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+
+    private static final List<String> COMMON_PURCHASE_PREFIXES =
+            List.of(
+                    "licencas de ",
+                    "licenca de ",
+                    "assinatura de ",
+                    "conta de ",
+                    "unidades de ",
+                    "unidade de ",
+                    "equipamento ",
+                    "compra de ");
+
+    private static final Map<String, String> EXPLICIT_SINGULARS =
+            Map.ofEntries(
+                    Map.entry("monitores", "monitor"),
+                    Map.entry("teclados", "teclado"),
+                    Map.entry("notebooks", "notebook"),
+                    Map.entry("licencas", "licenca"),
+                    Map.entry("mouses", "mouse"),
+                    Map.entry("cabos", "cabo"),
+                    Map.entry("cadeiras", "cadeira"),
+                    Map.entry("estacoes", "estacao"),
+                    Map.entry("contas", "conta"),
+                    Map.entry("unidades", "unidade"),
+                    Map.entry("displays", "display"),
+                    Map.entry("telas", "tela"),
+                    Map.entry("laptops", "laptop"),
+                    Map.entry("servicos", "servico"),
+                    Map.entry("fones", "fone"),
+                    Map.entry("webcams", "webcam"),
+                    Map.entry("headsets", "headset"),
+                    Map.entry("servidores", "servidor"),
+                    Map.entry("computadores", "computador"),
+                    Map.entry("adaptadores", "adaptador"),
+                    Map.entry("roteadores", "roteador"),
+                    Map.entry("projetores", "projetor"),
+                    Map.entry("paineis", "painel"));
+
+    private static final Set<String> PROTECTED_PLURAL_TOKENS =
+            Set.of(
+                    "windows",
+                    "saas",
+                    "aws",
+                    "paas",
+                    "iaas",
+                    "linux",
+                    "macos",
+                    "ios",
+                    "centos",
+                    "dns",
+                    "tls",
+                    "https",
+                    "ips",
+                    "sms",
+                    "cms",
+                    "pos",
+                    "status",
+                    "devops",
+                    "kubernetes",
+                    "postgres",
+                    "redis",
+                    "minus",
+                    "plus");
+
+    private static final Map<String, String> PHRASE_ALIASES =
+            Map.of(
+                    "winserver", "windows server",
+                    "windows server", "windows server",
+                    "pc portatil", "notebook",
+                    "jira", "jira software",
+                    "trello", "trello gratuito");
+
+    private static final Map<String, String> TOKEN_ALIASES =
+            Map.of(
+                    "tela", "monitor",
+                    "display", "monitor",
+                    "laptop", "notebook",
+                    "winserver", "windows server");
+
+    private static final Comparator<CatalogItem> ALPHABETICAL_ITEM_ORDER =
+            Comparator.comparing((CatalogItem c) -> c.getItemName().toLowerCase(Locale.ROOT))
+                    .thenComparing(
+                            CatalogItem::getId, Comparator.nullsLast(Comparator.naturalOrder()));
+
+    private static final Comparator<CatalogItem> DEFAULT_SEARCH_ITEM_ORDER =
+            Comparator.comparing(CatalogItem::isSanctioned)
+                    .reversed()
+                    .thenComparing(ALPHABETICAL_ITEM_ORDER);
+
+    public record ScoredCatalogMatch(CatalogLookupResponse item, int score) {}
+
+    private record CatalogEnrichment(
+            Map<Long, BigDecimal> minPriceByItemId,
+            Map<Long, Long> activeQuotesByItemId,
+            Map<Long, Integer> hardwareStockByItemId,
+            Map<String, Integer> saasPoolByCapabilityKey) {}
+
+    private record ScoredEntity(CatalogItem entity, int score) {}
 
     private final CatalogItemRepository catalogItemRepository;
     private final SupplierRepository supplierRepository;
@@ -52,75 +168,128 @@ public class CatalogLookupService {
 
     @Transactional(readOnly = true)
     public List<CatalogLookupResponse> listCatalog(String query) {
-        String normalizedQuery = normalizeQuery(query);
-        Map<Long, BigDecimal> minPriceByItemId = new HashMap<>();
-        Map<Long, Long> activeQuotesByItemId = new HashMap<>();
+        CatalogEnrichment enrichment = buildCatalogEnrichment();
+        List<CatalogItem> allItems = catalogItemRepository.findAll();
 
-        for (Quote quote : quoteRepository.findAllBySupplierStatus(SupplierStatus.ACTIVE)) {
-            Long itemId = quote.getCatalogItem().getId();
-            if (itemId == null) {
-                continue;
-            }
-            activeQuotesByItemId.merge(itemId, 1L, Long::sum);
-            minPriceByItemId.merge(
-                    itemId,
-                    quote.getUnitPrice(),
-                    (existing, candidate) ->
-                            candidate.compareTo(existing) < 0 ? candidate : existing);
+        if (query == null || query.isBlank()) {
+            return allItems.stream()
+                    .sorted(ALPHABETICAL_ITEM_ORDER)
+                    .map(item -> toCatalogResponse(item, enrichment))
+                    .toList();
         }
 
-        Map<Long, Integer> hardwareStockByItemId = new HashMap<>();
-        Map<String, Integer> saasPoolByCapabilityKey = new HashMap<>();
-        for (InternalInventory inv : inventoryRepository.findAll()) {
-            int qty = inv.getAvailableQuantity() != null ? inv.getAvailableQuantity() : 0;
-            if (qty <= 0) {
-                continue;
-            }
-            if (inv.getInventoryType() == InventoryType.HARDWARE_STOCK
-                    && inv.getCatalogItemId() != null) {
-                hardwareStockByItemId.merge(inv.getCatalogItemId(), qty, Integer::sum);
-            } else if (inv.getInventoryType() == InventoryType.SAAS_LICENSE_POOL
-                    && inv.getCapabilityKey() != null) {
-                saasPoolByCapabilityKey.merge(inv.getCapabilityKey(), qty, Integer::sum);
-            }
-        }
+        String rawNormalized = normalizeBasic(query);
+        String searchNormalized = normalizeSearchTerm(query);
+        List<String> queryTokens = tokenize(searchNormalized);
 
-        return catalogItemRepository.findAll().stream()
-                .filter(item -> matchesCatalogQuery(item, normalizedQuery))
-                .sorted(
-                        Comparator.comparing(
-                                        (CatalogItem c) -> c.getItemName().toLowerCase(Locale.ROOT))
-                                .thenComparing(
-                                        CatalogItem::getId,
-                                        Comparator.nullsLast(Comparator.naturalOrder())))
+        return allItems.stream()
                 .map(
-                        item -> {
-                            Long itemId = item.getId();
-                            BigDecimal referencePrice =
-                                    itemId != null ? minPriceByItemId.get(itemId) : null;
-                            long activeQuotes =
-                                    itemId != null
-                                            ? activeQuotesByItemId.getOrDefault(itemId, 0L)
-                                            : 0L;
-                            int internalStock =
-                                    resolveAvailableInternalQuantity(
-                                            item, hardwareStockByItemId, saasPoolByCapabilityKey);
-                            ExpenseType expenseType =
-                                    resolveReferenceExpenseType(item.getCategory(), referencePrice);
-                            return new CatalogLookupResponse(
-                                    itemId,
-                                    item.getItemName(),
-                                    item.getCategory(),
-                                    item.getCapabilityKey(),
-                                    item.getBillingCycle(),
-                                    item.getDataClassification(),
-                                    item.isSanctioned(),
-                                    referencePrice,
-                                    expenseType,
-                                    internalStock,
-                                    activeQuotes);
-                        })
+                        item ->
+                                new ScoredEntity(
+                                        item,
+                                        scoreCatalogItem(
+                                                item,
+                                                rawNormalized,
+                                                searchNormalized,
+                                                queryTokens)))
+                .filter(entry -> entry.score() > 0)
+                .sorted(
+                        Comparator.comparingInt(ScoredEntity::score)
+                                .reversed()
+                                .thenComparing(ScoredEntity::entity, DEFAULT_SEARCH_ITEM_ORDER))
+                .map(entry -> toCatalogResponse(entry.entity(), enrichment))
                 .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public List<CatalogLookupResponse> searchCatalogFlexible(String rawQuery, int limit) {
+        return searchCatalogScored(rawQuery, limit).stream().map(ScoredCatalogMatch::item).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public List<ScoredCatalogMatch> searchCatalogScored(String rawQuery, int limit) {
+        int effectiveLimit = normalizeLimit(limit);
+        CatalogEnrichment enrichment = buildCatalogEnrichment();
+        List<CatalogItem> allItems = catalogItemRepository.findAll();
+
+        if (rawQuery == null || rawQuery.isBlank()) {
+            return allItems.stream()
+                    .sorted(DEFAULT_SEARCH_ITEM_ORDER)
+                    .limit(effectiveLimit)
+                    .map(item -> new ScoredCatalogMatch(toCatalogResponse(item, enrichment), 0))
+                    .toList();
+        }
+
+        String rawNormalized = normalizeBasic(rawQuery);
+        String searchNormalized = normalizeSearchTerm(rawQuery);
+        List<String> queryTokens = tokenize(searchNormalized);
+
+        return allItems.stream()
+                .map(
+                        item ->
+                                new ScoredEntity(
+                                        item,
+                                        scoreCatalogItem(
+                                                item,
+                                                rawNormalized,
+                                                searchNormalized,
+                                                queryTokens)))
+                .filter(entry -> entry.score() > 0)
+                .sorted(
+                        Comparator.comparingInt(ScoredEntity::score)
+                                .reversed()
+                                .thenComparing(ScoredEntity::entity, DEFAULT_SEARCH_ITEM_ORDER))
+                .limit(effectiveLimit)
+                .map(
+                        entry ->
+                                new ScoredCatalogMatch(
+                                        toCatalogResponse(entry.entity(), enrichment),
+                                        entry.score()))
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public List<CatalogLookupResponse> findSanctionedByCategory(ItemCategory category, int limit) {
+        int effectiveLimit = limit <= 0 ? 3 : Math.min(limit, MAX_SEARCH_LIMIT);
+        CatalogEnrichment enrichment = buildCatalogEnrichment();
+        return catalogItemRepository.findAll().stream()
+                .filter(item -> item.isSanctioned() && item.getCategory() == category)
+                .sorted(ALPHABETICAL_ITEM_ORDER)
+                .limit(effectiveLimit)
+                .map(item -> toCatalogResponse(item, enrichment))
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<CatalogLookupResponse> lookupByItemId(Long itemId) {
+        if (itemId == null) {
+            return Optional.empty();
+        }
+        CatalogEnrichment enrichment = buildCatalogEnrichment();
+        return catalogItemRepository
+                .findById(itemId)
+                .map(item -> toCatalogResponse(item, enrichment));
+    }
+
+    public String normalizeSearchTerm(String raw) {
+        String basic = normalizeBasic(raw);
+        if (basic.isEmpty()) {
+            return "";
+        }
+
+        String stripped = stripPurchasePrefix(basic);
+        String phraseAlias = PHRASE_ALIASES.get(stripped);
+        if (phraseAlias != null) {
+            return phraseAlias;
+        }
+
+        String singularAndAliased =
+                tokenize(stripped).stream()
+                        .map(CatalogLookupService::singularizeToken)
+                        .map(token -> TOKEN_ALIASES.getOrDefault(token, token))
+                        .collect(Collectors.joining(" "));
+
+        return PHRASE_ALIASES.getOrDefault(singularAndAliased, singularAndAliased);
     }
 
     @Transactional(readOnly = true)
@@ -164,6 +333,197 @@ public class CatalogLookupService {
                 && !supplier.getInfosecExpiresAt().isBefore(todayUtc);
     }
 
+    private CatalogEnrichment buildCatalogEnrichment() {
+        Map<Long, BigDecimal> minPriceByItemId = new HashMap<>();
+        Map<Long, Long> activeQuotesByItemId = new HashMap<>();
+
+        for (Quote quote : quoteRepository.findAllBySupplierStatus(SupplierStatus.ACTIVE)) {
+            Long itemId = quote.getCatalogItem().getId();
+            if (itemId == null) {
+                continue;
+            }
+            activeQuotesByItemId.merge(itemId, 1L, Long::sum);
+            minPriceByItemId.merge(
+                    itemId,
+                    quote.getUnitPrice(),
+                    (existing, candidate) ->
+                            candidate.compareTo(existing) < 0 ? candidate : existing);
+        }
+
+        Map<Long, Integer> hardwareStockByItemId = new HashMap<>();
+        Map<String, Integer> saasPoolByCapabilityKey = new HashMap<>();
+        for (InternalInventory inv : inventoryRepository.findAll()) {
+            int qty = inv.getAvailableQuantity() != null ? inv.getAvailableQuantity() : 0;
+            if (qty <= 0) {
+                continue;
+            }
+            if (inv.getInventoryType() == InventoryType.HARDWARE_STOCK
+                    && inv.getCatalogItemId() != null) {
+                hardwareStockByItemId.merge(inv.getCatalogItemId(), qty, Integer::sum);
+            } else if (inv.getInventoryType() == InventoryType.SAAS_LICENSE_POOL
+                    && inv.getCapabilityKey() != null) {
+                saasPoolByCapabilityKey.merge(inv.getCapabilityKey(), qty, Integer::sum);
+            }
+        }
+
+        return new CatalogEnrichment(
+                minPriceByItemId,
+                activeQuotesByItemId,
+                hardwareStockByItemId,
+                saasPoolByCapabilityKey);
+    }
+
+    private CatalogLookupResponse toCatalogResponse(
+            CatalogItem item, CatalogEnrichment enrichment) {
+        Long itemId = item.getId();
+        BigDecimal referencePrice =
+                itemId != null ? enrichment.minPriceByItemId().get(itemId) : null;
+        long activeQuotes =
+                itemId != null ? enrichment.activeQuotesByItemId().getOrDefault(itemId, 0L) : 0L;
+        int internalStock =
+                resolveAvailableInternalQuantity(
+                        item,
+                        enrichment.hardwareStockByItemId(),
+                        enrichment.saasPoolByCapabilityKey());
+        ExpenseType expenseType = resolveReferenceExpenseType(item.getCategory(), referencePrice);
+        return new CatalogLookupResponse(
+                itemId,
+                item.getItemName(),
+                item.getCategory(),
+                item.getCapabilityKey(),
+                item.getBillingCycle(),
+                item.getDataClassification(),
+                item.isSanctioned(),
+                referencePrice,
+                expenseType,
+                internalStock,
+                activeQuotes);
+    }
+
+    private int scoreCatalogItem(
+            CatalogItem item,
+            String rawQueryNormalized,
+            String searchQueryNormalized,
+            List<String> queryTokens) {
+        if (searchQueryNormalized.isEmpty() && rawQueryNormalized.isEmpty()) {
+            return 0;
+        }
+        String rawItemName = normalizeBasic(item.getItemName());
+        String rawCapabilityKey = normalizeBasic(item.getCapabilityKey());
+        String singularItemName = singularizePhrase(rawItemName);
+        String singularCapabilityKey = singularizePhrase(rawCapabilityKey);
+
+        if (rawQueryNormalized.equals(rawItemName)
+                || searchQueryNormalized.equals(rawItemName)
+                || searchQueryNormalized.equals(singularItemName)) {
+            return SCORE_EXACT_ITEM_NAME;
+        }
+        if (rawQueryNormalized.equals(rawCapabilityKey)
+                || searchQueryNormalized.equals(rawCapabilityKey)
+                || searchQueryNormalized.equals(singularCapabilityKey)) {
+            return SCORE_EXACT_CAPABILITY_KEY;
+        }
+
+        List<String> itemTokens = tokenize(singularItemName);
+        if (!queryTokens.isEmpty() && queryTokens.stream().allMatch(itemTokens::contains)) {
+            return SCORE_ALL_TOKENS_ITEM_NAME;
+        }
+
+        List<String> meaningfulTokens = queryTokens.stream().filter(t -> t.length() >= 3).toList();
+        if (!meaningfulTokens.isEmpty()
+                && meaningfulTokens.stream()
+                        .allMatch(
+                                token -> containsTokenPrefixOrSubstring(rawCapabilityKey, token))) {
+            return SCORE_PARTIAL_CAPABILITY_KEY;
+        }
+        if (!meaningfulTokens.isEmpty()
+                && meaningfulTokens.stream()
+                        .allMatch(token -> containsTokenPrefixOrSubstring(rawItemName, token))) {
+            return SCORE_PARTIAL_ITEM_NAME;
+        }
+        return 0;
+    }
+
+    private static boolean containsTokenPrefixOrSubstring(String haystack, String token) {
+        return haystack.contains(token);
+    }
+
+    private static int normalizeLimit(int limit) {
+        if (limit <= 0) {
+            return DEFAULT_SEARCH_LIMIT;
+        }
+        return Math.min(limit, MAX_SEARCH_LIMIT);
+    }
+
+    private static String normalizeBasic(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        String lower = raw.trim().toLowerCase(Locale.ROOT);
+        String nfd = Normalizer.normalize(lower, Normalizer.Form.NFD);
+        String withoutAccents = COMBINING_MARKS.matcher(nfd).replaceAll("");
+        String withSpaces = SEPARATORS.matcher(withoutAccents).replaceAll(" ");
+        return WHITESPACE.matcher(withSpaces).replaceAll(" ").trim();
+    }
+
+    private static String stripPurchasePrefix(String text) {
+        for (String prefix : COMMON_PURCHASE_PREFIXES) {
+            if (text.startsWith(prefix)) {
+                return text.substring(prefix.length()).trim();
+            }
+        }
+        return text;
+    }
+
+    private static String singularizePhrase(String normalizedPhrase) {
+        if (normalizedPhrase.isEmpty()) {
+            return "";
+        }
+        return tokenize(normalizedPhrase).stream()
+                .map(CatalogLookupService::singularizeToken)
+                .collect(Collectors.joining(" "));
+    }
+
+    private static String singularizeToken(String token) {
+        if (token.isEmpty()) {
+            return token;
+        }
+        String explicit = EXPLICIT_SINGULARS.get(token);
+        if (explicit != null) {
+            return explicit;
+        }
+        if (PROTECTED_PLURAL_TOKENS.contains(token)) {
+            return token;
+        }
+        int len = token.length();
+        if (len > 4 && token.endsWith("oes")) {
+            return token.substring(0, len - 3) + "ao";
+        }
+        if (len > 4 && token.endsWith("res")) {
+            return token.substring(0, len - 2);
+        }
+        if (len > 4 && token.endsWith("ses")) {
+            return token.substring(0, len - 1);
+        }
+        if (len > 3
+                && token.endsWith("s")
+                && !token.endsWith("ss")
+                && !token.endsWith("us")
+                && !token.endsWith("is")) {
+            return token.substring(0, len - 1);
+        }
+        return token;
+    }
+
+    private static List<String> tokenize(String text) {
+        if (text == null || text.isBlank()) {
+            return List.of();
+        }
+        return Arrays.stream(WHITESPACE.split(text.trim()))
+                .filter(token -> !token.isEmpty())
+                .toList();
+    }
+
     private int resolveAvailableInternalQuantity(
             CatalogItem item,
             Map<Long, Integer> hardwareStockByItemId,
@@ -193,14 +553,6 @@ public class CatalogLookupService {
             return null;
         }
         return query.trim().toLowerCase(Locale.ROOT);
-    }
-
-    private boolean matchesCatalogQuery(CatalogItem item, String normalizedQuery) {
-        if (normalizedQuery == null) {
-            return true;
-        }
-        return item.getItemName().toLowerCase(Locale.ROOT).contains(normalizedQuery)
-                || item.getCapabilityKey().toLowerCase(Locale.ROOT).contains(normalizedQuery);
     }
 
     private boolean matchesSupplierQuery(Supplier supplier, String normalizedQuery) {
