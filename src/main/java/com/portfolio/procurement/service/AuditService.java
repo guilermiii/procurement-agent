@@ -2,12 +2,11 @@ package com.portfolio.procurement.service;
 
 import com.portfolio.procurement.model.AuditLog;
 import com.portfolio.procurement.repository.AuditLogRepository;
+import java.math.BigDecimal;
+import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
-
-import java.math.BigDecimal;
-import java.util.List;
 
 @Service
 public class AuditService {
@@ -30,19 +29,26 @@ public class AuditService {
             int promptTokens,
             int completionTokens,
             BigDecimal estimatedCostUsd) {
-        AuditLog entry = new AuditLog(
+        AuditLog entry =
+                new AuditLog(
+                        purchaseOrderId,
+                        requester,
+                        supplierId,
+                        decision,
+                        ruleTriggered,
+                        agentJustification,
+                        promptTokens,
+                        completionTokens,
+                        estimatedCostUsd);
+        AuditLog saved = auditLogRepository.save(entry);
+        log.info(
+                "Audit recorded orderId={} decision={} rule={} tokens={}/{} cost={}",
                 purchaseOrderId,
-                requester,
-                supplierId,
                 decision,
                 ruleTriggered,
-                agentJustification,
                 promptTokens,
                 completionTokens,
-                estimatedCostUsd);
-        AuditLog saved = auditLogRepository.save(entry);
-        log.info("Audit recorded orderId={} decision={} rule={} tokens={}/{} cost={}",
-                purchaseOrderId, decision, ruleTriggered, promptTokens, completionTokens, saved.getEstimatedCostUsd());
+                saved.getEstimatedCostUsd());
         return saved;
     }
 

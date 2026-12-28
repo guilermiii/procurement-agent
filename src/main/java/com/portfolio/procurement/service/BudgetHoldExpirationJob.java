@@ -5,6 +5,10 @@ import com.portfolio.procurement.model.PurchaseOrder;
 import com.portfolio.procurement.observability.ProcurementMetrics;
 import com.portfolio.procurement.repository.BudgetRepository;
 import com.portfolio.procurement.repository.PurchaseOrderRepository;
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.OffsetDateTime;
+import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -12,11 +16,6 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
-
-import java.math.BigDecimal;
-import java.time.Clock;
-import java.time.OffsetDateTime;
-import java.util.List;
 
 @Component
 public class BudgetHoldExpirationJob {
@@ -42,7 +41,14 @@ public class BudgetHoldExpirationJob {
             Clock clock,
             boolean enabled,
             int batchSize) {
-        this(orderRepository, budgetRepository, auditService, clock, enabled, batchSize, ProcurementMetrics.noop());
+        this(
+                orderRepository,
+                budgetRepository,
+                auditService,
+                clock,
+                enabled,
+                batchSize,
+                ProcurementMetrics.noop());
     }
 
     @Autowired
@@ -70,16 +76,23 @@ public class BudgetHoldExpirationJob {
             return 0;
         }
         OffsetDateTime now = OffsetDateTime.now(clock);
-        List<PurchaseOrder> expiredOrders = orderRepository.findExpiredHoldsForUpdateSkipLocked(now, batchSize);
+        List<PurchaseOrder> expiredOrders =
+                orderRepository.findExpiredHoldsForUpdateSkipLocked(now, batchSize);
         if (expiredOrders.isEmpty()) {
             return 0;
         }
 
         for (PurchaseOrder order : expiredOrders) {
-            Budget budget = budgetRepository.findByDepartmentAndExpenseTypeForUpdate(
-                            PolicyService.ALLOWED_DEPARTMENT, order.getExpenseType())
-                    .orElseThrow(() -> new ResourceNotFoundException(
-                            "Orcamento do departamento TI/" + order.getExpenseType() + " nao encontrado"));
+            Budget budget =
+                    budgetRepository
+                            .findByDepartmentAndExpenseTypeForUpdate(
+                                    PolicyService.ALLOWED_DEPARTMENT, order.getExpenseType())
+                            .orElseThrow(
+                                    () ->
+                                            new ResourceNotFoundException(
+                                                    "Orcamento do departamento TI/"
+                                                            + order.getExpenseType()
+                                                            + " nao encontrado"));
 
             budget.releaseReservation(order.getTotalAmount());
             budgetRepository.save(budget);

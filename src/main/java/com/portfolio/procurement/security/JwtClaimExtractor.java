@@ -1,17 +1,16 @@
 package com.portfolio.procurement.security;
 
 import com.portfolio.procurement.model.ApproverRole;
+import java.util.Collection;
+import java.util.LinkedHashSet;
+import java.util.Locale;
+import java.util.Set;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.stereotype.Component;
-
-import java.util.Collection;
-import java.util.LinkedHashSet;
-import java.util.Locale;
-import java.util.Set;
 
 @Component
 public class JwtClaimExtractor {
@@ -62,19 +61,22 @@ public class JwtClaimExtractor {
         if (authorities == null || authorities.isEmpty()) {
             throw new AccessDeniedException("Usuario nao possui papel de aprovacao autorizado");
         }
-        boolean isDirector = authorities.stream()
-                .map(GrantedAuthority::getAuthority)
-                .anyMatch(ROLE_IT_DIRECTOR::equals);
+        boolean isDirector =
+                authorities.stream()
+                        .map(GrantedAuthority::getAuthority)
+                        .anyMatch(ROLE_IT_DIRECTOR::equals);
         if (isDirector) {
             return ApproverRole.IT_DIRECTOR;
         }
-        boolean isManager = authorities.stream()
-                .map(GrantedAuthority::getAuthority)
-                .anyMatch(ROLE_IT_MANAGER::equals);
+        boolean isManager =
+                authorities.stream()
+                        .map(GrantedAuthority::getAuthority)
+                        .anyMatch(ROLE_IT_MANAGER::equals);
         if (isManager) {
             return ApproverRole.IT_MANAGER;
         }
-        throw new AccessDeniedException("Usuario nao possui papel de aprovacao autorizado (ROLE_IT_MANAGER ou ROLE_IT_DIRECTOR)");
+        throw new AccessDeniedException(
+                "Usuario nao possui papel de aprovacao autorizado (ROLE_IT_MANAGER ou ROLE_IT_DIRECTOR)");
     }
 
     private void addClaimAsRoles(Object claim, Set<GrantedAuthority> target) {

@@ -6,7 +6,6 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
-
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 
@@ -48,8 +47,7 @@ public class AuditLog {
     @Column(name = "created_at", nullable = false, updatable = false)
     private OffsetDateTime createdAt = OffsetDateTime.now();
 
-    protected AuditLog() {
-    }
+    protected AuditLog() {}
 
     public AuditLog(
             Long purchaseOrderId,

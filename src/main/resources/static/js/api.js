@@ -36,7 +36,8 @@ async function request(path, options = {}) {
   const payload = isJson ? await res.json().catch(() => null) : await res.text().catch(() => "");
 
   if (!res.ok) {
-    const detail = payload?.detail || payload?.message || (typeof payload === "string" && payload) || `Erro HTTP ${res.status}`;
+    const detail =
+      payload?.detail || payload?.message || (typeof payload === "string" && payload) || `Erro HTTP ${res.status}`;
     const err = new Error(detail);
     err.status = res.status;
     err.payload = payload;

@@ -17,12 +17,6 @@ import com.portfolio.procurement.repository.InternalInventoryRepository;
 import com.portfolio.procurement.repository.QuoteRepository;
 import com.portfolio.procurement.service.OrderService;
 import com.portfolio.procurement.service.PolicyService;
-import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.tool.annotation.Tool;
-import org.springframework.ai.tool.annotation.ToolParam;
-import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
-
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDate;
@@ -31,6 +25,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.springframework.ai.chat.model.ToolContext;
+import org.springframework.ai.tool.annotation.Tool;
+import org.springframework.ai.tool.annotation.ToolParam;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 @Component
 public class ProcurementTools {
@@ -76,9 +75,7 @@ public class ProcurementTools {
             boolean sanctioned,
             List<String> sanctionedAlternatives,
             int totalAvailableInternalQuantity,
-            List<String> sourceReferences
-    ) {
-    }
+            List<String> sourceReferences) {}
 
     public record QuoteSummary(
             Long supplierId,
@@ -90,9 +87,7 @@ public class ProcurementTools {
             Integer deliveryDays,
             boolean infosecCertified,
             boolean infosecValid,
-            boolean dpaSigned
-    ) {
-    }
+            boolean dpaSigned) {}
 
     public record BudgetSummary(
             String department,
@@ -100,32 +95,42 @@ public class ProcurementTools {
             BigDecimal totalBudget,
             BigDecimal reservedBudget,
             BigDecimal spentBudget,
-            BigDecimal availableBudget) {
-    }
+            BigDecimal availableBudget) {}
 
     @Transactional(readOnly = true)
-    @Tool(description = "Consulta metadados do catalogo de TI (homologacao/Shadow IT, alternativas) e saldo de estoque interno ou pool de licencas SaaS.")
+    @Tool(
+            description =
+                    "Consulta metadados do catalogo de TI (homologacao/Shadow IT, alternativas) e saldo de estoque interno ou pool de licencas SaaS.")
     public CatalogInventorySummary checkInternalInventoryAndCatalog(
             @ToolParam(description = "Nome do item a consultar") String itemName) {
         Optional<CatalogItem> itemOpt = catalogItemRepository.findByNormalizedItemName(itemName);
         if (itemOpt.isEmpty()) {
-            return new CatalogInventorySummary(false, itemName, null, null, null, null, false, List.of(), 0, List.of());
+            return new CatalogInventorySummary(
+                    false, itemName, null, null, null, null, false, List.of(), 0, List.of());
         }
         CatalogItem item = itemOpt.get();
-        List<String> alternatives = item.isSanctioned()
-                ? List.of()
-                : catalogItemRepository.findByCapabilityKeyAndSanctionedTrueOrderByItemNameAsc(item.getCapabilityKey())
-                        .stream()
-                        .map(CatalogItem::getItemName)
-                        .toList();
+        List<String> alternatives =
+                item.isSanctioned()
+                        ? List.of()
+                        : catalogItemRepository
+                                .findByCapabilityKeyAndSanctionedTrueOrderByItemNameAsc(
+                                        item.getCapabilityKey())
+                                .stream()
+                                .map(CatalogItem::getItemName)
+                                .toList();
 
         List<InternalInventory> lots;
-        if (item.getCategory() == ItemCategory.HARDWARE || item.getCategory() == ItemCategory.PERIPHERAL) {
-            lots = inventoryRepository.findByCatalogItemIdAndInventoryTypeAndAvailableQuantityGreaterThan(
-                    item.getId(), InventoryType.HARDWARE_STOCK, 0);
+        if (item.getCategory() == ItemCategory.HARDWARE
+                || item.getCategory() == ItemCategory.PERIPHERAL) {
+            lots =
+                    inventoryRepository
+                            .findByCatalogItemIdAndInventoryTypeAndAvailableQuantityGreaterThan(
+                                    item.getId(), InventoryType.HARDWARE_STOCK, 0);
         } else if (item.getCategory() == ItemCategory.SAAS) {
-            lots = inventoryRepository.findByCapabilityKeyAndInventoryTypeAndAvailableQuantityGreaterThan(
-                    item.getCapabilityKey(), InventoryType.SAAS_LICENSE_POOL, 0);
+            lots =
+                    inventoryRepository
+                            .findByCapabilityKeyAndInventoryTypeAndAvailableQuantityGreaterThan(
+                                    item.getCapabilityKey(), InventoryType.SAAS_LICENSE_POOL, 0);
         } else {
             lots = List.of();
         }
@@ -146,59 +151,77 @@ public class ProcurementTools {
     }
 
     @Transactional(readOnly = true)
-    @Tool(description = "Lista todas as cotacoes de fornecedores ACTIVE para um item, ordenadas por elegibilidade InfoSec, menor preco e prazo.")
+    @Tool(
+            description =
+                    "Lista todas as cotacoes de fornecedores ACTIVE para um item, ordenadas por elegibilidade InfoSec, menor preco e prazo.")
     public List<QuoteSummary> listQuotesForItem(
             @ToolParam(description = "Nome do item a cotar") String itemName) {
         LocalDate todayUtc = LocalDate.now(clock);
-        List<Quote> quotes = quoteRepository.findActiveQuotesByItemName(itemName, SupplierStatus.ACTIVE);
+        List<Quote> quotes =
+                quoteRepository.findActiveQuotesByItemName(itemName, SupplierStatus.ACTIVE);
         return quotes.stream()
-                .map(q -> {
-                    CatalogItem item = q.getCatalogItem();
-                    BillingCycle cycle = item != null ? item.getBillingCycle() : BillingCycle.ONE_TIME;
-                    BigDecimal tcv = policyService.calculateTcv(q.getUnitPrice(), cycle, 1);
-                    boolean infosecValid = item == null || policyService.isInfosecCompliant(
-                            q.getSupplier(), item.getCategory(), item.getDataClassification(), todayUtc);
-                    return new QuoteSummary(
-                            q.getSupplier().getId(),
-                            q.getSupplier().getName(),
-                            q.getItemName(),
-                            q.getUnitPrice(),
-                            cycle,
-                            tcv,
-                            q.getDeliveryDays(),
-                            q.getSupplier().isInfosecCertified(),
-                            infosecValid,
-                            q.getSupplier().isDpaSigned());
-                })
-                .sorted(Comparator.comparing(QuoteSummary::infosecValid).reversed()
-                        .thenComparing(QuoteSummary::unitPrice)
-                        .thenComparing(QuoteSummary::deliveryDays)
-                        .thenComparing(QuoteSummary::supplierId))
+                .map(
+                        q -> {
+                            CatalogItem item = q.getCatalogItem();
+                            BillingCycle cycle =
+                                    item != null ? item.getBillingCycle() : BillingCycle.ONE_TIME;
+                            BigDecimal tcv = policyService.calculateTcv(q.getUnitPrice(), cycle, 1);
+                            boolean infosecValid =
+                                    item == null
+                                            || policyService.isInfosecCompliant(
+                                                    q.getSupplier(),
+                                                    item.getCategory(),
+                                                    item.getDataClassification(),
+                                                    todayUtc);
+                            return new QuoteSummary(
+                                    q.getSupplier().getId(),
+                                    q.getSupplier().getName(),
+                                    q.getItemName(),
+                                    q.getUnitPrice(),
+                                    cycle,
+                                    tcv,
+                                    q.getDeliveryDays(),
+                                    q.getSupplier().isInfosecCertified(),
+                                    infosecValid,
+                                    q.getSupplier().isDpaSigned());
+                        })
+                .sorted(
+                        Comparator.comparing(QuoteSummary::infosecValid)
+                                .reversed()
+                                .thenComparing(QuoteSummary::unitPrice)
+                                .thenComparing(QuoteSummary::deliveryDays)
+                                .thenComparing(QuoteSummary::supplierId))
                 .toList();
     }
 
     @Tool(description = "Consulta os saldos CAPEX e OPEX do orcamento de um departamento.")
     public List<BudgetSummary> getDepartmentBudgets(
             @ToolParam(description = "Nome do departamento (atende apenas TI)") String department) {
-        List<Budget> budgets = budgetRepository.findByDepartmentIgnoreCaseOrderByExpenseTypeAsc(department.trim());
+        List<Budget> budgets =
+                budgetRepository.findByDepartmentIgnoreCaseOrderByExpenseTypeAsc(department.trim());
         return budgets.stream()
-                .map(b -> new BudgetSummary(
-                        b.getDepartment(),
-                        b.getExpenseType().name(),
-                        b.getTotalBudget(),
-                        b.getReservedBudget(),
-                        b.getSpentBudget(),
-                        b.getAvailableBudget()))
+                .map(
+                        b ->
+                                new BudgetSummary(
+                                        b.getDepartment(),
+                                        b.getExpenseType().name(),
+                                        b.getTotalBudget(),
+                                        b.getReservedBudget(),
+                                        b.getSpentBudget(),
+                                        b.getAvailableBudget()))
                 .toList();
     }
 
-    @Tool(description = "Submete um pedido de compra passando pelas regras deterministicas, idempotencia e auditoria. Pode ser chamada no maximo 1 vez por requisicao.")
+    @Tool(
+            description =
+                    "Submete um pedido de compra passando pelas regras deterministicas, idempotencia e auditoria. Pode ser chamada no maximo 1 vez por requisicao.")
     public OrderResponse submitPurchaseOrder(
             @ToolParam(description = "Departamento solicitante") String department,
             @ToolParam(description = "Nome do item") String itemName,
             @ToolParam(description = "Quantidade desejada") Integer quantity,
             @ToolParam(description = "ID do fornecedor escolhido (opcional)") Long supplierId,
-            @ToolParam(description = "Prazo maximo de entrega em dias (opcional)") Integer maxDeliveryDays,
+            @ToolParam(description = "Prazo maximo de entrega em dias (opcional)")
+                    Integer maxDeliveryDays,
             @ToolParam(description = "Justificativa curta do agente") String justification,
             ToolContext toolContext) {
         Map<String, Object> ctx = toolContext != null ? toolContext.getContext() : Map.of();
@@ -209,28 +232,30 @@ public class ProcurementTools {
         AtomicBoolean guard = (AtomicBoolean) ctx.get(CTX_SUBMITTED_GUARD);
 
         if (idempotencyKey == null || requester == null) {
-            throw new IllegalStateException("ToolContext ausente: idempotencyKey e requester sao obrigatorios");
+            throw new IllegalStateException(
+                    "ToolContext ausente: idempotencyKey e requester sao obrigatorios");
         }
         if (guard != null && !guard.compareAndSet(false, true)) {
             throw new IllegalStateException("submitPurchaseOrder ja foi chamada nesta requisicao");
         }
 
-        String effectiveDepartment = (ctxDepartment != null && !ctxDepartment.isBlank())
-                ? ctxDepartment
-                : department;
+        String effectiveDepartment =
+                (ctxDepartment != null && !ctxDepartment.isBlank()) ? ctxDepartment : department;
 
-        CreateOrderRequest request = new CreateOrderRequest(
-                requester,
-                effectiveDepartment,
-                itemName,
-                quantity,
-                supplierId,
-                maxDeliveryDays,
-                justification,
-                0,
-                0,
-                BigDecimal.ZERO);
-        OrderService.CreateOrderResult result = orderService.createOrder(idempotencyKey, request, requestHash);
+        CreateOrderRequest request =
+                new CreateOrderRequest(
+                        requester,
+                        effectiveDepartment,
+                        itemName,
+                        quantity,
+                        supplierId,
+                        maxDeliveryDays,
+                        justification,
+                        0,
+                        0,
+                        BigDecimal.ZERO);
+        OrderService.CreateOrderResult result =
+                orderService.createOrder(idempotencyKey, request, requestHash);
         return OrderResponse.from(result.order());
     }
 }

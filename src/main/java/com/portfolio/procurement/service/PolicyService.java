@@ -10,13 +10,12 @@ import com.portfolio.procurement.model.OrderStatus;
 import com.portfolio.procurement.model.Quote;
 import com.portfolio.procurement.model.Supplier;
 import com.portfolio.procurement.model.SupplierStatus;
-import org.springframework.stereotype.Service;
-
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
+import org.springframework.stereotype.Service;
 
 @Service
 public class PolicyService {
@@ -32,11 +31,9 @@ public class PolicyService {
             OrderStatus status,
             ApproverRole requiredApproverRole,
             String ruleTriggered,
-            String reason) {
-    }
+            String reason) {}
 
-    public record QuoteSelectionResult(Quote selectedQuote, PolicyDecision rejection) {
-    }
+    public record QuoteSelectionResult(Quote selectedQuote, PolicyDecision rejection) {}
 
     public BigDecimal calculateTcv(BigDecimal unitPrice, BillingCycle billingCycle, int quantity) {
         BigDecimal qty = BigDecimal.valueOf(quantity);
@@ -58,18 +55,21 @@ public class PolicyService {
             ItemCategory category,
             DataClassification dataClassification,
             LocalDate todayUtc) {
-        boolean requiresGate = category == ItemCategory.SAAS
-                || category == ItemCategory.CLOUD
-                || category == ItemCategory.SERVICE;
+        boolean requiresGate =
+                category == ItemCategory.SAAS
+                        || category == ItemCategory.CLOUD
+                        || category == ItemCategory.SERVICE;
         if (!requiresGate) {
             return true;
         }
-        if (dataClassification == DataClassification.PUBLIC || dataClassification == DataClassification.INTERNAL) {
+        if (dataClassification == DataClassification.PUBLIC
+                || dataClassification == DataClassification.INTERNAL) {
             return true;
         }
-        boolean validCert = supplier.isInfosecCertified()
-                && supplier.getInfosecExpiresAt() != null
-                && !supplier.getInfosecExpiresAt().isBefore(todayUtc);
+        boolean validCert =
+                supplier.isInfosecCertified()
+                        && supplier.getInfosecExpiresAt() != null
+                        && !supplier.getInfosecExpiresAt().isBefore(todayUtc);
         if (dataClassification == DataClassification.CONFIDENTIAL) {
             return validCert;
         }
@@ -78,23 +78,30 @@ public class PolicyService {
     }
 
     public QuoteSelectionResult selectOptimalQuote(
-            List<Quote> eligibleQuotes,
-            Integer maxDeliveryDays,
-            Long requestedSupplierId) {
-        List<Quote> slaFiltered = eligibleQuotes.stream()
-                .filter(q -> q.getSupplier().getStatus() == SupplierStatus.ACTIVE)
-                .filter(q -> maxDeliveryDays == null || q.getDeliveryDays() <= maxDeliveryDays)
-                .sorted(Comparator.comparing(Quote::getUnitPrice)
-                        .thenComparing(Quote::getDeliveryDays)
-                        .thenComparing(q -> q.getSupplier().getId()))
-                .toList();
+            List<Quote> eligibleQuotes, Integer maxDeliveryDays, Long requestedSupplierId) {
+        List<Quote> slaFiltered =
+                eligibleQuotes.stream()
+                        .filter(q -> q.getSupplier().getStatus() == SupplierStatus.ACTIVE)
+                        .filter(
+                                q ->
+                                        maxDeliveryDays == null
+                                                || q.getDeliveryDays() <= maxDeliveryDays)
+                        .sorted(
+                                Comparator.comparing(Quote::getUnitPrice)
+                                        .thenComparing(Quote::getDeliveryDays)
+                                        .thenComparing(q -> q.getSupplier().getId()))
+                        .toList();
 
         if (slaFiltered.isEmpty()) {
-            return new QuoteSelectionResult(null, new PolicyDecision(
-                    OrderStatus.REJECTED,
+            return new QuoteSelectionResult(
                     null,
-                    "SLA_DELIVERY_EXCEEDED",
-                    "Nenhuma cotacao elegivel atende ao prazo maximo de entrega de " + maxDeliveryDays + " dias"));
+                    new PolicyDecision(
+                            OrderStatus.REJECTED,
+                            null,
+                            "SLA_DELIVERY_EXCEEDED",
+                            "Nenhuma cotacao elegivel atende ao prazo maximo de entrega de "
+                                    + maxDeliveryDays
+                                    + " dias"));
         }
 
         Quote best = slaFiltered.getFirst();
@@ -103,36 +110,50 @@ public class PolicyService {
             return new QuoteSelectionResult(best, null);
         }
 
-        Optional<Quote> requestedOpt = eligibleQuotes.stream()
-                .filter(q -> q.getSupplier().getId().equals(requestedSupplierId))
-                .findFirst();
+        Optional<Quote> requestedOpt =
+                eligibleQuotes.stream()
+                        .filter(q -> q.getSupplier().getId().equals(requestedSupplierId))
+                        .findFirst();
 
         if (requestedOpt.isEmpty()) {
-            return new QuoteSelectionResult(null, new PolicyDecision(
-                    OrderStatus.REJECTED,
+            return new QuoteSelectionResult(
                     null,
-                    "QUOTE_NOT_FOUND_FOR_SUPPLIER",
-                    "Cotacao nao encontrada ou inelegivel (InfoSec/LGPD) para o fornecedor informado"));
+                    new PolicyDecision(
+                            OrderStatus.REJECTED,
+                            null,
+                            "QUOTE_NOT_FOUND_FOR_SUPPLIER",
+                            "Cotacao nao encontrada ou inelegivel (InfoSec/LGPD) para o fornecedor informado"));
         }
 
         Quote requested = requestedOpt.get();
         if (maxDeliveryDays != null && requested.getDeliveryDays() > maxDeliveryDays) {
-            return new QuoteSelectionResult(null, new PolicyDecision(
-                    OrderStatus.REJECTED,
+            return new QuoteSelectionResult(
                     null,
-                    "SLA_DELIVERY_EXCEEDED",
-                    "Cotacao do fornecedor informado excede o prazo maximo de " + maxDeliveryDays + " dias"));
+                    new PolicyDecision(
+                            OrderStatus.REJECTED,
+                            null,
+                            "SLA_DELIVERY_EXCEEDED",
+                            "Cotacao do fornecedor informado excede o prazo maximo de "
+                                    + maxDeliveryDays
+                                    + " dias"));
         }
 
         boolean samePrice = requested.getUnitPrice().compareTo(best.getUnitPrice()) == 0;
         boolean sameDelivery = requested.getDeliveryDays().equals(best.getDeliveryDays());
         if (!samePrice || !sameDelivery) {
-            return new QuoteSelectionResult(null, new PolicyDecision(
-                    OrderStatus.REJECTED,
+            return new QuoteSelectionResult(
                     null,
-                    "SUBOPTIMAL_QUOTE_SELECTED",
-                    "Existe cotacao elegivel mais vantajosa (" + best.getSupplier().getName()
-                            + ", R$ " + best.getUnitPrice() + ", " + best.getDeliveryDays() + " dias)"));
+                    new PolicyDecision(
+                            OrderStatus.REJECTED,
+                            null,
+                            "SUBOPTIMAL_QUOTE_SELECTED",
+                            "Existe cotacao elegivel mais vantajosa ("
+                                    + best.getSupplier().getName()
+                                    + ", R$ "
+                                    + best.getUnitPrice()
+                                    + ", "
+                                    + best.getDeliveryDays()
+                                    + " dias)"));
         }
 
         return new QuoteSelectionResult(requested, null);
@@ -145,7 +166,14 @@ public class PolicyService {
             BigDecimal totalAmount,
             int quantity,
             long activeQuotesCount) {
-        return evaluateWithDoA(department, supplier, budget, totalAmount, BigDecimal.ZERO, quantity, activeQuotesCount);
+        return evaluateWithDoA(
+                department,
+                supplier,
+                budget,
+                totalAmount,
+                BigDecimal.ZERO,
+                quantity,
+                activeQuotesCount);
     }
 
     public PolicyDecision evaluateWithDoA(
@@ -196,15 +224,14 @@ public class PolicyService {
                     OrderStatus.REJECTED,
                     null,
                     "ANTI_SPLIT_24H_MAX_LIMIT_EXCEEDED",
-                    "Acumulado de 24h (R$ " + cumulative24h + ") excede o limite maximo de R$ 25.000,00");
+                    "Acumulado de 24h (R$ "
+                            + cumulative24h
+                            + ") excede o limite maximo de R$ 25.000,00");
         }
 
         if (totalAmount.compareTo(budget.getAvailableBudget()) > 0) {
             return new PolicyDecision(
-                    OrderStatus.REJECTED,
-                    null,
-                    "INSUFFICIENT_BUDGET",
-                    "Orçamento insuficiente");
+                    OrderStatus.REJECTED, null, "INSUFFICIENT_BUDGET", "Orçamento insuficiente");
         }
 
         if (totalAmount.compareTo(MANAGER_APPROVAL_LIMIT) > 0) {
@@ -247,10 +274,6 @@ public class PolicyService {
                     null);
         }
 
-        return new PolicyDecision(
-                OrderStatus.APPROVED,
-                null,
-                "AUTO_APPROVAL_UP_TO_500",
-                null);
+        return new PolicyDecision(OrderStatus.APPROVED, null, "AUTO_APPROVAL_UP_TO_500", null);
     }
 }

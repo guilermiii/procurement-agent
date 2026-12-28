@@ -1,5 +1,12 @@
 package com.portfolio.procurement.service;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
 import com.portfolio.procurement.agent.tools.ProcurementTools;
 import com.portfolio.procurement.model.BillingCycle;
 import com.portfolio.procurement.model.Budget;
@@ -18,13 +25,6 @@ import com.portfolio.procurement.repository.BudgetRepository;
 import com.portfolio.procurement.repository.CatalogItemRepository;
 import com.portfolio.procurement.repository.InternalInventoryRepository;
 import com.portfolio.procurement.repository.QuoteRepository;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.ai.chat.model.ToolContext;
-
 import java.lang.reflect.Field;
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -35,36 +35,36 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
-
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.ai.chat.model.ToolContext;
 
 @ExtendWith(MockitoExtension.class)
 class ProcurementToolsTest {
 
-    @Mock
-    private QuoteRepository quoteRepository;
-    @Mock
-    private BudgetRepository budgetRepository;
-    @Mock
-    private CatalogItemRepository catalogItemRepository;
-    @Mock
-    private InternalInventoryRepository inventoryRepository;
-    @Mock
-    private OrderService orderService;
+    @Mock private QuoteRepository quoteRepository;
+    @Mock private BudgetRepository budgetRepository;
+    @Mock private CatalogItemRepository catalogItemRepository;
+    @Mock private InternalInventoryRepository inventoryRepository;
+    @Mock private OrderService orderService;
 
     private ProcurementTools procurementTools;
 
     @BeforeEach
     void setUp() {
         Clock fixedClock = Clock.fixed(Instant.parse("2026-12-27T12:00:00Z"), ZoneOffset.UTC);
-        procurementTools = new ProcurementTools(
-                quoteRepository, budgetRepository, catalogItemRepository, inventoryRepository,
-                orderService, new PolicyService(), fixedClock);
+        procurementTools =
+                new ProcurementTools(
+                        quoteRepository,
+                        budgetRepository,
+                        catalogItemRepository,
+                        inventoryRepository,
+                        orderService,
+                        new PolicyService(),
+                        fixedClock);
     }
 
     private void setId(Object entity, Long id) {
@@ -81,11 +81,19 @@ class ProcurementToolsTest {
     void shouldListAllActiveQuotesSortedByInfosecValidityAndTcv() {
         Supplier uncert = new Supplier("CheapUncert", SupplierStatus.ACTIVE, false, null, false);
         setId(uncert, 1L);
-        Supplier cert = new Supplier("SecureCorp", SupplierStatus.ACTIVE, true, LocalDate.of(2027, 1, 1), true);
+        Supplier cert =
+                new Supplier(
+                        "SecureCorp", SupplierStatus.ACTIVE, true, LocalDate.of(2027, 1, 1), true);
         setId(cert, 2L);
 
-        CatalogItem item = new CatalogItem(
-                "crm corporativo", ItemCategory.SAAS, "crm", BillingCycle.MONTHLY, DataClassification.RESTRICTED_PII, true);
+        CatalogItem item =
+                new CatalogItem(
+                        "crm corporativo",
+                        ItemCategory.SAAS,
+                        "crm",
+                        BillingCycle.MONTHLY,
+                        DataClassification.RESTRICTED_PII,
+                        true);
         Quote q1 = new Quote(uncert, item, "crm corporativo", new BigDecimal("80.00"), 1);
         Quote q2 = new Quote(cert, item, "crm corporativo", new BigDecimal("150.00"), 2);
 
@@ -104,19 +112,39 @@ class ProcurementToolsTest {
 
     @Test
     void shouldCheckInternalInventoryAndCatalogWithShadowItAlternatives() {
-        CatalogItem unsanctioned = new CatalogItem(
-                "trello gratuito", ItemCategory.SAAS, "project_management", BillingCycle.MONTHLY, DataClassification.CONFIDENTIAL, false);
+        CatalogItem unsanctioned =
+                new CatalogItem(
+                        "trello gratuito",
+                        ItemCategory.SAAS,
+                        "project_management",
+                        BillingCycle.MONTHLY,
+                        DataClassification.CONFIDENTIAL,
+                        false);
         setId(unsanctioned, 1L);
-        CatalogItem alt = new CatalogItem(
-                "jira software", ItemCategory.SAAS, "project_management", BillingCycle.MONTHLY, DataClassification.CONFIDENTIAL, true);
+        CatalogItem alt =
+                new CatalogItem(
+                        "jira software",
+                        ItemCategory.SAAS,
+                        "project_management",
+                        BillingCycle.MONTHLY,
+                        DataClassification.CONFIDENTIAL,
+                        true);
 
         when(catalogItemRepository.findByNormalizedItemName("trello gratuito"))
                 .thenReturn(Optional.of(unsanctioned));
-        when(catalogItemRepository.findByCapabilityKeyAndSanctionedTrueOrderByItemNameAsc("project_management"))
+        when(catalogItemRepository.findByCapabilityKeyAndSanctionedTrueOrderByItemNameAsc(
+                        "project_management"))
                 .thenReturn(List.of(alt));
         when(inventoryRepository.findByCapabilityKeyAndInventoryTypeAndAvailableQuantityGreaterThan(
-                "project_management", InventoryType.SAAS_LICENSE_POOL, 0))
-                .thenReturn(List.of(new InternalInventory(2L, "project_management", InventoryType.SAAS_LICENSE_POOL, 5, "POOL-1")));
+                        "project_management", InventoryType.SAAS_LICENSE_POOL, 0))
+                .thenReturn(
+                        List.of(
+                                new InternalInventory(
+                                        2L,
+                                        "project_management",
+                                        InventoryType.SAAS_LICENSE_POOL,
+                                        5,
+                                        "POOL-1")));
 
         var summary = procurementTools.checkInternalInventoryAndCatalog("trello gratuito");
 
@@ -130,9 +158,10 @@ class ProcurementToolsTest {
     @Test
     void shouldReturnCapexAndOpexBudgets() {
         when(budgetRepository.findByDepartmentIgnoreCaseOrderByExpenseTypeAsc("TI"))
-                .thenReturn(List.of(
-                        new Budget("TI", ExpenseType.CAPEX, new BigDecimal("50000.00")),
-                        new Budget("TI", ExpenseType.OPEX, new BigDecimal("20000.00"))));
+                .thenReturn(
+                        List.of(
+                                new Budget("TI", ExpenseType.CAPEX, new BigDecimal("50000.00")),
+                                new Budget("TI", ExpenseType.OPEX, new BigDecimal("20000.00"))));
         when(budgetRepository.findByDepartmentIgnoreCaseOrderByExpenseTypeAsc("RH"))
                 .thenReturn(List.of());
 
@@ -142,25 +171,39 @@ class ProcurementToolsTest {
 
     @Test
     void shouldDelegateOrderSubmissionUsingToolContextAndBlockSecondCall() {
-        PurchaseOrder saved = new PurchaseOrder(
-                "key-1", "gui", "TI", "Mouse", 2, 1L, new BigDecimal("240.00"), OrderStatus.APPROVED, null);
+        PurchaseOrder saved =
+                new PurchaseOrder(
+                        "key-1",
+                        "gui",
+                        "TI",
+                        "Mouse",
+                        2,
+                        1L,
+                        new BigDecimal("240.00"),
+                        OrderStatus.APPROVED,
+                        null);
         when(orderService.createOrder(eq("key-1"), any(), eq("hash-1")))
                 .thenReturn(new OrderService.CreateOrderResult(saved, true));
 
-        ToolContext ctx = new ToolContext(Map.of(
-                ProcurementTools.CTX_IDEMPOTENCY_KEY, "key-1",
-                ProcurementTools.CTX_REQUESTER, "gui",
-                ProcurementTools.CTX_REQUEST_HASH, "hash-1",
-                ProcurementTools.CTX_SUBMITTED_GUARD, new AtomicBoolean(false)));
+        ToolContext ctx =
+                new ToolContext(
+                        Map.of(
+                                ProcurementTools.CTX_IDEMPOTENCY_KEY, "key-1",
+                                ProcurementTools.CTX_REQUESTER, "gui",
+                                ProcurementTools.CTX_REQUEST_HASH, "hash-1",
+                                ProcurementTools.CTX_SUBMITTED_GUARD, new AtomicBoolean(false)));
 
-        var response = procurementTools.submitPurchaseOrder(
-                "TI", "Mouse", 2, 1L, null, "menor preco", ctx);
+        var response =
+                procurementTools.submitPurchaseOrder(
+                        "TI", "Mouse", 2, 1L, null, "menor preco", ctx);
 
         assertThat(response.status()).isEqualTo(OrderStatus.APPROVED);
         verify(orderService).createOrder(eq("key-1"), any(), eq("hash-1"));
 
-        assertThatThrownBy(() -> procurementTools.submitPurchaseOrder(
-                "TI", "Mouse", 2, 1L, null, "segunda tentativa", ctx))
+        assertThatThrownBy(
+                        () ->
+                                procurementTools.submitPurchaseOrder(
+                                        "TI", "Mouse", 2, 1L, null, "segunda tentativa", ctx))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("ja foi chamada");
     }

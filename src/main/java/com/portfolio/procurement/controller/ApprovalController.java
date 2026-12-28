@@ -33,11 +33,9 @@ public class ApprovalController {
             JwtAuthenticationToken authentication) {
         String approver = jwtClaimExtractor.extractSubject(authentication.getToken());
         ApproverRole approverRole = jwtClaimExtractor.extractApproverRole(authentication);
-        ApprovalDecisionRequest boundRequest = new ApprovalDecisionRequest(
-                approver,
-                approverRole,
-                request.approved(),
-                request.reason());
+        ApprovalDecisionRequest boundRequest =
+                new ApprovalDecisionRequest(
+                        approver, approverRole, request.approved(), request.reason());
         PurchaseOrder updated = orderService.decideApproval(orderId, boundRequest);
         return OrderResponse.from(updated);
     }

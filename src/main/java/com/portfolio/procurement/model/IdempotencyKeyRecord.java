@@ -4,7 +4,6 @@ import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
-
 import java.time.OffsetDateTime;
 
 @Entity
@@ -30,10 +29,13 @@ public class IdempotencyKeyRecord {
     @Column(name = "created_at", nullable = false, updatable = false)
     private OffsetDateTime createdAt = OffsetDateTime.now();
 
-    protected IdempotencyKeyRecord() {
-    }
+    protected IdempotencyKeyRecord() {}
 
-    public IdempotencyKeyRecord(String idempotencyKey, String requestHash, Long purchaseOrderId, Integer responseStatus) {
+    public IdempotencyKeyRecord(
+            String idempotencyKey,
+            String requestHash,
+            Long purchaseOrderId,
+            Integer responseStatus) {
         this(idempotencyKey, requestHash, purchaseOrderId, responseStatus, null);
     }
 

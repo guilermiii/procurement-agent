@@ -23,12 +23,6 @@ import com.portfolio.procurement.repository.InternalInventoryRepository;
 import com.portfolio.procurement.repository.PurchaseOrderRepository;
 import com.portfolio.procurement.repository.QuoteRepository;
 import com.portfolio.procurement.repository.SupplierRepository;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.dao.DataIntegrityViolationException;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
@@ -37,6 +31,11 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Collectors;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class OrderService {
@@ -67,9 +66,19 @@ public class OrderService {
             IdempotencyService idempotencyService,
             AuditService auditService,
             Clock clock) {
-        this(orderRepository, supplierRepository, budgetRepository, quoteRepository,
-                catalogItemRepository, inventoryRepository, policyService,
-                idempotencyService, auditService, clock, Duration.ofHours(24), ProcurementMetrics.noop());
+        this(
+                orderRepository,
+                supplierRepository,
+                budgetRepository,
+                quoteRepository,
+                catalogItemRepository,
+                inventoryRepository,
+                policyService,
+                idempotencyService,
+                auditService,
+                clock,
+                Duration.ofHours(24),
+                ProcurementMetrics.noop());
     }
 
     public OrderService(
@@ -84,9 +93,19 @@ public class OrderService {
             AuditService auditService,
             Clock clock,
             Duration holdTtl) {
-        this(orderRepository, supplierRepository, budgetRepository, quoteRepository,
-                catalogItemRepository, inventoryRepository, policyService,
-                idempotencyService, auditService, clock, holdTtl, ProcurementMetrics.noop());
+        this(
+                orderRepository,
+                supplierRepository,
+                budgetRepository,
+                quoteRepository,
+                catalogItemRepository,
+                inventoryRepository,
+                policyService,
+                idempotencyService,
+                auditService,
+                clock,
+                holdTtl,
+                ProcurementMetrics.noop());
     }
 
     @Autowired
@@ -117,8 +136,7 @@ public class OrderService {
         this.metrics = metrics != null ? metrics : ProcurementMetrics.noop();
     }
 
-    public record CreateOrderResult(PurchaseOrder order, boolean created) {
-    }
+    public record CreateOrderResult(PurchaseOrder order, boolean created) {}
 
     @Transactional
     public CreateOrderResult createOrder(String idempotencyKey, CreateOrderRequest request) {
@@ -126,15 +144,23 @@ public class OrderService {
     }
 
     @Transactional
-    public CreateOrderResult createOrder(String idempotencyKey, CreateOrderRequest request, String overrideRequestHash) {
-        String requestHash = overrideRequestHash != null
-                ? overrideRequestHash
-                : idempotencyService.computeHash(request);
+    public CreateOrderResult createOrder(
+            String idempotencyKey, CreateOrderRequest request, String overrideRequestHash) {
+        String requestHash =
+                overrideRequestHash != null
+                        ? overrideRequestHash
+                        : idempotencyService.computeHash(request);
 
-        Optional<IdempotencyKeyRecord> existing = idempotencyService.findAndValidate(idempotencyKey, requestHash);
+        Optional<IdempotencyKeyRecord> existing =
+                idempotencyService.findAndValidate(idempotencyKey, requestHash);
         if (existing.isPresent()) {
-            PurchaseOrder found = orderRepository.findById(existing.get().getPurchaseOrderId())
-                    .orElseThrow(() -> new ResourceNotFoundException("Pedido associado a chave nao encontrado"));
+            PurchaseOrder found =
+                    orderRepository
+                            .findById(existing.get().getPurchaseOrderId())
+                            .orElseThrow(
+                                    () ->
+                                            new ResourceNotFoundException(
+                                                    "Pedido associado a chave nao encontrado"));
             return new CreateOrderResult(found, false);
         }
 
@@ -147,97 +173,202 @@ public class OrderService {
         // Fase 1 — RN-01: Escopo departamental ANTES do lookup de catalogo
         if (!PolicyService.ALLOWED_DEPARTMENT.equalsIgnoreCase(department)) {
             return persistAndAuditRejected(
-                    idempotencyKey, requestHash, requester, department, null, itemName,
-                    request.quantity(), request.maxDeliveryDays(), null,
-                    "DEPARTMENT_NOT_ALLOWED", "Apenas o departamento TI e permitido",
-                    request, now);
+                    idempotencyKey,
+                    requestHash,
+                    requester,
+                    department,
+                    null,
+                    itemName,
+                    request.quantity(),
+                    request.maxDeliveryDays(),
+                    null,
+                    "DEPARTMENT_NOT_ALLOWED",
+                    "Apenas o departamento TI e permitido",
+                    request,
+                    now);
         }
 
         // Fase 1 — RN-02: Lookup no catalogo + Combate a Shadow IT
-        CatalogItem catalogItem = catalogItemRepository.findByNormalizedItemName(itemName)
-                .orElseThrow(() -> new ResourceNotFoundException("Item nao encontrado no catalogo: " + itemName));
+        CatalogItem catalogItem =
+                catalogItemRepository
+                        .findByNormalizedItemName(itemName)
+                        .orElseThrow(
+                                () ->
+                                        new ResourceNotFoundException(
+                                                "Item nao encontrado no catalogo: " + itemName));
 
         if (!catalogItem.isSanctioned()) {
-            List<CatalogItem> alternatives = catalogItemRepository
-                    .findByCapabilityKeyAndSanctionedTrueOrderByItemNameAsc(catalogItem.getCapabilityKey());
-            String altNames = alternatives.stream()
-                    .map(CatalogItem::getItemName)
-                    .collect(Collectors.joining(", "));
-            String reason = altNames.isEmpty()
-                    ? "Ferramenta nao homologada (Shadow IT)."
-                    : "Ferramenta nao homologada (Shadow IT). Alternativas homologadas: " + altNames;
+            List<CatalogItem> alternatives =
+                    catalogItemRepository.findByCapabilityKeyAndSanctionedTrueOrderByItemNameAsc(
+                            catalogItem.getCapabilityKey());
+            String altNames =
+                    alternatives.stream()
+                            .map(CatalogItem::getItemName)
+                            .collect(Collectors.joining(", "));
+            String reason =
+                    altNames.isEmpty()
+                            ? "Ferramenta nao homologada (Shadow IT)."
+                            : "Ferramenta nao homologada (Shadow IT). Alternativas homologadas: "
+                                    + altNames;
             return persistAndAuditRejected(
-                    idempotencyKey, requestHash, requester, department, catalogItem.getId(), itemName,
-                    request.quantity(), request.maxDeliveryDays(), request.supplierId(),
-                    "SHADOW_IT_UNSANCTIONED_TOOL", reason, request, now);
+                    idempotencyKey,
+                    requestHash,
+                    requester,
+                    department,
+                    catalogItem.getId(),
+                    itemName,
+                    request.quantity(),
+                    request.maxDeliveryDays(),
+                    request.supplierId(),
+                    "SHADOW_IT_UNSANCTIONED_TOOL",
+                    reason,
+                    request,
+                    now);
         }
 
         // Fase 1 — RN-03: Estoque interno / Pool de licencas SaaS
         String inventoryReason = checkInternalInventory(catalogItem, request.quantity());
         if (inventoryReason != null) {
             return persistAndAuditRejected(
-                    idempotencyKey, requestHash, requester, department, catalogItem.getId(), itemName,
-                    request.quantity(), request.maxDeliveryDays(), request.supplierId(),
-                    "INTERNAL_STOCK_OR_LICENSE_AVAILABLE", inventoryReason, request, now);
+                    idempotencyKey,
+                    requestHash,
+                    requester,
+                    department,
+                    catalogItem.getId(),
+                    itemName,
+                    request.quantity(),
+                    request.maxDeliveryDays(),
+                    request.supplierId(),
+                    "INTERNAL_STOCK_OR_LICENSE_AVAILABLE",
+                    inventoryReason,
+                    request,
+                    now);
         }
 
         // Fase 2 — RN-04: Elegibilidade do fornecedor (quando informado)
         Supplier requestedSupplier = null;
         if (request.supplierId() != null) {
-            requestedSupplier = supplierRepository.findById(request.supplierId())
-                    .orElseThrow(() -> new ResourceNotFoundException("Fornecedor nao encontrado: " + request.supplierId()));
+            requestedSupplier =
+                    supplierRepository
+                            .findById(request.supplierId())
+                            .orElseThrow(
+                                    () ->
+                                            new ResourceNotFoundException(
+                                                    "Fornecedor nao encontrado: "
+                                                            + request.supplierId()));
             if (requestedSupplier.getStatus() != SupplierStatus.ACTIVE) {
                 return persistAndAuditRejected(
-                        idempotencyKey, requestHash, requester, department, catalogItem.getId(), itemName,
-                        request.quantity(), request.maxDeliveryDays(), requestedSupplier.getId(),
-                        "SUPPLIER_BLOCKED", "Fornecedor bloqueado nao pode receber pedidos",
-                        request, now);
+                        idempotencyKey,
+                        requestHash,
+                        requester,
+                        department,
+                        catalogItem.getId(),
+                        itemName,
+                        request.quantity(),
+                        request.maxDeliveryDays(),
+                        requestedSupplier.getId(),
+                        "SUPPLIER_BLOCKED",
+                        "Fornecedor bloqueado nao pode receber pedidos",
+                        request,
+                        now);
             }
-            if (quoteRepository.findBySupplierIdAndCatalogItemId(requestedSupplier.getId(), catalogItem.getId()).isEmpty()) {
+            if (quoteRepository
+                    .findBySupplierIdAndCatalogItemId(
+                            requestedSupplier.getId(), catalogItem.getId())
+                    .isEmpty()) {
                 return persistAndAuditRejected(
-                        idempotencyKey, requestHash, requester, department, catalogItem.getId(), itemName,
-                        request.quantity(), request.maxDeliveryDays(), requestedSupplier.getId(),
-                        "QUOTE_NOT_FOUND_FOR_SUPPLIER", "Cotacao nao encontrada para o fornecedor informado",
-                        request, now);
+                        idempotencyKey,
+                        requestHash,
+                        requester,
+                        department,
+                        catalogItem.getId(),
+                        itemName,
+                        request.quantity(),
+                        request.maxDeliveryDays(),
+                        requestedSupplier.getId(),
+                        "QUOTE_NOT_FOUND_FOR_SUPPLIER",
+                        "Cotacao nao encontrada para o fornecedor informado",
+                        request,
+                        now);
             }
         }
 
         // Fase 2 — RN-06: Minimo de 3 cotacoes ACTIVE
-        List<Quote> activeQuotes = quoteRepository.findByCatalogItemIdAndSupplierStatus(
-                catalogItem.getId(), SupplierStatus.ACTIVE);
+        List<Quote> activeQuotes =
+                quoteRepository.findByCatalogItemIdAndSupplierStatus(
+                        catalogItem.getId(), SupplierStatus.ACTIVE);
         if (activeQuotes.size() < PolicyService.MINIMUM_ACTIVE_QUOTES) {
             return persistAndAuditRejected(
-                    idempotencyKey, requestHash, requester, department, catalogItem.getId(), itemName,
-                    request.quantity(), request.maxDeliveryDays(), request.supplierId(),
-                    "MINIMUM_THREE_QUOTES_REQUIRED", "Minimo de 3 cotacoes de fornecedores ACTIVE obrigatorio",
-                    request, now);
+                    idempotencyKey,
+                    requestHash,
+                    requester,
+                    department,
+                    catalogItem.getId(),
+                    itemName,
+                    request.quantity(),
+                    request.maxDeliveryDays(),
+                    request.supplierId(),
+                    "MINIMUM_THREE_QUOTES_REQUIRED",
+                    "Minimo de 3 cotacoes de fornecedores ACTIVE obrigatorio",
+                    request,
+                    now);
         }
 
         // Fase 2 — RN-05: Gate InfoSec / SOC 2 / LGPD em UTC
-        List<Quote> compliantQuotes = activeQuotes.stream()
-                .filter(q -> policyService.isInfosecCompliant(
-                        q.getSupplier(), catalogItem.getCategory(), catalogItem.getDataClassification(), todayUtc))
-                .toList();
+        List<Quote> compliantQuotes =
+                activeQuotes.stream()
+                        .filter(
+                                q ->
+                                        policyService.isInfosecCompliant(
+                                                q.getSupplier(),
+                                                catalogItem.getCategory(),
+                                                catalogItem.getDataClassification(),
+                                                todayUtc))
+                        .toList();
 
-        if (compliantQuotes.isEmpty() || (requestedSupplier != null && !policyService.isInfosecCompliant(
-                requestedSupplier, catalogItem.getCategory(), catalogItem.getDataClassification(), todayUtc))) {
+        if (compliantQuotes.isEmpty()
+                || (requestedSupplier != null
+                        && !policyService.isInfosecCompliant(
+                                requestedSupplier,
+                                catalogItem.getCategory(),
+                                catalogItem.getDataClassification(),
+                                todayUtc))) {
             return persistAndAuditRejected(
-                    idempotencyKey, requestHash, requester, department, catalogItem.getId(), itemName,
-                    request.quantity(), request.maxDeliveryDays(), request.supplierId(),
+                    idempotencyKey,
+                    requestHash,
+                    requester,
+                    department,
+                    catalogItem.getId(),
+                    itemName,
+                    request.quantity(),
+                    request.maxDeliveryDays(),
+                    request.supplierId(),
                     "INFOSEC_COMPLIANCE_FAILED",
-                    "Fornecedor nao atende aos requisitos de InfoSec/SOC 2/LGPD para classificacao " + catalogItem.getDataClassification(),
-                    request, now);
+                    "Fornecedor nao atende aos requisitos de InfoSec/SOC 2/LGPD para classificacao "
+                            + catalogItem.getDataClassification(),
+                    request,
+                    now);
         }
 
         // Fase 2 — RN-07: SLA e melhor cotacao elegivel
-        PolicyService.QuoteSelectionResult selection = policyService.selectOptimalQuote(
-                compliantQuotes, request.maxDeliveryDays(), request.supplierId());
+        PolicyService.QuoteSelectionResult selection =
+                policyService.selectOptimalQuote(
+                        compliantQuotes, request.maxDeliveryDays(), request.supplierId());
         if (selection.rejection() != null) {
             return persistAndAuditRejected(
-                    idempotencyKey, requestHash, requester, department, catalogItem.getId(), itemName,
-                    request.quantity(), request.maxDeliveryDays(), request.supplierId(),
-                    selection.rejection().ruleTriggered(), selection.rejection().reason(),
-                    request, now);
+                    idempotencyKey,
+                    requestHash,
+                    requester,
+                    department,
+                    catalogItem.getId(),
+                    itemName,
+                    request.quantity(),
+                    request.maxDeliveryDays(),
+                    request.supplierId(),
+                    selection.rejection().ruleTriggered(),
+                    selection.rejection().reason(),
+                    request,
+                    now);
         }
 
         Quote selectedQuote = selection.selectedQuote();
@@ -245,36 +376,56 @@ public class OrderService {
 
         // Fase 2 — RN-08 e RN-09: TCV e classificacao CAPEX/OPEX
         BigDecimal unitPrice = selectedQuote.getUnitPrice();
-        BigDecimal totalAmount = policyService.calculateTcv(unitPrice, catalogItem.getBillingCycle(), request.quantity());
-        ExpenseType expenseType = policyService.classifyExpenseType(catalogItem.getCategory(), unitPrice);
+        BigDecimal totalAmount =
+                policyService.calculateTcv(
+                        unitPrice, catalogItem.getBillingCycle(), request.quantity());
+        ExpenseType expenseType =
+                policyService.classifyExpenseType(catalogItem.getCategory(), unitPrice);
 
-        // Ordem global aciclica de locks: advisory lock por requester -> Budget(TI, expenseType) FOR UPDATE
+        // Ordem global aciclica de locks: advisory lock por requester -> Budget(TI, expenseType)
+        // FOR UPDATE
         orderRepository.acquireRequesterAdvisoryLock(requester);
-        Budget budget = budgetRepository.findByDepartmentAndExpenseTypeForUpdate(
-                        PolicyService.ALLOWED_DEPARTMENT, expenseType)
-                .orElseThrow(() -> new ResourceNotFoundException("Orcamento do departamento TI/" + expenseType + " nao encontrado"));
+        Budget budget =
+                budgetRepository
+                        .findByDepartmentAndExpenseTypeForUpdate(
+                                PolicyService.ALLOWED_DEPARTMENT, expenseType)
+                        .orElseThrow(
+                                () ->
+                                        new ResourceNotFoundException(
+                                                "Orcamento do departamento TI/"
+                                                        + expenseType
+                                                        + " nao encontrado"));
 
-        BigDecimal recentSpend24h = orderRepository.sumRecentSpend24h(requester, now.minusHours(24));
+        BigDecimal recentSpend24h =
+                orderRepository.sumRecentSpend24h(requester, now.minusHours(24));
 
-        PolicyService.PolicyDecision decision = policyService.evaluateWithDoA(
-                department, selectedSupplier, budget, totalAmount, recentSpend24h, request.quantity(), activeQuotes.size());
+        PolicyService.PolicyDecision decision =
+                policyService.evaluateWithDoA(
+                        department,
+                        selectedSupplier,
+                        budget,
+                        totalAmount,
+                        recentSpend24h,
+                        request.quantity(),
+                        activeQuotes.size());
 
-        PurchaseOrder order = new PurchaseOrder(
-                idempotencyKey,
-                requester,
-                department,
-                catalogItem.getId(),
-                catalogItem.getItemName(),
-                request.quantity(),
-                request.maxDeliveryDays(),
-                selectedSupplier.getId(),
-                unitPrice,
-                totalAmount,
-                expenseType,
-                decision.status(),
-                decision.ruleTriggered(),
-                decision.reason(),
-                now);
+        PurchaseOrder order =
+                new PurchaseOrder(
+                        idempotencyKey,
+                        requester,
+                        department,
+                        catalogItem.getId(),
+                        catalogItem.getItemName(),
+                        request.quantity(),
+                        request.maxDeliveryDays(),
+                        selectedSupplier.getId(),
+                        unitPrice,
+                        totalAmount,
+                        expenseType,
+                        decision.status(),
+                        decision.ruleTriggered(),
+                        decision.reason(),
+                        now);
         order.setRequiredApproverRole(decision.requiredApproverRole());
 
         if (decision.status() == OrderStatus.APPROVED) {
@@ -292,10 +443,16 @@ public class OrderService {
         try {
             idempotencyService.save(idempotencyKey, requestHash, saved.getId(), 201);
         } catch (DataIntegrityViolationException e) {
-            Optional<IdempotencyKeyRecord> winner = idempotencyService.findAndValidate(idempotencyKey, requestHash);
+            Optional<IdempotencyKeyRecord> winner =
+                    idempotencyService.findAndValidate(idempotencyKey, requestHash);
             if (winner.isPresent() && winner.get().getPurchaseOrderId() != null) {
-                PurchaseOrder existingPo = orderRepository.findById(winner.get().getPurchaseOrderId())
-                        .orElseThrow(() -> new ResourceNotFoundException("Pedido associado a chave nao encontrado"));
+                PurchaseOrder existingPo =
+                        orderRepository
+                                .findById(winner.get().getPurchaseOrderId())
+                                .orElseThrow(
+                                        () ->
+                                                new ResourceNotFoundException(
+                                                        "Pedido associado a chave nao encontrado"));
                 return new CreateOrderResult(existingPo, false);
             }
             throw e;
@@ -318,21 +475,32 @@ public class OrderService {
 
     private String checkInternalInventory(CatalogItem catalogItem, int quantity) {
         List<InternalInventory> lots;
-        if (catalogItem.getCategory() == ItemCategory.HARDWARE || catalogItem.getCategory() == ItemCategory.PERIPHERAL) {
-            lots = inventoryRepository.findByCatalogItemIdAndInventoryTypeAndAvailableQuantityGreaterThan(
-                    catalogItem.getId(), InventoryType.HARDWARE_STOCK, 0);
+        if (catalogItem.getCategory() == ItemCategory.HARDWARE
+                || catalogItem.getCategory() == ItemCategory.PERIPHERAL) {
+            lots =
+                    inventoryRepository
+                            .findByCatalogItemIdAndInventoryTypeAndAvailableQuantityGreaterThan(
+                                    catalogItem.getId(), InventoryType.HARDWARE_STOCK, 0);
         } else if (catalogItem.getCategory() == ItemCategory.SAAS) {
-            lots = inventoryRepository.findByCapabilityKeyAndInventoryTypeAndAvailableQuantityGreaterThan(
-                    catalogItem.getCapabilityKey(), InventoryType.SAAS_LICENSE_POOL, 0);
+            lots =
+                    inventoryRepository
+                            .findByCapabilityKeyAndInventoryTypeAndAvailableQuantityGreaterThan(
+                                    catalogItem.getCapabilityKey(),
+                                    InventoryType.SAAS_LICENSE_POOL,
+                                    0);
         } else {
             return null;
         }
         int totalAvailable = lots.stream().mapToInt(InternalInventory::getAvailableQuantity).sum();
         if (totalAvailable >= quantity) {
-            String refs = lots.stream()
-                    .map(InternalInventory::getSourceReference)
-                    .collect(Collectors.joining(", "));
-            return "Saldo interno disponivel (" + totalAvailable + " unid.) para alocacao via Service Desk/ITAM. Fontes: " + refs;
+            String refs =
+                    lots.stream()
+                            .map(InternalInventory::getSourceReference)
+                            .collect(Collectors.joining(", "));
+            return "Saldo interno disponivel ("
+                    + totalAvailable
+                    + " unid.) para alocacao via Service Desk/ITAM. Fontes: "
+                    + refs;
         }
         return null;
     }
@@ -351,31 +519,38 @@ public class OrderService {
             String reason,
             CreateOrderRequest request,
             OffsetDateTime now) {
-        PurchaseOrder order = new PurchaseOrder(
-                idempotencyKey,
-                requester,
-                department,
-                catalogItemId,
-                itemName,
-                quantity,
-                maxDeliveryDays,
-                supplierId,
-                BigDecimal.ZERO,
-                BigDecimal.ZERO,
-                null,
-                OrderStatus.REJECTED,
-                ruleTriggered,
-                reason,
-                now);
+        PurchaseOrder order =
+                new PurchaseOrder(
+                        idempotencyKey,
+                        requester,
+                        department,
+                        catalogItemId,
+                        itemName,
+                        quantity,
+                        maxDeliveryDays,
+                        supplierId,
+                        BigDecimal.ZERO,
+                        BigDecimal.ZERO,
+                        null,
+                        OrderStatus.REJECTED,
+                        ruleTriggered,
+                        reason,
+                        now);
 
         PurchaseOrder saved = orderRepository.save(order);
         try {
             idempotencyService.save(idempotencyKey, requestHash, saved.getId(), 201);
         } catch (DataIntegrityViolationException e) {
-            Optional<IdempotencyKeyRecord> winner = idempotencyService.findAndValidate(idempotencyKey, requestHash);
+            Optional<IdempotencyKeyRecord> winner =
+                    idempotencyService.findAndValidate(idempotencyKey, requestHash);
             if (winner.isPresent() && winner.get().getPurchaseOrderId() != null) {
-                PurchaseOrder existingPo = orderRepository.findById(winner.get().getPurchaseOrderId())
-                        .orElseThrow(() -> new ResourceNotFoundException("Pedido associado a chave nao encontrado"));
+                PurchaseOrder existingPo =
+                        orderRepository
+                                .findById(winner.get().getPurchaseOrderId())
+                                .orElseThrow(
+                                        () ->
+                                                new ResourceNotFoundException(
+                                                        "Pedido associado a chave nao encontrado"));
                 return new CreateOrderResult(existingPo, false);
             }
             throw e;
@@ -398,9 +573,15 @@ public class OrderService {
 
     @Transactional(noRollbackFor = UnprocessableEntityException.class)
     public PurchaseOrder decideApproval(Long orderId, ApprovalDecisionRequest request) {
-        // Lock ordenado aciclico: FOR NO KEY UPDATE em purchase_orders ANTES de FOR UPDATE em budgets
-        PurchaseOrder order = orderRepository.findByIdForNoKeyUpdate(orderId)
-                .orElseThrow(() -> new ResourceNotFoundException("Pedido nao encontrado: " + orderId));
+        // Lock ordenado aciclico: FOR NO KEY UPDATE em purchase_orders ANTES de FOR UPDATE em
+        // budgets
+        PurchaseOrder order =
+                orderRepository
+                        .findByIdForNoKeyUpdate(orderId)
+                        .orElseThrow(
+                                () ->
+                                        new ResourceNotFoundException(
+                                                "Pedido nao encontrado: " + orderId));
 
         if (order.getStatus() == OrderStatus.REJECTED
                 && RULE_BUDGET_HOLD_EXPIRED.equals(order.getRuleTriggered())) {
@@ -413,11 +594,13 @@ public class OrderService {
             return order;
         }
         if (order.getStatus() != OrderStatus.PENDING_APPROVAL) {
-            throw new ConflictException("Pedido nao esta aguardando aprovacao humana: " + order.getStatus());
+            throw new ConflictException(
+                    "Pedido nao esta aguardando aprovacao humana: " + order.getStatus());
         }
         OffsetDateTime now = OffsetDateTime.now(clock);
         if (order.getHoldExpiresAt() != null && !order.getHoldExpiresAt().isAfter(now)) {
-            throw new ConflictException("Reserva de orcamento expirada; pedido aguardando liberacao automatica");
+            throw new ConflictException(
+                    "Reserva de orcamento expirada; pedido aguardando liberacao automatica");
         }
 
         String approver = request.approver().trim();
@@ -434,8 +617,8 @@ public class OrderService {
                     0,
                     0,
                     BigDecimal.ZERO);
-            throw new UnprocessableEntityException("SOD_VIOLATION",
-                    "Solicitante nao pode aprovar ou rejeitar o proprio pedido");
+            throw new UnprocessableEntityException(
+                    "SOD_VIOLATION", "Solicitante nao pode aprovar ou rejeitar o proprio pedido");
         }
 
         // RN-14: Hierarquia de cargo (IT_DIRECTOR > IT_MANAGER)
@@ -451,13 +634,21 @@ public class OrderService {
                     0,
                     0,
                     BigDecimal.ZERO);
-            throw new UnprocessableEntityException("INSUFFICIENT_APPROVER_ROLE",
+            throw new UnprocessableEntityException(
+                    "INSUFFICIENT_APPROVER_ROLE",
                     "Cargo " + request.approverRole() + " insuficiente; pedido exige IT_DIRECTOR");
         }
 
-        Budget budget = budgetRepository.findByDepartmentAndExpenseTypeForUpdate(
-                        PolicyService.ALLOWED_DEPARTMENT, order.getExpenseType())
-                .orElseThrow(() -> new ResourceNotFoundException("Orcamento do departamento TI/" + order.getExpenseType() + " nao encontrado"));
+        Budget budget =
+                budgetRepository
+                        .findByDepartmentAndExpenseTypeForUpdate(
+                                PolicyService.ALLOWED_DEPARTMENT, order.getExpenseType())
+                        .orElseThrow(
+                                () ->
+                                        new ResourceNotFoundException(
+                                                "Orcamento do departamento TI/"
+                                                        + order.getExpenseType()
+                                                        + " nao encontrado"));
 
         order.recordDecisionBy(approver, request.approverRole());
 
@@ -488,9 +679,10 @@ public class OrderService {
             budgetRepository.save(budget);
             order.markBudgetState(BudgetState.RELEASED);
         }
-        String reason = (request.reason() != null && !request.reason().isBlank())
-                ? request.reason()
-                : "Rejeitado na aprovacao humana";
+        String reason =
+                (request.reason() != null && !request.reason().isBlank())
+                        ? request.reason()
+                        : "Rejeitado na aprovacao humana";
         order.markRejected(reason);
         PurchaseOrder saved = orderRepository.save(order);
         auditService.record(
@@ -509,7 +701,8 @@ public class OrderService {
 
     @Transactional(readOnly = true)
     public PurchaseOrder findById(Long id) {
-        return orderRepository.findById(id)
+        return orderRepository
+                .findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Pedido nao encontrado: " + id));
     }
 

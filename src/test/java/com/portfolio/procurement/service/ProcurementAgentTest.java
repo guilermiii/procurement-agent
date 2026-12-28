@@ -1,5 +1,11 @@
 package com.portfolio.procurement.service;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.portfolio.procurement.agent.CostTracker;
 import com.portfolio.procurement.agent.ProcurementAgent;
@@ -10,19 +16,12 @@ import com.portfolio.procurement.model.IdempotencyKeyRecord;
 import com.portfolio.procurement.model.OrderStatus;
 import com.portfolio.procurement.model.PurchaseOrder;
 import com.portfolio.procurement.repository.PurchaseOrderRepository;
-import org.junit.jupiter.api.Test;
-import org.springframework.ai.chat.client.ChatClient;
-
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Optional;
-
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
+import org.junit.jupiter.api.Test;
+import org.springframework.ai.chat.client.ChatClient;
 
 class ProcurementAgentTest {
 
@@ -35,25 +34,40 @@ class ProcurementAgentTest {
         PurchaseOrderRepository orderRepo = mock(PurchaseOrderRepository.class);
         IdempotencyService idempotencyService = mock(IdempotencyService.class);
 
-        PurchaseOrder po = new PurchaseOrder(
-                "key-replay", "gui", "TI", 1L, "mouse sem fio", 1, null,
-                1L, new BigDecimal("150.00"), new BigDecimal("150.00"),
-                ExpenseType.OPEX, OrderStatus.APPROVED, "AUTO_APPROVAL_UP_TO_500",
-                null, OffsetDateTime.now(ZoneOffset.UTC));
+        PurchaseOrder po =
+                new PurchaseOrder(
+                        "key-replay",
+                        "gui",
+                        "TI",
+                        1L,
+                        "mouse sem fio",
+                        1,
+                        null,
+                        1L,
+                        new BigDecimal("150.00"),
+                        new BigDecimal("150.00"),
+                        ExpenseType.OPEX,
+                        OrderStatus.APPROVED,
+                        "AUTO_APPROVAL_UP_TO_500",
+                        null,
+                        OffsetDateTime.now(ZoneOffset.UTC));
 
         when(idempotencyService.computeAgentHash("gui", "1 mouse")).thenReturn("hash-replay");
         when(idempotencyService.findAndValidate("key-replay", "hash-replay"))
-                .thenReturn(Optional.of(new IdempotencyKeyRecord("key-replay", "hash-replay", 42L, 201)));
+                .thenReturn(
+                        Optional.of(
+                                new IdempotencyKeyRecord("key-replay", "hash-replay", 42L, 201)));
         when(orderRepo.findById(42L)).thenReturn(Optional.of(po));
 
-        ProcurementAgent agent = new ProcurementAgent(
-                builder,
-                mock(ProcurementTools.class),
-                new CostTracker(),
-                mock(AuditService.class),
-                orderRepo,
-                idempotencyService,
-                new ObjectMapper());
+        ProcurementAgent agent =
+                new ProcurementAgent(
+                        builder,
+                        mock(ProcurementTools.class),
+                        new CostTracker(),
+                        mock(AuditService.class),
+                        orderRepo,
+                        idempotencyService,
+                        new ObjectMapper());
 
         AgentOrderResponse response = agent.handleRequest("key-replay", "gui", "1 mouse");
 

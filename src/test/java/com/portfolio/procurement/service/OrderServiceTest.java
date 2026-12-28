@@ -1,5 +1,13 @@
 package com.portfolio.procurement.service;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
 import com.portfolio.procurement.dto.ApprovalDecisionRequest;
 import com.portfolio.procurement.dto.CreateOrderRequest;
 import com.portfolio.procurement.model.ApproverRole;
@@ -24,12 +32,6 @@ import com.portfolio.procurement.repository.InternalInventoryRepository;
 import com.portfolio.procurement.repository.PurchaseOrderRepository;
 import com.portfolio.procurement.repository.QuoteRepository;
 import com.portfolio.procurement.repository.SupplierRepository;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
-
 import java.lang.reflect.Field;
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -38,34 +40,23 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
-
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
 
 @ExtendWith(MockitoExtension.class)
 class OrderServiceTest {
 
-    @Mock
-    private PurchaseOrderRepository orderRepository;
-    @Mock
-    private SupplierRepository supplierRepository;
-    @Mock
-    private BudgetRepository budgetRepository;
-    @Mock
-    private QuoteRepository quoteRepository;
-    @Mock
-    private CatalogItemRepository catalogItemRepository;
-    @Mock
-    private InternalInventoryRepository inventoryRepository;
-    @Mock
-    private IdempotencyService idempotencyService;
-    @Mock
-    private AuditService auditService;
+    @Mock private PurchaseOrderRepository orderRepository;
+    @Mock private SupplierRepository supplierRepository;
+    @Mock private BudgetRepository budgetRepository;
+    @Mock private QuoteRepository quoteRepository;
+    @Mock private CatalogItemRepository catalogItemRepository;
+    @Mock private InternalInventoryRepository inventoryRepository;
+    @Mock private IdempotencyService idempotencyService;
+    @Mock private AuditService auditService;
 
     private PolicyService policyService;
     private OrderService orderService;
@@ -75,10 +66,18 @@ class OrderServiceTest {
     void setUp() {
         policyService = new PolicyService();
         fixedClock = Clock.fixed(Instant.parse("2026-12-27T12:00:00Z"), ZoneOffset.UTC);
-        orderService = new OrderService(
-                orderRepository, supplierRepository, budgetRepository, quoteRepository,
-                catalogItemRepository, inventoryRepository, policyService,
-                idempotencyService, auditService, fixedClock);
+        orderService =
+                new OrderService(
+                        orderRepository,
+                        supplierRepository,
+                        budgetRepository,
+                        quoteRepository,
+                        catalogItemRepository,
+                        inventoryRepository,
+                        policyService,
+                        idempotencyService,
+                        auditService,
+                        fixedClock);
     }
 
     private void setId(Object entity, Long id) {
@@ -93,10 +92,20 @@ class OrderServiceTest {
 
     @Test
     void shouldReturnExistingOrderWhenIdempotencyKeyMatches() {
-        CreateOrderRequest req = new CreateOrderRequest(
-                "gui", "TI", "Mouse", 2, 1L, null, "ok", 10, 5, BigDecimal.ZERO);
-        PurchaseOrder existing = new PurchaseOrder(
-                "key-1", "gui", "TI", "Mouse", 2, 1L, new BigDecimal("300.00"), OrderStatus.APPROVED, null);
+        CreateOrderRequest req =
+                new CreateOrderRequest(
+                        "gui", "TI", "Mouse", 2, 1L, null, "ok", 10, 5, BigDecimal.ZERO);
+        PurchaseOrder existing =
+                new PurchaseOrder(
+                        "key-1",
+                        "gui",
+                        "TI",
+                        "Mouse",
+                        2,
+                        1L,
+                        new BigDecimal("300.00"),
+                        OrderStatus.APPROVED,
+                        null);
 
         when(idempotencyService.computeHash(req)).thenReturn("hash-1");
         when(idempotencyService.findAndValidate("key-1", "hash-1"))
@@ -113,11 +122,22 @@ class OrderServiceTest {
 
     @Test
     void shouldRejectNonTiDepartmentInPhase1WithoutCatalogLookup() {
-        CreateOrderRequest req = new CreateOrderRequest(
-                "ana", "Financeiro", "caderno", 1, null, null, "uso interno", 0, 0, BigDecimal.ZERO);
+        CreateOrderRequest req =
+                new CreateOrderRequest(
+                        "ana",
+                        "Financeiro",
+                        "caderno",
+                        1,
+                        null,
+                        null,
+                        "uso interno",
+                        0,
+                        0,
+                        BigDecimal.ZERO);
 
         when(idempotencyService.computeHash(req)).thenReturn("hash-fin");
-        when(idempotencyService.findAndValidate("key-fin", "hash-fin")).thenReturn(Optional.empty());
+        when(idempotencyService.findAndValidate("key-fin", "hash-fin"))
+                .thenReturn(Optional.empty());
         when(orderRepository.save(any(PurchaseOrder.class))).thenAnswer(inv -> inv.getArgument(0));
 
         OrderService.CreateOrderResult result = orderService.createOrder("key-fin", req);
@@ -129,17 +149,42 @@ class OrderServiceTest {
 
     @Test
     void shouldRejectShadowItWithSanctionedAlternatives() {
-        CreateOrderRequest req = new CreateOrderRequest(
-                "carlos", "TI", "trello gratuito", 1, null, null, "gestao", 0, 0, BigDecimal.ZERO);
-        CatalogItem unsanctioned = new CatalogItem(
-                "trello gratuito", ItemCategory.SAAS, "project_management", BillingCycle.MONTHLY, DataClassification.CONFIDENTIAL, false);
-        CatalogItem alt = new CatalogItem(
-                "jira software", ItemCategory.SAAS, "project_management", BillingCycle.MONTHLY, DataClassification.CONFIDENTIAL, true);
+        CreateOrderRequest req =
+                new CreateOrderRequest(
+                        "carlos",
+                        "TI",
+                        "trello gratuito",
+                        1,
+                        null,
+                        null,
+                        "gestao",
+                        0,
+                        0,
+                        BigDecimal.ZERO);
+        CatalogItem unsanctioned =
+                new CatalogItem(
+                        "trello gratuito",
+                        ItemCategory.SAAS,
+                        "project_management",
+                        BillingCycle.MONTHLY,
+                        DataClassification.CONFIDENTIAL,
+                        false);
+        CatalogItem alt =
+                new CatalogItem(
+                        "jira software",
+                        ItemCategory.SAAS,
+                        "project_management",
+                        BillingCycle.MONTHLY,
+                        DataClassification.CONFIDENTIAL,
+                        true);
 
         when(idempotencyService.computeHash(req)).thenReturn("hash-shadow");
-        when(idempotencyService.findAndValidate("key-shadow", "hash-shadow")).thenReturn(Optional.empty());
-        when(catalogItemRepository.findByNormalizedItemName("trello gratuito")).thenReturn(Optional.of(unsanctioned));
-        when(catalogItemRepository.findByCapabilityKeyAndSanctionedTrueOrderByItemNameAsc("project_management"))
+        when(idempotencyService.findAndValidate("key-shadow", "hash-shadow"))
+                .thenReturn(Optional.empty());
+        when(catalogItemRepository.findByNormalizedItemName("trello gratuito"))
+                .thenReturn(Optional.of(unsanctioned));
+        when(catalogItemRepository.findByCapabilityKeyAndSanctionedTrueOrderByItemNameAsc(
+                        "project_management"))
                 .thenReturn(List.of(alt));
         when(orderRepository.save(any(PurchaseOrder.class))).thenAnswer(inv -> inv.getArgument(0));
 
@@ -152,36 +197,69 @@ class OrderServiceTest {
 
     @Test
     void shouldBlockPurchaseWhenSumOfInternalInventoryLotsSatisfiesQuantity() {
-        CreateOrderRequest req = new CreateOrderRequest(
-                "carlos", "TI", "cabo HDMI", 3, null, null, "cabos", 0, 0, BigDecimal.ZERO);
-        CatalogItem item = new CatalogItem(
-                "cabo HDMI", ItemCategory.PERIPHERAL, "peripheral_cable", BillingCycle.ONE_TIME, DataClassification.INTERNAL, true);
+        CreateOrderRequest req =
+                new CreateOrderRequest(
+                        "carlos", "TI", "cabo HDMI", 3, null, null, "cabos", 0, 0, BigDecimal.ZERO);
+        CatalogItem item =
+                new CatalogItem(
+                        "cabo HDMI",
+                        ItemCategory.PERIPHERAL,
+                        "peripheral_cable",
+                        BillingCycle.ONE_TIME,
+                        DataClassification.INTERNAL,
+                        true);
         setId(item, 5L);
 
         when(idempotencyService.computeHash(req)).thenReturn("hash-inv");
-        when(idempotencyService.findAndValidate("key-inv", "hash-inv")).thenReturn(Optional.empty());
-        when(catalogItemRepository.findByNormalizedItemName("cabo HDMI")).thenReturn(Optional.of(item));
+        when(idempotencyService.findAndValidate("key-inv", "hash-inv"))
+                .thenReturn(Optional.empty());
+        when(catalogItemRepository.findByNormalizedItemName("cabo HDMI"))
+                .thenReturn(Optional.of(item));
         when(inventoryRepository.findByCatalogItemIdAndInventoryTypeAndAvailableQuantityGreaterThan(
-                5L, InventoryType.HARDWARE_STOCK, 0))
-                .thenReturn(List.of(
-                        new InternalInventory(5L, "peripheral_cable", InventoryType.HARDWARE_STOCK, 2, "DEP-SP"),
-                        new InternalInventory(5L, "peripheral_cable", InventoryType.HARDWARE_STOCK, 2, "DEP-RJ")));
+                        5L, InventoryType.HARDWARE_STOCK, 0))
+                .thenReturn(
+                        List.of(
+                                new InternalInventory(
+                                        5L,
+                                        "peripheral_cable",
+                                        InventoryType.HARDWARE_STOCK,
+                                        2,
+                                        "DEP-SP"),
+                                new InternalInventory(
+                                        5L,
+                                        "peripheral_cable",
+                                        InventoryType.HARDWARE_STOCK,
+                                        2,
+                                        "DEP-RJ")));
         when(orderRepository.save(any(PurchaseOrder.class))).thenAnswer(inv -> inv.getArgument(0));
 
         OrderService.CreateOrderResult result = orderService.createOrder("key-inv", req);
 
         assertThat(result.order().getStatus()).isEqualTo(OrderStatus.REJECTED);
-        assertThat(result.order().getRuleTriggered()).isEqualTo("INTERNAL_STOCK_OR_LICENSE_AVAILABLE");
+        assertThat(result.order().getRuleTriggered())
+                .isEqualTo("INTERNAL_STOCK_OR_LICENSE_AVAILABLE");
         assertThat(result.order().getRejectionReason()).contains("DEP-SP").contains("DEP-RJ");
     }
 
     @Test
     void shouldCommitReservationOnHumanApprovalAndEnforceSodAndRoleHierarchy() {
-        PurchaseOrder order = new PurchaseOrder(
-                "key-2", "gui", "TI", 1L, "monitor 27 polegadas", 1, null,
-                1L, new BigDecimal("6200.00"), new BigDecimal("6200.00"),
-                ExpenseType.CAPEX, OrderStatus.PENDING_APPROVAL, "DIRECTOR_APPROVAL_UP_TO_25000",
-                null, OffsetDateTime.now(fixedClock));
+        PurchaseOrder order =
+                new PurchaseOrder(
+                        "key-2",
+                        "gui",
+                        "TI",
+                        1L,
+                        "monitor 27 polegadas",
+                        1,
+                        null,
+                        1L,
+                        new BigDecimal("6200.00"),
+                        new BigDecimal("6200.00"),
+                        ExpenseType.CAPEX,
+                        OrderStatus.PENDING_APPROVAL,
+                        "DIRECTOR_APPROVAL_UP_TO_25000",
+                        null,
+                        OffsetDateTime.now(fixedClock));
         order.setRequiredApproverRole(ApproverRole.IT_DIRECTOR);
         order.markBudgetState(BudgetState.RESERVED);
 
@@ -191,14 +269,25 @@ class OrderServiceTest {
         when(orderRepository.findByIdForNoKeyUpdate(1L)).thenReturn(Optional.of(order));
 
         // SoD violation -> 422 + audit log
-        assertThatThrownBy(() -> orderService.decideApproval(1L,
-                new ApprovalDecisionRequest("gui", ApproverRole.IT_DIRECTOR, true, "auto")))
+        assertThatThrownBy(
+                        () ->
+                                orderService.decideApproval(
+                                        1L,
+                                        new ApprovalDecisionRequest(
+                                                "gui", ApproverRole.IT_DIRECTOR, true, "auto")))
                 .isInstanceOf(UnprocessableEntityException.class)
                 .hasMessageContaining("proprio pedido");
 
         // Insufficient role -> 422 + audit log
-        assertThatThrownBy(() -> orderService.decideApproval(1L,
-                new ApprovalDecisionRequest("gestor", ApproverRole.IT_MANAGER, true, "aprovado")))
+        assertThatThrownBy(
+                        () ->
+                                orderService.decideApproval(
+                                        1L,
+                                        new ApprovalDecisionRequest(
+                                                "gestor",
+                                                ApproverRole.IT_MANAGER,
+                                                true,
+                                                "aprovado")))
                 .isInstanceOf(UnprocessableEntityException.class)
                 .hasMessageContaining("IT_DIRECTOR");
 
@@ -207,8 +296,11 @@ class OrderServiceTest {
                 .thenReturn(Optional.of(budget));
         when(orderRepository.save(any(PurchaseOrder.class))).thenAnswer(inv -> inv.getArgument(0));
 
-        PurchaseOrder approved = orderService.decideApproval(1L,
-                new ApprovalDecisionRequest("helena.diretora", ApproverRole.IT_DIRECTOR, true, "ok"));
+        PurchaseOrder approved =
+                orderService.decideApproval(
+                        1L,
+                        new ApprovalDecisionRequest(
+                                "helena.diretora", ApproverRole.IT_DIRECTOR, true, "ok"));
 
         assertThat(approved.getStatus()).isEqualTo(OrderStatus.APPROVED);
         assertThat(approved.getBudgetState()).isEqualTo(BudgetState.DEBITED);
@@ -219,11 +311,27 @@ class OrderServiceTest {
 
     @Test
     void shouldAutoApproveAndDebitOpexBudgetForOptimalQuoteUpTo500() {
-        CreateOrderRequest req = new CreateOrderRequest(
-                "gui", "TI", "mouse sem fio", 1, null, null, "menor preco", 100, 40, new BigDecimal("0.0002"));
+        CreateOrderRequest req =
+                new CreateOrderRequest(
+                        "gui",
+                        "TI",
+                        "mouse sem fio",
+                        1,
+                        null,
+                        null,
+                        "menor preco",
+                        100,
+                        40,
+                        new BigDecimal("0.0002"));
 
-        CatalogItem item = new CatalogItem(
-                "mouse sem fio", ItemCategory.PERIPHERAL, "peripheral_mouse", BillingCycle.ONE_TIME, DataClassification.INTERNAL, true);
+        CatalogItem item =
+                new CatalogItem(
+                        "mouse sem fio",
+                        ItemCategory.PERIPHERAL,
+                        "peripheral_mouse",
+                        BillingCycle.ONE_TIME,
+                        DataClassification.INTERNAL,
+                        true);
         setId(item, 10L);
 
         Supplier s1 = new Supplier("TechCorp", SupplierStatus.ACTIVE);
@@ -241,7 +349,8 @@ class OrderServiceTest {
 
         when(idempotencyService.computeHash(req)).thenReturn("hash-3");
         when(idempotencyService.findAndValidate("key-3", "hash-3")).thenReturn(Optional.empty());
-        when(catalogItemRepository.findByNormalizedItemName("mouse sem fio")).thenReturn(Optional.of(item));
+        when(catalogItemRepository.findByNormalizedItemName("mouse sem fio"))
+                .thenReturn(Optional.of(item));
         when(quoteRepository.findByCatalogItemIdAndSupplierStatus(10L, SupplierStatus.ACTIVE))
                 .thenReturn(List.of(q1, q2, q3));
         when(budgetRepository.findByDepartmentAndExpenseTypeForUpdate("TI", ExpenseType.OPEX))
