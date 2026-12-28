@@ -1,7 +1,9 @@
 import { api, getToken, newIdempotencyKey } from "./api.js";
 import {
+  computeBudgetSegments,
   decodeJwtSession,
   describeApproverRole,
+  describeAuditActor,
   describeBudgetState,
   describeExpenseType,
   describeInventoryType,
@@ -135,117 +137,244 @@ function emptyRow(colspan, text) {
   return el("tr", {}, [el("td", { colspan, class: "muted", text })]);
 }
 
+function buildActorBadge(log) {
+  const actor = describeAuditActor(log);
+  return el("span", { class: `actor-badge actor-badge--${actor.tone}`, text: actor.label });
+}
+
+function buildJustificationCell(text) {
+  const clean = String(text || "").trim();
+  if (!clean) {
+    return el("td", { class: "muted", text: "-" });
+  }
+  return el("td", {}, [
+    el("details", { class: "justification-details" }, [
+      el("summary", { text: "Ver justificativa" }),
+      el("div", { class: "justification-body", text: clean }),
+    ]),
+  ]);
+}
+
+function buildOrderStepper(status) {
+  const code = String(status || "").toUpperCase();
+  const isApproved = code === "APPROVED" || code === "AUTO_APPROVED";
+  const isRejected = code === "REJECTED" || code === "DENIED" || code === "APPROVAL_DENIED";
+  const isExpired = code === "EXPIRED";
+  const isPending = code.includes("PENDING") || code === "NEEDS_CLARIFICATION";
+
+  let step3Label = "3. Decisão";
+  let step3Class = "step";
+  if (isApproved) {
+    step3Label = "3. Aprovado";
+    step3Class = "step step--done";
+  } else if (isRejected) {
+    step3Label = "3. Rejeitado";
+    step3Class = "step step--danger";
+  } else if (isExpired) {
+    step3Label = "3. Expirado";
+    step3Class = "step step--active";
+  }
+
+  return el("div", { class: "stepper", "aria-label": "Etapas do pedido" }, [
+    el("span", { class: "step step--done", text: "1. Criado" }),
+    el("span", { class: "step-sep", "aria-hidden": "true", text: "→" }),
+    el("span", {
+      class: isPending ? "step step--active" : "step step--done",
+      text: "2. Aguardando aprovação",
+    }),
+    el("span", { class: "step-sep", "aria-hidden": "true", text: "→" }),
+    el("span", { class: step3Class, text: step3Label }),
+  ]);
+}
+
+const AGENT_EXAMPLE_CHIPS = [
+  {
+    label: "Estoque interno",
+    prompt: "Preciso de 1 Monitor 27 polegadas para o time de TI (verificar estoque interno antes de comprar).",
+  },
+  {
+    label: "Shadow IT",
+    prompt: "Quero contratar Trello pago para o squad de projetos.",
+  },
+  {
+    label: "3 cotações",
+    prompt: "Preciso comprar 1 Notebook Dell corporativo comparando as 3 melhores cotações.",
+  },
+  {
+    label: "InfoSec",
+    prompt: "Solicito 1 licença anual de ferramenta SaaS com dados confidenciais validando InfoSec e DPA.",
+  },
+];
+
+let activeOrdersKeyHandler = null;
+
+export function cleanupOrdersListeners() {
+  if (activeOrdersKeyHandler) {
+    document.removeEventListener("keydown", activeOrdersKeyHandler);
+    activeOrdersKeyHandler = null;
+  }
+}
+
 export async function renderOrdersView(root, notify, onOpenSession, options = {}) {
   const isActive = options.isActive || (() => true);
+  cleanupOrdersListeners();
   root.replaceChildren();
+
   const session = decodeJwtSession(getToken());
   const derivedRequester = session?.validFormat && session.sub !== "-" ? session.sub : null;
   const derivedDepartment = session?.validFormat && session.departmentId !== "-" ? session.departmentId : null;
-  const resultBox = el("div", { class: "card hidden" });
-  const detailBox = el("div", { class: "card hidden order-detail-panel" });
+  const requesterDisplay = derivedRequester || "";
+  const departmentDisplay = derivedDepartment || "";
 
-  // Direct order form
-  const directForm = el("form", {}, [
-    sessionIdentityNote(session),
-    el("div", { class: "field" }, [
-      el("label", { for: "direct-item", text: "Item" }),
-      el("input", { id: "direct-item", name: "itemName", required: true, placeholder: "ex: Notebook Dell" }),
-    ]),
-    el("div", { class: "grid-2" }, [
+  let allOrders = [];
+  let searchQuery = "";
+  let statusFilter = "";
+  let expenseFilter = "";
+  let detailSeq = 0;
+  let tableSeq = 0;
+  let lastTriggerEl = null;
+
+  const resultBox = el("div", { class: "card result-card hidden", "aria-live": "polite" });
+  const drawerBackdrop = el("div", { id: "order-drawer-backdrop", class: "drawer-backdrop hidden" });
+  const drawer = el("aside", {
+    id: "order-drawer",
+    class: "drawer hidden",
+    role: "dialog",
+    "aria-modal": "true",
+    "aria-labelledby": "order-drawer-title",
+  });
+
+  function renderUnifiedResult(data) {
+    const {
+      orderId,
+      title,
+      status,
+      expenseType,
+      budgetState,
+      requiredApproverRole,
+      totalAmount,
+      ruleTriggered,
+      reason,
+      tokens,
+      estimatedCostUsd,
+    } = data;
+
+    const ruleDesc = describeRuleTriggered(ruleTriggered);
+    const expenseDesc = describeExpenseType(expenseType);
+    const budgetDesc = describeBudgetState(budgetState);
+    const roleDesc = describeApproverRole(requiredApproverRole);
+    const tone = notificationTypeForStatus(status);
+    const toneClass =
+      tone === "error" ? "result-card--danger" : tone === "warn" ? "result-card--warn" : "result-card--ok";
+
+    const metaItems = [
+      ["Status", statusBadge(status)],
+      ["Classificação", labelWithCode(expenseDesc)],
+      ["Orçamento", budgetState ? labelWithCode(budgetDesc) : el("span", { class: "muted", text: "-" })],
+      ["Alçada exigida", requiredApproverRole ? labelWithCode(roleDesc) : el("span", { class: "muted", text: "-" })],
+      ["Valor total", el("span", { class: "num", text: formatMoney(totalAmount) })],
+      [
+        "Regra",
+        ruleDesc.code
+          ? el("span", {}, [
+              el("span", { text: ruleDesc.label }),
+              el("span", { class: "code-hint", text: ruleDesc.code }),
+            ])
+          : el("span", { class: "muted", text: "-" }),
+      ],
+    ];
+    if (tokens !== null && tokens !== undefined) {
+      metaItems.push(["Tokens", el("span", { class: "num", text: String(tokens) })]);
+    }
+    if (estimatedCostUsd !== null && estimatedCostUsd !== undefined) {
+      metaItems.push(["Custo estimado (USD)", el("span", { class: "mono num", text: formatUsd(estimatedCostUsd) })]);
+    }
+
+    resultBox.className = `card result-card ${toneClass}`;
+    resultBox.replaceChildren(
+      el("div", { class: "card-header" }, [
+        el("h2", { text: title }),
+        orderId != null
+          ? el("a", {
+              class: "btn btn-secondary btn-link",
+              href: `#audit?orderId=${encodeURIComponent(orderId)}`,
+              text: "Ver trilha de auditoria",
+            })
+          : null,
+      ]),
+      el(
+        "div",
+        { class: "result-meta-grid" },
+        metaItems.map(([label, valueNode]) =>
+          el("div", {}, [
+            el("div", { class: "detail-field-label", text: label }),
+            el("div", { class: "detail-field-value" }, [valueNode]),
+          ]),
+        ),
+      ),
+      reason ? el("p", { class: "result-reason", text: reason }) : null,
+    );
+  }
+
+  function buildReadOnlyIdentityRow(prefix) {
+    return el("div", { class: "grid-2" }, [
       el("div", { class: "field" }, [
-        el("label", { for: "direct-quantity", text: "Quantidade" }),
+        el("label", { for: `${prefix}-requester`, text: "Solicitante (JWT)" }),
         el("input", {
-          id: "direct-quantity",
-          name: "quantity",
-          type: "number",
-          min: 1,
-          max: 10000,
-          value: 1,
-          required: true,
+          id: `${prefix}-requester`,
+          name: "requester",
+          type: "text",
+          readonly: "",
+          value: requesterDisplay,
+          placeholder: "Derivado da sessão JWT",
         }),
       ]),
       el("div", { class: "field" }, [
-        el("label", { for: "direct-supplier", text: "ID Fornecedor (opcional)" }),
-        el("input", { id: "direct-supplier", name: "supplierId", type: "number", min: 1 }),
+        el("label", { for: `${prefix}-department`, text: "Departamento (JWT)" }),
+        el("input", {
+          id: `${prefix}-department`,
+          name: "department",
+          type: "text",
+          readonly: "",
+          value: departmentDisplay,
+          placeholder: "Derivado da sessão JWT",
+        }),
       ]),
-    ]),
-    el("div", { class: "field" }, [
-      el("label", { for: "direct-sla", text: "Prazo máx. entrega (dias, opcional)" }),
-      el("input", { id: "direct-sla", name: "maxDeliveryDays", type: "number", min: 1 }),
-    ]),
-    el("button", { type: "submit", class: "btn btn-primary", text: "Criar pedido direto" }),
+    ]);
+  }
+
+  // Tab 1: AI Assistant (Default)
+  const agentTextarea = el("textarea", {
+    id: "agent-message",
+    name: "message",
+    required: true,
+    rows: 3,
+    placeholder: "Ex: Preciso comprar 2 monitores 27 polegadas para o time de engenharia.",
+  });
+
+  const exampleChips = el("div", { class: "example-chips", "aria-label": "Exemplos rápidos" }, [
+    el("span", { class: "example-chips-label", text: "Exemplos:" }),
+    ...AGENT_EXAMPLE_CHIPS.map((chip) =>
+      el("button", {
+        type: "button",
+        class: "chip-btn",
+        text: chip.label,
+        onclick: () => {
+          agentTextarea.value = chip.prompt;
+          agentKey = newIdempotencyKey();
+          agentTextarea.focus();
+        },
+      }),
+    ),
   ]);
 
-  let directKey = newIdempotencyKey();
-  directForm.addEventListener("input", () => {
-    directKey = newIdempotencyKey();
-  });
-  directForm.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const btn = directForm.querySelector("button[type=submit]");
-    const originalText = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = "Enviando...";
-    try {
-      const fd = new FormData(directForm);
-      const body = {
-        requester: derivedRequester,
-        department: derivedDepartment,
-        itemName: String(fd.get("itemName") || "").trim(),
-        quantity: Number(fd.get("quantity")),
-        supplierId: fd.get("supplierId") ? Number(fd.get("supplierId")) : null,
-        maxDeliveryDays: fd.get("maxDeliveryDays") ? Number(fd.get("maxDeliveryDays")) : null,
-      };
-      const order = await api.createOrder(body, directKey);
-      if (!isActive()) return;
-      const statusDesc = describeOrderStatus(order.status);
-      const ruleDesc = describeRuleTriggered(order.ruleTriggered);
-      const bannerType = notificationTypeForStatus(order.status);
-      notify(
-        order.status === "REJECTED" && order.rejectionReason
-          ? `Pedido #${order.id} rejeitado: ${order.rejectionReason}`
-          : `Pedido #${order.id} processado (${statusDesc.label}).`,
-        bannerType,
-        order.status === "REJECTED" ? { ruleTriggered: order.ruleTriggered } : {},
-      );
-      resultBox.classList.remove("hidden");
-      resultBox.replaceChildren(
-        el("h2", { text: `Resultado do pedido #${order.id}` }),
-        el("p", {}, [
-          "Status: ",
-          statusBadge(order.status),
-          el("span", { class: "num", text: ` · Total: ${formatMoney(order.totalAmount)}` }),
-          ` · Regra: ${ruleDesc.label}`,
-        ]),
-        ruleDesc.code ? el("p", { class: "code-hint", text: `Código: ${ruleDesc.code}` }) : null,
-        order.rejectionReason ? el("p", { class: "muted", text: `Motivo: ${order.rejectionReason}` }) : null,
-      );
-      if (order.status !== "REJECTED") {
-        directForm.reset();
-      }
-      directKey = newIdempotencyKey();
-      await loadOrdersTable({ isPostSubmitReload: true });
-    } catch (err) {
-      if (isActive()) {
-        notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
-      }
-    } finally {
-      btn.disabled = false;
-      btn.textContent = originalText;
-    }
-  });
-
-  // Agent order form
-  const agentForm = el("form", {}, [
+  const agentForm = el("form", { id: "agent-order-form" }, [
     sessionIdentityNote(session),
+    buildReadOnlyIdentityRow("agent"),
+    exampleChips,
     el("div", { class: "field" }, [
-      el("label", { for: "agent-message", text: "Pedido em linguagem natural" }),
-      el("textarea", {
-        id: "agent-message",
-        name: "message",
-        required: true,
-        placeholder: "Ex: Preciso comprar 2 monitores 27 polegadas para o time de engenharia.",
-      }),
+      el("label", { for: "agent-message", text: "Descreva sua solicitação em linguagem natural" }),
+      agentTextarea,
     ]),
     el("button", { type: "submit", class: "btn btn-primary", text: "Enviar ao agente IA" }),
   ]);
@@ -271,33 +400,30 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       );
       if (!isActive()) return;
       const statusDesc = describeOrderStatus(resp.status);
-      const ruleDesc = describeRuleTriggered(resp.ruleTriggered);
       const bannerType = notificationTypeForStatus(resp.status);
       notify(
         `Agente respondeu: ${statusDesc.label}.`,
         bannerType,
         bannerType === "error" ? { ruleTriggered: resp.ruleTriggered } : {},
       );
-      const titleText =
-        resp.purchaseOrderId != null
-          ? `Resposta do agente (Pedido #${resp.purchaseOrderId})`
-          : "Resposta do agente (Sem pedido gerado)";
-      resultBox.classList.remove("hidden");
-      resultBox.replaceChildren(
-        el("h2", { text: titleText }),
-        el("p", {}, [
-          "Status: ",
-          statusBadge(resp.status),
-          el("span", {
-            class: "num",
-            text: ` · Total: ${formatMoney(resp.totalAmount)} · Tokens: ${(resp.promptTokens || 0) + (resp.completionTokens || 0)} · Custo: ${formatUsd(resp.estimatedCostUsd)}`,
-          }),
-        ]),
-        ruleDesc.code ? el("p", { class: "code-hint", text: `Regra: ${ruleDesc.label} (${ruleDesc.code})` }) : null,
-        el("p", { class: "muted", text: resp.justification || "" }),
-      );
+      renderUnifiedResult({
+        orderId: resp.purchaseOrderId ?? null,
+        title:
+          resp.purchaseOrderId != null
+            ? `Resposta do agente (Pedido #${resp.purchaseOrderId})`
+            : "Resposta do agente (Sem pedido gerado)",
+        status: resp.status,
+        expenseType: resp.expenseType,
+        budgetState: resp.budgetState ?? null,
+        requiredApproverRole: resp.requiredApproverRole,
+        totalAmount: resp.totalAmount,
+        ruleTriggered: resp.ruleTriggered,
+        reason: resp.justification || "",
+        tokens: (resp.promptTokens || 0) + (resp.completionTokens || 0),
+        estimatedCostUsd: resp.estimatedCostUsd ?? 0,
+      });
       if (resp.status !== "REJECTED" && resp.status !== "NEEDS_CLARIFICATION") {
-        agentForm.reset();
+        agentTextarea.value = "";
       }
       agentKey = newIdempotencyKey();
       await loadOrdersTable({ isPostSubmitReload: true });
@@ -311,74 +437,301 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     }
   });
 
-  const formsGrid = el("div", { class: "grid-2" }, [
-    el("div", { class: "card" }, [el("h2", { text: "Novo pedido (formulário direto)" }), directForm]),
-    el("div", { class: "card" }, [el("h2", { text: "Novo pedido (agente IA)" }), agentForm]),
+  // Tab 2: Structured Order with Progressive Disclosure
+  const directForm = el("form", { id: "structured-order-form" }, [
+    sessionIdentityNote(session),
+    buildReadOnlyIdentityRow("direct"),
+    el("div", { class: "grid-2" }, [
+      el("div", { class: "field" }, [
+        el("label", { for: "direct-item", text: "Item" }),
+        el("input", { id: "direct-item", name: "itemName", required: true, placeholder: "ex: Notebook Dell" }),
+      ]),
+      el("div", { class: "field" }, [
+        el("label", { for: "direct-quantity", text: "Quantidade" }),
+        el("input", {
+          id: "direct-quantity",
+          name: "quantity",
+          type: "number",
+          min: 1,
+          max: 10000,
+          value: 1,
+          required: true,
+        }),
+      ]),
+    ]),
+    el("details", { class: "disclosure" }, [
+      el("summary", { text: "Opções avançadas (Fornecedor e Prazo SLA)" }),
+      el("div", { class: "disclosure-body grid-2" }, [
+        el("div", { class: "field" }, [
+          el("label", { for: "direct-supplier", text: "Fornecedor ID (opcional)" }),
+          el("input", { id: "direct-supplier", name: "supplierId", type: "number", min: 1 }),
+        ]),
+        el("div", { class: "field" }, [
+          el("label", { for: "direct-sla", text: "Prazo máx. entrega (dias, opcional)" }),
+          el("input", { id: "direct-sla", name: "maxDeliveryDays", type: "number", min: 1 }),
+        ]),
+      ]),
+    ]),
+    el("button", { type: "submit", class: "btn btn-primary", text: "Criar pedido estruturado" }),
   ]);
 
-  const listContainer = el("div", { class: "card" });
-  let detailSeq = 0;
-  let tableSeq = 0;
+  let directKey = newIdempotencyKey();
+  directForm.addEventListener("input", () => {
+    directKey = newIdempotencyKey();
+  });
+  directForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = directForm.querySelector("button[type=submit]");
+    const originalText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "Enviando...";
+    try {
+      const fd = new FormData(directForm);
+      const body = {
+        requester: derivedRequester,
+        department: derivedDepartment,
+        itemName: String(fd.get("itemName") || "").trim(),
+        quantity: Number(fd.get("quantity")),
+        supplierId: fd.get("supplierId") ? Number(fd.get("supplierId")) : null,
+        maxDeliveryDays: fd.get("maxDeliveryDays") ? Number(fd.get("maxDeliveryDays")) : null,
+      };
+      const order = await api.createOrder(body, directKey);
+      if (!isActive()) return;
+      const statusDesc = describeOrderStatus(order.status);
+      const bannerType = notificationTypeForStatus(order.status);
+      notify(
+        order.status === "REJECTED" && order.rejectionReason
+          ? `Pedido #${order.id} rejeitado: ${order.rejectionReason}`
+          : `Pedido #${order.id} processado (${statusDesc.label}).`,
+        bannerType,
+        order.status === "REJECTED" ? { ruleTriggered: order.ruleTriggered } : {},
+      );
+      renderUnifiedResult({
+        orderId: order.id,
+        title: `Resultado do pedido #${order.id}`,
+        status: order.status,
+        expenseType: order.expenseType,
+        budgetState: order.budgetState,
+        requiredApproverRole: order.requiredApproverRole,
+        totalAmount: order.totalAmount,
+        ruleTriggered: order.ruleTriggered,
+        reason: order.rejectionReason || "",
+        tokens: null,
+        estimatedCostUsd: null,
+      });
+      if (order.status !== "REJECTED") {
+        directForm.querySelector('input[name="itemName"]').value = "";
+        directForm.querySelector('input[name="quantity"]').value = "1";
+        directForm.querySelector('input[name="supplierId"]').value = "";
+        directForm.querySelector('input[name="maxDeliveryDays"]').value = "";
+      }
+      directKey = newIdempotencyKey();
+      await loadOrdersTable({ isPostSubmitReload: true });
+    } catch (err) {
+      if (isActive()) {
+        notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = originalText;
+    }
+  });
 
-  function makeDetailCloseBtn() {
+  // Tabbed Single Front Door Card
+  const tabAgent = el("button", {
+    id: "tab-agent",
+    type: "button",
+    class: "tab-btn",
+    role: "tab",
+    "aria-selected": "true",
+    "aria-controls": "panel-agent",
+    text: "Assistente IA",
+  });
+  const tabStructured = el("button", {
+    id: "tab-structured",
+    type: "button",
+    class: "tab-btn",
+    role: "tab",
+    "aria-selected": "false",
+    "aria-controls": "panel-structured",
+    tabindex: "-1",
+    text: "Pedido Estruturado",
+  });
+  const panelAgent = el("div", { id: "panel-agent", role: "tabpanel", "aria-labelledby": "tab-agent" }, [agentForm]);
+  const panelStructured = el(
+    "div",
+    { id: "panel-structured", role: "tabpanel", "aria-labelledby": "tab-structured", hidden: "" },
+    [directForm],
+  );
+
+  function activateTab(which, moveFocus = false) {
+    const isAgent = which === "agent";
+    tabAgent.setAttribute("aria-selected", isAgent ? "true" : "false");
+    tabAgent.setAttribute("tabindex", isAgent ? "0" : "-1");
+    tabStructured.setAttribute("aria-selected", isAgent ? "false" : "true");
+    tabStructured.setAttribute("tabindex", isAgent ? "-1" : "0");
+    if (isAgent) {
+      panelAgent.removeAttribute("hidden");
+      panelStructured.setAttribute("hidden", "");
+      if (moveFocus) tabAgent.focus();
+    } else {
+      panelStructured.removeAttribute("hidden");
+      panelAgent.setAttribute("hidden", "");
+      if (moveFocus) tabStructured.focus();
+    }
+  }
+
+  tabAgent.addEventListener("click", () => activateTab("agent"));
+  tabStructured.addEventListener("click", () => activateTab("structured"));
+  const tablist = el("div", { class: "tabs", role: "tablist", "aria-label": "Tipo de solicitação" }, [
+    tabAgent,
+    tabStructured,
+  ]);
+  tablist.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      activateTab(tabAgent.getAttribute("aria-selected") === "true" ? "structured" : "agent", true);
+    }
+  });
+
+  const intakeCard = el("div", { class: "card intake-card" }, [tablist, panelAgent, panelStructured]);
+
+  // Lateral Order Detail Drawer
+  function closeDrawer() {
+    detailSeq += 1;
+    drawer.classList.add("hidden");
+    drawerBackdrop.classList.add("hidden");
+    if (lastTriggerEl && typeof lastTriggerEl.focus === "function" && document.body.contains(lastTriggerEl)) {
+      lastTriggerEl.focus();
+    }
+    lastTriggerEl = null;
+  }
+
+  drawerBackdrop.addEventListener("click", closeDrawer);
+
+  function makeDrawerCloseBtn() {
     return el("button", {
       type: "button",
       class: "btn-icon",
       "aria-label": "Fechar detalhe do pedido",
       text: "×",
-      onclick: () => {
-        detailSeq += 1;
-        detailBox.classList.add("hidden");
-      },
+      onclick: closeDrawer,
     });
   }
 
-  async function openOrderDetail(orderId) {
+  async function openOrderDrawer(orderId, triggerEl = null) {
     const seq = ++detailSeq;
-    const closeBtn = makeDetailCloseBtn();
-    detailBox.classList.remove("hidden");
-    detailBox.replaceChildren(
-      el("div", { class: "card-header" }, [el("h2", { text: `Detalhe do pedido #${orderId}` }), closeBtn]),
-      skeletonLoader(),
+    lastTriggerEl = triggerEl || document.activeElement;
+    const loadingCloseBtn = makeDrawerCloseBtn();
+    drawerBackdrop.classList.remove("hidden");
+    drawer.classList.remove("hidden");
+    drawer.replaceChildren(
+      el("div", { class: "drawer-header" }, [
+        el("h2", { id: "order-drawer-title", text: `Detalhe do pedido #${orderId}` }),
+        loadingCloseBtn,
+      ]),
+      el("div", { class: "drawer-body" }, [skeletonLoader()]),
     );
-    closeBtn.focus();
-    try {
-      const order = await api.getOrder(orderId);
-      if (!isActive() || seq !== detailSeq) return;
-      const ruleDesc = describeRuleTriggered(order.ruleTriggered);
-      const expenseDesc = describeExpenseType(order.expenseType);
-      const budgetDesc = describeBudgetState(order.budgetState);
-      const reqRoleDesc = describeApproverRole(order.requiredApproverRole);
-      const appRoleDesc = describeApproverRole(order.approvedRole);
+    loadingCloseBtn.focus();
 
-      const gridItems = [
-        ["Solicitante", order.requester || "-"],
-        ["Departamento", order.department || "-"],
-        ["Item", order.itemName || "-"],
-        ["Quantidade", `${order.quantity ?? "-"}`],
-        ["Preço unitário", formatMoney(order.unitPrice)],
-        ["Valor total", formatMoney(order.totalAmount)],
-        ["Classificação", expenseDesc.code ? `${expenseDesc.label} (${expenseDesc.code})` : "-"],
-        ["Orçamento", budgetDesc.code ? `${budgetDesc.label} (${budgetDesc.code})` : "-"],
-        ["Fornecedor ID", order.supplierId != null ? `#${order.supplierId}` : "-"],
-        ["Alçada exigida", reqRoleDesc.code ? `${reqRoleDesc.label} (${reqRoleDesc.code})` : "-"],
-        ["Decidido por", order.approvedBy || "-"],
-        ["Papel decisor", appRoleDesc.code ? `${appRoleDesc.label} (${appRoleDesc.code})` : "-"],
-        ["Regra", ruleDesc.code ? `${ruleDesc.label} (${ruleDesc.code})` : "-"],
-        ["Hold expira em", formatDateTime(order.holdExpiresAt)],
-        ["Criado em", formatDateTime(order.createdAt)],
-        ["Atualizado em", formatDateTime(order.updatedAt)],
-      ];
+    const [orderRes, auditRes] = await Promise.allSettled([api.getOrder(orderId), api.listOrderAudit(orderId)]);
+    if (!isActive() || seq !== detailSeq) return;
 
-      const loadedCloseBtn = makeDetailCloseBtn();
-      detailBox.replaceChildren(
-        el("div", { class: "card-header" }, [
-          el("div", { class: "order-detail-title-row" }, [
-            el("h2", { text: `Detalhe do pedido #${order.id}` }),
-            statusBadge(order.status),
-          ]),
-          loadedCloseBtn,
+    if (orderRes.status !== "fulfilled") {
+      const errCloseBtn = makeDrawerCloseBtn();
+      drawer.replaceChildren(
+        el("div", { class: "drawer-header" }, [
+          el("h2", { id: "order-drawer-title", text: `Detalhe do pedido #${orderId}` }),
+          errCloseBtn,
         ]),
+        el("div", { class: "drawer-body" }, [errorOrAuthBlock(orderRes.reason, onOpenSession)]),
+      );
+      errCloseBtn.focus();
+      return;
+    }
+
+    const order = orderRes.value;
+    const ruleDesc = describeRuleTriggered(order.ruleTriggered);
+    const expenseDesc = describeExpenseType(order.expenseType);
+    const budgetDesc = describeBudgetState(order.budgetState);
+    const reqRoleDesc = describeApproverRole(order.requiredApproverRole);
+    const appRoleDesc = describeApproverRole(order.approvedRole);
+
+    const gridItems = [
+      ["Solicitante", order.requester || "-"],
+      ["Departamento", order.department || "-"],
+      ["Item", order.itemName || "-"],
+      ["Quantidade", `${order.quantity ?? "-"}`],
+      ["Preço unitário", formatMoney(order.unitPrice)],
+      ["Valor total", formatMoney(order.totalAmount)],
+      ["Classificação", expenseDesc.code ? `${expenseDesc.label} (${expenseDesc.code})` : "-"],
+      ["Orçamento", budgetDesc.code ? `${budgetDesc.label} (${budgetDesc.code})` : "-"],
+      ["Fornecedor ID", order.supplierId != null ? `#${order.supplierId}` : "-"],
+      ["Alçada exigida", reqRoleDesc.code ? `${reqRoleDesc.label} (${reqRoleDesc.code})` : "-"],
+      ["Decidido por", order.approvedBy || "-"],
+      ["Papel decisor", appRoleDesc.code ? `${appRoleDesc.label} (${appRoleDesc.code})` : "-"],
+      ["Regra", ruleDesc.code ? `${ruleDesc.label} (${ruleDesc.code})` : "-"],
+      ["Hold expira em", formatDateTime(order.holdExpiresAt)],
+      ["Criado em", formatDateTime(order.createdAt)],
+      ["Atualizado em", formatDateTime(order.updatedAt)],
+    ];
+
+    let auditSectionBody;
+    if (auditRes.status === "fulfilled") {
+      const logs = Array.isArray(auditRes.value) ? auditRes.value : [];
+      if (!logs.length) {
+        auditSectionBody = el("p", { class: "muted", text: "Nenhum registro de auditoria para este pedido." });
+      } else {
+        auditSectionBody = el(
+          "div",
+          { class: "drawer-audit-list" },
+          logs.map((log) => {
+            const logRule = describeRuleTriggered(log.ruleTriggered);
+            const totalTokens = (log.promptTokens || 0) + (log.completionTokens || 0);
+            return el("div", { class: "drawer-audit-item" }, [
+              el("div", { class: "drawer-audit-top" }, [
+                el("div", { class: "actions" }, [buildActorBadge(log), statusBadge(log.decision)]),
+                el("span", { class: "muted num", text: formatDateTime(log.createdAt) }),
+              ]),
+              el("div", {}, [
+                el("strong", { text: logRule.label }),
+                logRule.code ? el("span", { class: "code-hint", text: logRule.code }) : null,
+              ]),
+              log.agentJustification
+                ? el("details", { class: "justification-details" }, [
+                    el("summary", { text: "Ver justificativa" }),
+                    el("div", { class: "justification-body", text: String(log.agentJustification) }),
+                  ])
+                : null,
+              el("div", {
+                class: "muted num",
+                text: `Tokens: ${totalTokens} · Custo: ${log.estimatedCostUsd != null ? formatUsd(log.estimatedCostUsd) : "-"}`,
+              }),
+            ]);
+          }),
+        );
+      }
+    } else {
+      auditSectionBody = el("p", {
+        class: "muted",
+        text: `Não foi possível carregar o histórico de auditoria: ${auditRes.reason?.message || "erro"}`,
+      });
+    }
+
+    const loadedCloseBtn = makeDrawerCloseBtn();
+    drawer.replaceChildren(
+      el("div", { class: "drawer-header" }, [
+        el("div", { class: "drawer-title-row" }, [
+          el("h2", { id: "order-drawer-title", text: `Detalhe do pedido #${order.id}` }),
+          statusBadge(order.status),
+        ]),
+        loadedCloseBtn,
+      ]),
+      el("div", { class: "drawer-body" }, [
+        buildOrderStepper(order.status),
+        order.rejectionReason
+          ? el("div", { class: "callout callout--danger", text: `Motivo / Observação: ${order.rejectionReason}` })
+          : null,
         el(
           "div",
           { class: "detail-grid" },
@@ -389,76 +742,219 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
             ]),
           ),
         ),
-        order.rejectionReason
-          ? el("p", { class: "muted", text: `Motivo / Observação: ${order.rejectionReason}` })
-          : null,
-      );
-      loadedCloseBtn.focus();
-    } catch (err) {
-      if (!isActive() || seq !== detailSeq) return;
-      const errCloseBtn = makeDetailCloseBtn();
-      detailBox.replaceChildren(
-        el("div", { class: "card-header" }, [el("h2", { text: `Detalhe do pedido #${orderId}` }), errCloseBtn]),
-        errorOrAuthBlock(err, onOpenSession),
-      );
-      errCloseBtn.focus();
-    }
+        el("div", { class: "drawer-section" }, [
+          el("div", { class: "card-header" }, [
+            el("h3", { text: "Histórico de auditoria" }),
+            el("a", {
+              class: "btn btn-secondary btn-link",
+              href: `#audit?orderId=${encodeURIComponent(order.id)}`,
+              text: "Ver trilha de auditoria",
+            }),
+          ]),
+          auditSectionBody,
+        ]),
+      ]),
+    );
+    loadedCloseBtn.focus();
   }
 
-  async function loadOrdersTable({ isPostSubmitReload = false } = {}) {
-    const seq = ++tableSeq;
-    listContainer.replaceChildren(
-      el("div", { class: "card-header" }, [
-        el("h2", { text: "Pedidos" }),
-        el("button", {
-          type: "button",
-          class: "btn btn-secondary",
-          text: "Atualizar",
-          onclick: () => loadOrdersTable(),
-        }),
-      ]),
-      skeletonLoader(),
-    );
-    try {
-      const orders = await api.listOrders();
-      if (!isActive() || seq !== tableSeq) return;
-      if (typeof options.onPendingCountChange === "function") {
-        const pendingCount = orders.filter((o) => String(o.status || "").includes("PENDING")).length;
-        options.onPendingCountChange(pendingCount);
+  activeOrdersKeyHandler = (event) => {
+    if (!document.body.contains(drawer)) {
+      cleanupOrdersListeners();
+      return;
+    }
+    const dialog = document.getElementById("session-dialog");
+    if (dialog?.open) return;
+    if (event.key === "Escape" && !drawer.classList.contains("hidden")) {
+      event.preventDefault();
+      closeDrawer();
+    }
+  };
+  document.addEventListener("keydown", activeOrdersKeyHandler);
+
+  // Enriched Orders Table with Search and Filters
+  const listTitleEl = el("h2", { text: "Pedidos" });
+  const searchInput = el("input", {
+    id: "orders-search",
+    type: "search",
+    class: "toolbar-search",
+    placeholder: "Buscar por item, solicitante, ID ou regra...",
+    "aria-label": "Buscar pedidos",
+  });
+  const statusSelect = el(
+    "select",
+    { id: "orders-status-filter", class: "toolbar-select", "aria-label": "Filtrar por status" },
+    [
+      el("option", { value: "", text: "Todos os status" }),
+      el("option", { value: "APPROVED", text: "Aprovado" }),
+      el("option", { value: "PENDING_APPROVAL", text: "Aguardando aprovação" }),
+      el("option", { value: "REJECTED", text: "Rejeitado" }),
+      el("option", { value: "EXPIRED", text: "Expirado" }),
+      el("option", { value: "NEEDS_CLARIFICATION", text: "Aguardando esclarecimento" }),
+    ],
+  );
+  const expenseSelect = el(
+    "select",
+    { id: "orders-expense-filter", class: "toolbar-select", "aria-label": "Filtrar por classificação" },
+    [
+      el("option", { value: "", text: "Todas classificações" }),
+      el("option", { value: "OPEX", text: "Custeio (OPEX)" }),
+      el("option", { value: "CAPEX", text: "Investimento (CAPEX)" }),
+    ],
+  );
+  const clearFiltersBtn = el("button", {
+    type: "button",
+    class: "btn btn-secondary",
+    text: "Limpar filtros",
+    onclick: () => {
+      searchQuery = "";
+      statusFilter = "";
+      expenseFilter = "";
+      searchInput.value = "";
+      statusSelect.value = "";
+      expenseSelect.value = "";
+      renderOrdersTable();
+    },
+  });
+
+  searchInput.addEventListener("input", () => {
+    searchQuery = searchInput.value.trim().toLowerCase();
+    renderOrdersTable();
+  });
+  statusSelect.addEventListener("change", () => {
+    statusFilter = statusSelect.value;
+    renderOrdersTable();
+  });
+  expenseSelect.addEventListener("change", () => {
+    expenseFilter = expenseSelect.value;
+    renderOrdersTable();
+  });
+
+  const tableHost = el("div", {});
+  const listContainer = el("div", { class: "card" }, [
+    el("div", { class: "card-header" }, [
+      listTitleEl,
+      el("button", {
+        type: "button",
+        class: "btn btn-secondary",
+        text: "Atualizar",
+        onclick: () => loadOrdersTable(),
+      }),
+    ]),
+    el("div", { class: "toolbar" }, [searchInput, statusSelect, expenseSelect, clearFiltersBtn]),
+    tableHost,
+  ]);
+
+  function getFilteredOrders() {
+    return allOrders.filter((o) => {
+      if (statusFilter && String(o.status || "").toUpperCase() !== statusFilter) return false;
+      if (expenseFilter && String(o.expenseType || "").toUpperCase() !== expenseFilter) return false;
+      if (searchQuery) {
+        const hay = [o.id, o.itemName, o.requester, o.department, o.ruleTriggered, o.approvedBy]
+          .filter((v) => v !== null && v !== undefined)
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(searchQuery)) return false;
       }
-      const rows = orders.length
-        ? orders.map((o) =>
-            el("tr", {}, [
+      return true;
+    });
+  }
+
+  function renderOrdersTable() {
+    const filtered = getFilteredOrders();
+    const isFiltered = Boolean(searchQuery || statusFilter || expenseFilter);
+    listTitleEl.textContent = isFiltered
+      ? `Pedidos (${filtered.length} de ${allOrders.length})`
+      : `Pedidos (${allOrders.length})`;
+
+    const rows = filtered.length
+      ? filtered.map((o) => {
+          const row = el(
+            "tr",
+            {
+              class: "row-clickable",
+              onclick: (e) => {
+                if (e.target.closest("button, a")) return;
+                openOrderDrawer(o.id, row);
+              },
+            },
+            [
               el("td", { class: "mono num", text: `#${o.id}` }),
-              el("td", { text: o.itemName || "-" }),
-              el("td", { class: "num", text: `${o.quantity ?? "-"}` }),
+              el("td", {}, [
+                el("span", { text: o.itemName || "-" }),
+                o.quantity != null ? el("span", { class: "code-hint num", text: `Qtd: ${o.quantity}` }) : null,
+              ]),
+              el("td", { text: o.requester || "-" }),
+              el("td", {}, [
+                o.expenseType
+                  ? el("span", {
+                      class: "badge",
+                      title: describeExpenseType(o.expenseType).label,
+                      text: String(o.expenseType),
+                    })
+                  : el("span", { class: "muted", text: "-" }),
+              ]),
+              el("td", {}, [
+                (() => {
+                  if (!o.budgetState) return el("span", { class: "muted", text: "-" });
+                  const desc = describeBudgetState(o.budgetState);
+                  const cls = desc.tone === "neutral" ? "badge" : `badge badge-${desc.tone}`;
+                  return el("span", { class: cls, title: String(o.budgetState), text: desc.label });
+                })(),
+              ]),
+              el("td", { class: "num", text: formatMoney(o.unitPrice) }),
               el("td", { class: "num", text: formatMoney(o.totalAmount) }),
-              el("td", { text: o.department || "-" }),
               el("td", {}, [statusBadge(o.status)]),
-              ruleCell(o.ruleTriggered),
+              el("td", { text: o.requiredApproverRole ? describeApproverRole(o.requiredApproverRole).label : "-" }),
+              el("td", { text: o.approvedBy || "-" }),
+              el("td", { class: "num", text: formatDateTime(o.createdAt) }),
               el("td", {}, [
                 el("button", {
                   type: "button",
                   class: "btn btn-secondary",
                   text: "Ver detalhe",
-                  onclick: () => openOrderDetail(o.id),
+                  onclick: (e) => openOrderDrawer(o.id, e.currentTarget),
                 }),
               ]),
-            ]),
-          )
-        : [emptyRow(8, "Nenhum pedido encontrado.")];
-      listContainer.replaceChildren(
-        el("div", { class: "card-header" }, [
-          el("h2", { text: `Pedidos (${orders.length})` }),
-          el("button", {
-            type: "button",
-            class: "btn btn-secondary",
-            text: "Atualizar",
-            onclick: () => loadOrdersTable(),
-          }),
-        ]),
-        buildTable(["ID", "Item", "Qtd", "Total", "Depto", "Status", "Regra", "Ações"], rows),
-      );
+            ],
+          );
+          return row;
+        })
+      : [emptyRow(12, "Nenhum pedido encontrado.")];
+
+    tableHost.replaceChildren(
+      buildTable(
+        [
+          "ID",
+          "Item",
+          "Solicitante",
+          "Classificação",
+          "Orçamento",
+          "Preço unit.",
+          "Total",
+          "Status",
+          "Alçada",
+          "Decidido por",
+          "Criado em",
+          "Ações",
+        ],
+        rows,
+      ),
+    );
+  }
+
+  async function loadOrdersTable({ isPostSubmitReload = false } = {}) {
+    const seq = ++tableSeq;
+    tableHost.replaceChildren(skeletonLoader());
+    try {
+      const orders = await api.listOrders();
+      if (!isActive() || seq !== tableSeq) return;
+      allOrders = Array.isArray(orders) ? orders : [];
+      if (typeof options.onPendingCountChange === "function") {
+        const pendingCount = allOrders.filter((o) => String(o.status || "").includes("PENDING")).length;
+        options.onPendingCountChange(pendingCount);
+      }
+      renderOrdersTable();
     } catch (err) {
       if (!isActive() || seq !== tableSeq) return;
       if (typeof options.onPendingCountChange === "function") {
@@ -467,22 +963,11 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       if (isPostSubmitReload) {
         notify(`Pedido processado, mas falhou ao atualizar a lista: ${err.message}`, "warn");
       }
-      listContainer.replaceChildren(
-        el("div", { class: "card-header" }, [
-          el("h2", { text: "Pedidos" }),
-          el("button", {
-            type: "button",
-            class: "btn btn-secondary",
-            text: "Atualizar",
-            onclick: () => loadOrdersTable(),
-          }),
-        ]),
-        errorOrAuthBlock(err, onOpenSession),
-      );
+      tableHost.replaceChildren(errorOrAuthBlock(err, onOpenSession));
     }
   }
 
-  root.append(formsGrid, resultBox, detailBox, listContainer);
+  root.append(intakeCard, resultBox, listContainer, drawerBackdrop, drawer);
   await loadOrdersTable();
 }
 
@@ -1058,66 +1543,189 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
 export async function renderResourcesView(root, _notify, onOpenSession, options = {}) {
   const isActive = options.isActive || (() => true);
   root.replaceChildren();
-  const budgetsCard = el("div", { class: "card" });
+
+  const kpiHost = el("div", { class: "kpi-grid" });
+  const budgetsHost = el("div", {});
   const inventoryCard = el("div", { class: "card" });
-  root.append(budgetsCard, inventoryCard);
+  const header = el("div", { class: "page-header" }, [
+    el("h2", { text: "Orçamento & Estoque" }),
+    el("button", { type: "button", class: "btn btn-secondary", text: "Atualizar", onclick: loadAll }),
+  ]);
+  const rn03Note = el("div", { class: "callout callout--info" }, [
+    el("strong", { text: "Regra de Estoque Interno (RN-03): " }),
+    "Antes de aprovar qualquer compra externa ou debitar o orçamento, a política verifica o pool interno (",
+    el("span", { class: "mono", text: "HARDWARE_STOCK" }),
+    " e ",
+    el("span", { class: "mono", text: "SAAS_LICENSE_POOL" }),
+    "). Se houver saldo suficiente, o pedido é rejeitado com ",
+    el("span", { class: "mono", text: "INTERNAL_STOCK_OR_LICENSE_AVAILABLE" }),
+    " indicando a origem disponível.",
+  ]);
+
+  root.append(header, kpiHost, budgetsHost, rn03Note, inventoryCard);
   let resourcesSeq = 0;
+
+  function renderKpiCard(label, value, sub, dataKey) {
+    return el("div", { class: "kpi-card" }, [
+      el("div", { class: "kpi-label", text: label }),
+      el("div", { class: "kpi-value num", "data-kpi": dataKey, text: value }),
+      sub ? el("div", { class: "kpi-sub", text: sub }) : null,
+    ]);
+  }
+
+  function renderBudgetCard(budget) {
+    const seg = computeBudgetSegments(budget);
+    const expenseDesc = describeExpenseType(budget.expenseType);
+    const badgeClass =
+      seg.healthTone === "danger"
+        ? "badge badge-danger"
+        : seg.healthTone === "warn"
+          ? "badge badge-warn"
+          : "badge badge-ok";
+    const utilClass = `util--${seg.healthTone}`;
+    const barLabel = `${expenseDesc.label}: ${seg.usedPct}% utilizado (Gasto ${formatMoney(seg.spent)}, Reservado ${formatMoney(seg.reserved)}, Disponível ${formatMoney(seg.available)})`;
+
+    return el("div", { class: "budget-card", "data-expense-type": String(budget.expenseType || "") }, [
+      el("div", { class: "budget-card-header" }, [
+        el("div", {}, [
+          el("h3", { class: "budget-card-title", text: expenseDesc.label }),
+          el("span", { class: "code-hint", text: `Depto: ${budget.department || "-"} · ${expenseDesc.code || "-"}` }),
+        ]),
+        el("span", { class: badgeClass, text: `${seg.healthLabel} · ${seg.usedPct}%` }),
+      ]),
+      el("div", { class: "seg-bar", role: "img", "aria-label": barLabel }, [
+        el("div", {
+          class: `seg-spent ${utilClass}`,
+          style: `width: ${seg.spentPct.toFixed(2)}%`,
+          title: `Gasto: ${formatMoney(seg.spent)}`,
+        }),
+        el("div", {
+          class: "seg-reserved",
+          style: `width: ${seg.reservedPct.toFixed(2)}%`,
+          title: `Reservado (Hold): ${formatMoney(seg.reserved)}`,
+        }),
+        el("div", {
+          class: "seg-available",
+          style: `width: ${seg.availablePct.toFixed(2)}%`,
+          title: `Disponível: ${formatMoney(seg.available)}`,
+        }),
+      ]),
+      el("div", { class: "bar-legend" }, [
+        el("span", {}, [el("span", { class: `legend-dot legend-dot--${seg.healthTone}` }), "Gasto"]),
+        el("span", {}, [el("span", { class: "legend-dot legend-dot--reserved" }), "Reservado (Hold)"]),
+        el("span", {}, [el("span", { class: "legend-dot legend-dot--available" }), "Disponível"]),
+      ]),
+      el("div", { class: "budget-metrics" }, [
+        el("div", {}, [
+          el("div", { class: "budget-metric-label", text: "Orçamento Total" }),
+          el("div", { class: "budget-metric-value", text: formatMoney(budget.totalBudget) }),
+        ]),
+        el("div", {}, [
+          el("div", { class: "budget-metric-label", text: "Disponível" }),
+          el("div", { class: "budget-metric-value", text: formatMoney(budget.availableBudget) }),
+        ]),
+        el("div", {}, [
+          el("div", { class: "budget-metric-label", text: "Gasto" }),
+          el("div", { class: "budget-metric-value", text: formatMoney(budget.spentBudget) }),
+        ]),
+        el("div", {}, [
+          el("div", { class: "budget-metric-label", text: "Reservado (Hold)" }),
+          el("div", { class: "budget-metric-value", text: formatMoney(budget.reservedBudget) }),
+        ]),
+      ]),
+    ]);
+  }
 
   async function loadAll() {
     const seq = ++resourcesSeq;
     const session = decodeJwtSession(getToken());
     const department = session?.validFormat && session.departmentId !== "-" ? session.departmentId : undefined;
-    budgetsCard.replaceChildren(
-      el("div", { class: "card-header" }, [
-        el("h2", { text: "Orçamento" }),
-        el("button", { type: "button", class: "btn btn-secondary", text: "Atualizar", onclick: loadAll }),
-      ]),
-      skeletonLoader(),
+
+    kpiHost.replaceChildren(
+      renderKpiCard("Orçamento Disponível", "-", "Carregando...", "available-budget"),
+      renderKpiCard("Reservado / Hold", "-", "Carregando...", "reserved-budget"),
+      renderKpiCard("Pedidos Pendentes", "-", "Fila humana", "pending-orders"),
+      renderKpiCard("Exceções / Rejeições", "-", "Rejeitados ou expirados", "exception-orders"),
     );
+    budgetsHost.replaceChildren(el("div", { class: "card" }, [el("h2", { text: "CAPEX vs. OPEX" }), skeletonLoader()]));
     inventoryCard.replaceChildren(
-      el("div", { class: "card-header" }, [
-        el("h2", { text: "Estoque interno" }),
-        el("button", { type: "button", class: "btn btn-secondary", text: "Atualizar", onclick: loadAll }),
-      ]),
+      el("div", { class: "card-header" }, [el("h2", { text: "Estoque interno" })]),
       skeletonLoader(),
     );
 
-    const [budgetsRes, invRes] = await Promise.allSettled([api.listBudgets(department), api.listInventory()]);
+    const [budgetsRes, invRes, ordersRes] = await Promise.allSettled([
+      api.listBudgets(department),
+      api.listInventory(),
+      api.listOrders(),
+    ]);
     if (!isActive() || seq !== resourcesSeq) return;
 
+    let totalAvailable = null;
+    let totalReserved = null;
     if (budgetsRes.status === "fulfilled") {
-      const items = budgetsRes.value;
-      const rows = items.length
-        ? items.map((b) =>
-            el("tr", {}, [
-              el("td", { text: b.department }),
-              el("td", {}, [labelWithCode(describeExpenseType(b.expenseType))]),
-              el("td", { class: "num", text: formatMoney(b.totalBudget) }),
-              el("td", { class: "num", text: formatMoney(b.reservedBudget) }),
-              el("td", { class: "num", text: formatMoney(b.spentBudget) }),
-              el("td", { class: "num", text: formatMoney(b.availableBudget) }),
-            ]),
-          )
-        : [emptyRow(6, "Nenhum orçamento cadastrado.")];
-      budgetsCard.replaceChildren(
-        el("div", { class: "card-header" }, [
-          el("h2", { text: `Orçamento (${items.length})` }),
-          el("button", { type: "button", class: "btn btn-secondary", text: "Atualizar", onclick: loadAll }),
-        ]),
-        buildTable(["Departamento", "Tipo", "Total", "Reservado", "Gasto", "Disponível"], rows),
-      );
+      const items = Array.isArray(budgetsRes.value) ? budgetsRes.value : [];
+      totalAvailable = items.reduce((acc, b) => acc + (Number(b.availableBudget) || 0), 0);
+      totalReserved = items.reduce((acc, b) => acc + (Number(b.reservedBudget) || 0), 0);
+
+      const ordered = [...items].sort((a, b) => {
+        const rank = (t) => (t === "CAPEX" ? 0 : t === "OPEX" ? 1 : 2);
+        return rank(a.expenseType) - rank(b.expenseType);
+      });
+
+      if (ordered.length) {
+        budgetsHost.replaceChildren(el("div", { class: "budget-grid" }, ordered.map(renderBudgetCard)));
+      } else {
+        budgetsHost.replaceChildren(
+          el("div", { class: "card" }, [
+            el("h2", { text: "CAPEX vs. OPEX" }),
+            el("p", { class: "muted", text: "Nenhum orçamento cadastrado." }),
+          ]),
+        );
+      }
     } else {
-      budgetsCard.replaceChildren(
-        el("div", { class: "card-header" }, [
-          el("h2", { text: "Orçamento" }),
-          el("button", { type: "button", class: "btn btn-secondary", text: "Atualizar", onclick: loadAll }),
+      budgetsHost.replaceChildren(
+        el("div", { class: "card" }, [
+          el("h2", { text: "Orçamento CAPEX vs. OPEX" }),
+          errorOrAuthBlock(budgetsRes.reason, onOpenSession),
         ]),
-        errorOrAuthBlock(budgetsRes.reason, onOpenSession),
       );
     }
 
+    let pendingCount = "-";
+    let exceptionCount = "-";
+    if (ordersRes.status === "fulfilled") {
+      const orders = Array.isArray(ordersRes.value) ? ordersRes.value : [];
+      const pending = orders.filter((o) => String(o.status || "").includes("PENDING")).length;
+      const exceptions = orders.filter((o) => {
+        const st = String(o.status || "").toUpperCase();
+        return st === "REJECTED" || st === "DENIED" || st === "APPROVAL_DENIED" || st === "EXPIRED";
+      }).length;
+      pendingCount = String(pending);
+      exceptionCount = String(exceptions);
+      if (typeof options.onPendingCountChange === "function") {
+        options.onPendingCountChange(pending);
+      }
+    }
+
+    kpiHost.replaceChildren(
+      renderKpiCard(
+        "Orçamento Disponível",
+        totalAvailable !== null ? formatMoney(totalAvailable) : "-",
+        department ? `Departamento: ${department}` : "Todos os departamentos",
+        "available-budget",
+      ),
+      renderKpiCard(
+        "Reservado / Hold",
+        totalReserved !== null ? formatMoney(totalReserved) : "-",
+        "Aguardando decisão humana",
+        "reserved-budget",
+      ),
+      renderKpiCard("Pedidos Pendentes", pendingCount, "Aguardando aprovação", "pending-orders"),
+      renderKpiCard("Exceções / Rejeições", exceptionCount, "Rejeitados, negados ou expirados", "exception-orders"),
+    );
+
     if (invRes.status === "fulfilled") {
-      const items = invRes.value;
+      const items = Array.isArray(invRes.value) ? invRes.value : [];
       const rows = items.length
         ? items.map((i) =>
             el("tr", {}, [
@@ -1130,18 +1738,12 @@ export async function renderResourcesView(root, _notify, onOpenSession, options 
           )
         : [emptyRow(5, "Nenhum item em estoque interno.")];
       inventoryCard.replaceChildren(
-        el("div", { class: "card-header" }, [
-          el("h2", { text: `Estoque interno (${items.length})` }),
-          el("button", { type: "button", class: "btn btn-secondary", text: "Atualizar", onclick: loadAll }),
-        ]),
+        el("div", { class: "card-header" }, [el("h2", { text: `Estoque interno (${items.length})` })]),
         buildTable(["ID", "Chave", "Tipo", "Qtd disponível", "Origem"], rows),
       );
     } else {
       inventoryCard.replaceChildren(
-        el("div", { class: "card-header" }, [
-          el("h2", { text: "Estoque interno" }),
-          el("button", { type: "button", class: "btn btn-secondary", text: "Atualizar", onclick: loadAll }),
-        ]),
+        el("div", { class: "card-header" }, [el("h2", { text: "Estoque interno" })]),
         errorOrAuthBlock(invRes.reason, onOpenSession),
       );
     }
@@ -1154,27 +1756,188 @@ export async function renderAuditView(root, notify, onOpenSession, options = {})
   const isActive = options.isActive || (() => true);
   root.replaceChildren();
 
-  let currentOrderId = "";
+  const rawInitial = String(options.initialOrderId || "").trim();
+  let currentOrderId = /^[1-9]\d*$/.test(rawInitial) ? rawInitial : "";
+  let decisionFilter = "";
+  let ruleFilter = "";
+  let loadedLogs = [];
   let auditSeq = 0;
+
   const titleEl = el("h2", { text: "Trilha de auditoria" });
+  const kpiHost = el("div", { class: "kpi-grid" });
+
   const filterInput = el("input", {
+    id: "audit-order-filter",
     type: "number",
     min: 1,
     step: 1,
     class: "audit-filter-input",
     placeholder: "Filtrar por ID do pedido",
     "aria-label": "Filtrar por ID do pedido",
+    value: currentOrderId,
   });
+
+  const decisionSelect = el(
+    "select",
+    { id: "audit-decision-filter", class: "toolbar-select", "aria-label": "Filtrar por decisão ou ator" },
+    [
+      el("option", { value: "", text: "Todos os atores/decisões" }),
+      el("option", { value: "AUTO", text: "Automático" }),
+      el("option", { value: "HUMAN", text: "Humano" }),
+      el("option", { value: "EXPIRED", text: "Expirado" }),
+      el("option", { value: "DENIED", text: "Negado" }),
+      el("option", { value: "CLARIFY", text: "Esclarecimento" }),
+    ],
+  );
+
+  const ruleSelect = el(
+    "select",
+    { id: "audit-rule-filter", class: "toolbar-select", "aria-label": "Filtrar por regra" },
+    [el("option", { value: "", text: "Todas as regras" })],
+  );
+
+  function syncHash(orderId) {
+    const desired = orderId ? `#audit?orderId=${encodeURIComponent(orderId)}` : "#audit";
+    if (location.hash !== desired && typeof history.replaceState === "function") {
+      history.replaceState(null, "", desired);
+    }
+  }
+
+  function renderAuditKpis(logs) {
+    const totalTokens = logs.reduce(
+      (acc, l) => acc + (Number(l.promptTokens) || 0) + (Number(l.completionTokens) || 0),
+      0,
+    );
+    const totalCost = logs.reduce((acc, l) => acc + (Number(l.estimatedCostUsd) || 0), 0);
+    const humanCount = logs.filter((l) => describeAuditActor(l).key === "HUMAN").length;
+
+    const card = (label, value, key) =>
+      el("div", { class: "kpi-card audit-kpi-card" }, [
+        el("div", { class: "kpi-label", text: label }),
+        el("div", { class: "kpi-value num", "data-kpi": key, text: value }),
+      ]);
+
+    kpiHost.replaceChildren(
+      card("Registros exibidos", String(logs.length), "audit-count"),
+      card("Tokens totais", String(totalTokens), "audit-tokens"),
+      card("Custo estimado (USD)", formatUsd(totalCost), "audit-cost"),
+      card("Decisões humanas", String(humanCount), "audit-human"),
+    );
+  }
+
+  function populateRuleOptions(logs) {
+    const rules = Array.from(new Set(logs.map((l) => l.ruleTriggered).filter(Boolean))).sort();
+    const prev = ruleFilter;
+    ruleSelect.replaceChildren(
+      el("option", { value: "", text: "Todas as regras" }),
+      ...rules.map((code) => {
+        const desc = describeRuleTriggered(code);
+        return el("option", { value: code, text: `${desc.label} (${code})` });
+      }),
+    );
+    if (prev && rules.includes(prev)) {
+      ruleSelect.value = prev;
+    } else {
+      ruleFilter = "";
+      ruleSelect.value = "";
+    }
+  }
+
+  function getFilteredLogs() {
+    return loadedLogs.filter((l) => {
+      if (decisionFilter && describeAuditActor(l).key !== decisionFilter) return false;
+      if (ruleFilter && String(l.ruleTriggered || "") !== ruleFilter) return false;
+      return true;
+    });
+  }
+
+  function renderAuditTable() {
+    const filtered = getFilteredLogs();
+    const hasClientFilter = Boolean(decisionFilter || ruleFilter);
+    titleEl.textContent = hasClientFilter
+      ? `Trilha de auditoria (${filtered.length} de ${loadedLogs.length})`
+      : `Trilha de auditoria (${loadedLogs.length})`;
+    renderAuditKpis(filtered);
+
+    const rows = filtered.length
+      ? filtered.map((l) => {
+          const promptTokens = Number(l.promptTokens) || 0;
+          const completionTokens = Number(l.completionTokens) || 0;
+          const totalTokens = promptTokens + completionTokens;
+          return el("tr", {}, [
+            el("td", { class: "mono num", text: `#${l.id}` }),
+            el("td", { class: "mono num" }, [
+              l.purchaseOrderId
+                ? el("button", {
+                    type: "button",
+                    class: "link-btn mono num",
+                    title: `Filtrar auditoria do pedido #${l.purchaseOrderId}`,
+                    text: `#${l.purchaseOrderId}`,
+                    onclick: () => {
+                      const nextId = String(l.purchaseOrderId);
+                      currentOrderId = nextId;
+                      filterInput.value = nextId;
+                      syncHash(nextId);
+                      load(nextId);
+                    },
+                  })
+                : "-",
+            ]),
+            el("td", { class: "num", text: formatDateTime(l.createdAt) }),
+            el("td", {}, [
+              el("div", { class: "actor-cell" }, [
+                el("div", { class: "actions" }, [buildActorBadge(l), statusBadge(l.decision)]),
+                l.requester ? el("span", { class: "code-hint", text: `Solic.: ${l.requester}` }) : null,
+              ]),
+            ]),
+            el("td", { class: "mono num", text: l.supplierId != null ? `#${l.supplierId}` : "-" }),
+            ruleCell(l.ruleTriggered),
+            buildJustificationCell(l.agentJustification),
+            el("td", {
+              class: "num",
+              title: `Prompt: ${promptTokens} · Completion: ${completionTokens}`,
+              text: String(totalTokens),
+            }),
+            el("td", { class: "mono num", text: l.estimatedCostUsd != null ? formatUsd(l.estimatedCostUsd) : "-" }),
+          ]);
+        })
+      : [emptyRow(9, "Nenhum registro de auditoria encontrado.")];
+
+    bodyContainer.replaceChildren(
+      buildTable(
+        [
+          "ID",
+          "Pedido",
+          "Data/Hora",
+          "Ator / Decisão",
+          "Fornecedor",
+          "Regra",
+          "Justificativa",
+          "Tokens",
+          "Custo (USD)",
+        ],
+        rows,
+      ),
+    );
+  }
+
   const filterForm = el("form", { class: "audit-filter-form" }, [
     filterInput,
     el("button", { type: "submit", class: "btn btn-secondary", text: "Filtrar" }),
+    decisionSelect,
+    ruleSelect,
     el("button", {
       type: "button",
       class: "btn btn-secondary",
       text: "Limpar",
       onclick: () => {
         filterInput.value = "";
+        decisionSelect.value = "";
+        ruleSelect.value = "";
         currentOrderId = "";
+        decisionFilter = "";
+        ruleFilter = "";
+        syncHash("");
         load("");
       },
     }),
@@ -1185,11 +1948,13 @@ export async function renderAuditView(root, notify, onOpenSession, options = {})
       onclick: () => load(currentOrderId),
     }),
   ]);
+
   filterForm.addEventListener("submit", (e) => {
     e.preventDefault();
     const raw = filterInput.value.trim();
     if (!raw) {
       currentOrderId = "";
+      syncHash("");
       load("");
       return;
     }
@@ -1199,15 +1964,26 @@ export async function renderAuditView(root, notify, onOpenSession, options = {})
       return;
     }
     currentOrderId = raw;
+    syncHash(currentOrderId);
     load(currentOrderId);
+  });
+
+  decisionSelect.addEventListener("change", () => {
+    decisionFilter = decisionSelect.value;
+    renderAuditTable();
+  });
+  ruleSelect.addEventListener("change", () => {
+    ruleFilter = ruleSelect.value;
+    renderAuditTable();
   });
 
   const bodyContainer = el("div", {});
   const card = el("div", { class: "card" }, [
-    el("div", { class: "card-header" }, [titleEl, filterForm]),
+    el("div", { class: "card-header" }, [titleEl]),
+    el("div", { class: "toolbar" }, [filterForm]),
     bodyContainer,
   ]);
-  root.append(card);
+  root.append(kpiHost, card);
 
   async function load(orderId = "") {
     const seq = ++auditSeq;
@@ -1216,30 +1992,13 @@ export async function renderAuditView(root, notify, onOpenSession, options = {})
     try {
       const logs = orderId ? await api.listOrderAudit(orderId) : await api.listAudit();
       if (!isActive() || seq !== auditSeq) return;
-      titleEl.textContent = `Trilha de auditoria (${logs.length})`;
-      const rows = logs.length
-        ? logs.map((l) =>
-            el("tr", {}, [
-              el("td", { class: "mono num", text: `#${l.id}` }),
-              el("td", { class: "mono num", text: l.purchaseOrderId ? `#${l.purchaseOrderId}` : "-" }),
-              el("td", { class: "num", text: formatDateTime(l.createdAt) }),
-              el("td", { text: l.requester || "-" }),
-              el("td", {}, [statusBadge(l.decision)]),
-              ruleCell(l.ruleTriggered),
-              el("td", { class: "muted", text: l.agentJustification || "-" }),
-              el("td", { class: "num", text: `${(l.promptTokens || 0) + (l.completionTokens || 0)}` }),
-              el("td", { class: "mono num", text: l.estimatedCostUsd != null ? formatUsd(l.estimatedCostUsd) : "-" }),
-            ]),
-          )
-        : [emptyRow(9, "Nenhum registro de auditoria encontrado.")];
-      bodyContainer.replaceChildren(
-        buildTable(
-          ["ID", "Pedido", "Data/Hora", "Solicitante", "Decisão", "Regra", "Justificativa", "Tokens", "Custo (USD)"],
-          rows,
-        ),
-      );
+      loadedLogs = Array.isArray(logs) ? logs : [];
+      populateRuleOptions(loadedLogs);
+      renderAuditTable();
     } catch (err) {
       if (!isActive() || seq !== auditSeq) return;
+      loadedLogs = [];
+      renderAuditKpis([]);
       if (err?.status !== 401) {
         notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
       }
@@ -1247,5 +2006,5 @@ export async function renderAuditView(root, notify, onOpenSession, options = {})
     }
   }
 
-  await load();
+  await load(currentOrderId);
 }
