@@ -555,4 +555,101 @@ class ProcurementToolsTest {
                 .hasMessageContaining("department");
         verifyNoInteractions(orderService);
     }
+
+    @Test
+    void shouldRejectInvalidItemOrQuantityAndNonStringContextValuesInSubmitPurchaseOrder() {
+        ToolContext validCtx =
+                new ToolContext(
+                        Map.of(
+                                ProcurementTools.CTX_IDEMPOTENCY_KEY,
+                                "key-val",
+                                ProcurementTools.CTX_REQUESTER,
+                                "gui",
+                                ProcurementTools.CTX_DEPARTMENT,
+                                "TI",
+                                ProcurementTools.CTX_REQUEST_HASH,
+                                "hash-val",
+                                ProcurementTools.CTX_SUBMITTED_GUARD,
+                                new AtomicBoolean(false)));
+
+        assertThatThrownBy(
+                        () ->
+                                procurementTools.submitPurchaseOrder(
+                                        "   ", 1, null, null, "ok", validCtx))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("item");
+        assertThatThrownBy(
+                        () ->
+                                procurementTools.submitPurchaseOrder(
+                                        "mouse", 0, null, null, "ok", validCtx))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Quantidade");
+        assertThatThrownBy(
+                        () ->
+                                procurementTools.submitPurchaseOrder(
+                                        "mouse", 10_001, null, null, "ok", validCtx))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Quantidade");
+
+        ToolContext wrongTypeCtx =
+                new ToolContext(
+                        Map.of(
+                                ProcurementTools.CTX_IDEMPOTENCY_KEY,
+                                12345,
+                                ProcurementTools.CTX_REQUESTER,
+                                "gui",
+                                ProcurementTools.CTX_DEPARTMENT,
+                                "TI"));
+        assertThatThrownBy(
+                        () ->
+                                procurementTools.submitPurchaseOrder(
+                                        "mouse", 1, null, null, "ok", wrongTypeCtx))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("idempotencyKey");
+        verifyNoInteractions(orderService);
+    }
+
+    @Test
+    void shouldReturnSuggestionsWhenMultipleHighConfidenceCandidatesMatchInInventoryTool() {
+        CatalogLookupResponse monitor24 =
+                new CatalogLookupResponse(
+                        1L,
+                        "monitor 24 polegadas",
+                        ItemCategory.HARDWARE,
+                        "hardware_monitor",
+                        BillingCycle.ONE_TIME,
+                        DataClassification.INTERNAL,
+                        true,
+                        new BigDecimal("1200.00"),
+                        ExpenseType.CAPEX,
+                        0,
+                        3);
+        CatalogLookupResponse monitor27 =
+                new CatalogLookupResponse(
+                        2L,
+                        "monitor 27 polegadas",
+                        ItemCategory.HARDWARE,
+                        "hardware_monitor",
+                        BillingCycle.ONE_TIME,
+                        DataClassification.INTERNAL,
+                        true,
+                        new BigDecimal("1800.00"),
+                        ExpenseType.CAPEX,
+                        0,
+                        3);
+
+        when(catalogItemRepository.findByNormalizedItemName("monitor"))
+                .thenReturn(Optional.empty());
+        when(catalogLookupService.searchCatalogScored("monitor", 5))
+                .thenReturn(
+                        List.of(
+                                new CatalogLookupService.ScoredCatalogMatch(monitor24, 70),
+                                new CatalogLookupService.ScoredCatalogMatch(monitor27, 70)));
+
+        var result =
+                procurementTools.checkInternalInventoryAndCatalog(
+                        "monitor", new ToolContext(Map.of()));
+        assertThat(result.found()).isFalse();
+        assertThat(result.suggestedItems()).containsExactly(monitor24, monitor27);
+    }
 }

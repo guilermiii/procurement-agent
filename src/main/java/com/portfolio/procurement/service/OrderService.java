@@ -43,6 +43,7 @@ public class OrderService {
 
     public static final String RULE_BUDGET_HOLD_EXPIRED = "BUDGET_HOLD_EXPIRED";
     public static final String RULE_CATALOG_ITEM_NOT_FOUND = "CATALOG_ITEM_NOT_FOUND";
+    private static final int MAX_ITEM_NAME_LENGTH = 200;
 
     private final PurchaseOrderRepository orderRepository;
     private final SupplierRepository supplierRepository;
@@ -168,6 +169,12 @@ public class OrderService {
         if (request.department() == null || request.department().isBlank()) {
             throw new IllegalArgumentException("Departamento obrigatorio");
         }
+        if (request.itemName() == null || request.itemName().isBlank()) {
+            throw new IllegalArgumentException("Nome do item obrigatorio");
+        }
+        if (request.quantity() == null || request.quantity() <= 0) {
+            throw new IllegalArgumentException("Quantidade deve ser positiva");
+        }
         String requester = request.requester().trim();
         String department = request.department().trim();
         String itemName = request.itemName().trim();
@@ -216,18 +223,22 @@ public class OrderService {
                 catalogItemRepository.findByNormalizedItemName(itemName);
         if (catalogItemOpt.isEmpty()) {
             if (rejectMissingCatalogItem) {
+                String safeItemName =
+                        itemName.length() > MAX_ITEM_NAME_LENGTH
+                                ? itemName.substring(0, MAX_ITEM_NAME_LENGTH)
+                                : itemName;
                 return persistAndAuditRejected(
                         idempotencyKey,
                         requestHash,
                         requester,
                         department,
                         null,
-                        itemName,
+                        safeItemName,
                         request.quantity(),
                         request.maxDeliveryDays(),
                         null,
                         RULE_CATALOG_ITEM_NOT_FOUND,
-                        "Item nao homologado no catalogo de TI: " + itemName,
+                        "Item nao homologado no catalogo de TI: " + safeItemName,
                         request,
                         now);
             }

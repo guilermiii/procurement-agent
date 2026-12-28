@@ -533,4 +533,36 @@ class OrderServiceTest {
                         eq(0),
                         eq(BigDecimal.ZERO));
     }
+
+    @Test
+    void shouldTruncateOverlongMissingItemNameWhenCreatedForAgent() {
+        String overlongItem = "x".repeat(250);
+        CreateOrderRequest req =
+                new CreateOrderRequest(
+                        "alice",
+                        "TI",
+                        overlongItem,
+                        1,
+                        null,
+                        null,
+                        "item longo",
+                        0,
+                        0,
+                        BigDecimal.ZERO);
+
+        when(idempotencyService.findAndValidate("key-long-agent", "hash-long-agent"))
+                .thenReturn(Optional.empty());
+        when(catalogItemRepository.findByNormalizedItemName(overlongItem))
+                .thenReturn(Optional.empty());
+        when(orderRepository.save(any(PurchaseOrder.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        OrderService.CreateOrderResult result =
+                orderService.createOrderForAgent("key-long-agent", req, "hash-long-agent");
+
+        assertThat(result.order().getStatus()).isEqualTo(OrderStatus.REJECTED);
+        assertThat(result.order().getRuleTriggered())
+                .isEqualTo(OrderService.RULE_CATALOG_ITEM_NOT_FOUND);
+        assertThat(result.order().getItemName()).hasSize(200);
+        assertThat(result.order().getRejectionReason()).hasSize(39 + 200);
+    }
 }

@@ -50,6 +50,7 @@ public class ProcurementTools {
 
     private static final int DEFAULT_MY_ORDERS_LIMIT = 5;
     private static final int MAX_MY_ORDERS_LIMIT = 10;
+    private static final int MAX_ORDER_QUANTITY = 10_000;
     private static final int UNIQUE_MATCH_MIN_SCORE =
             CatalogLookupService.SCORE_ALL_TOKENS_ITEM_NAME;
     private static final int SIMILAR_SOFTWARE_LIMIT = 3;
@@ -418,21 +419,19 @@ public class ProcurementTools {
             @ToolParam(description = "Justificativa curta do agente") String justification,
             ToolContext toolContext) {
         Map<String, Object> ctx = toolContext != null ? toolContext.getContext() : Map.of();
-        String idempotencyKey = (String) ctx.get(CTX_IDEMPOTENCY_KEY);
-        String requester = (String) ctx.get(CTX_REQUESTER);
-        String ctxDepartment = (String) ctx.get(CTX_DEPARTMENT);
-        String requestHash = (String) ctx.get(CTX_REQUEST_HASH);
-        AtomicBoolean guard = (AtomicBoolean) ctx.get(CTX_SUBMITTED_GUARD);
+        String idempotencyKey =
+                requireContextValue(toolContext, CTX_IDEMPOTENCY_KEY, "idempotencyKey");
+        String requester = requireContextValue(toolContext, CTX_REQUESTER, "requester");
+        String ctxDepartment = requireContextValue(toolContext, CTX_DEPARTMENT, "department");
+        String requestHash = ctx.get(CTX_REQUEST_HASH) instanceof String hash ? hash : null;
+        AtomicBoolean guard = ctx.get(CTX_SUBMITTED_GUARD) instanceof AtomicBoolean ab ? ab : null;
 
-        if (idempotencyKey == null
-                || idempotencyKey.isBlank()
-                || requester == null
-                || requester.isBlank()) {
-            throw new IllegalStateException(
-                    "ToolContext ausente: idempotencyKey e requester sao obrigatorios");
+        if (itemName == null || itemName.isBlank()) {
+            throw new IllegalArgumentException("Nome do item obrigatorio");
         }
-        if (ctxDepartment == null || ctxDepartment.isBlank()) {
-            throw new IllegalStateException("ToolContext ausente: department e obrigatorio");
+        if (quantity == null || quantity <= 0 || quantity > MAX_ORDER_QUANTITY) {
+            throw new IllegalArgumentException(
+                    "Quantidade invalida: deve estar entre 1 e " + MAX_ORDER_QUANTITY);
         }
         if (guard != null && !guard.compareAndSet(false, true)) {
             throw new IllegalStateException("submitPurchaseOrder ja foi chamada nesta requisicao");

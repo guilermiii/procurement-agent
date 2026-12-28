@@ -413,14 +413,16 @@ public class CatalogLookupService {
         String singularItemName = singularizePhrase(rawItemName);
         String singularCapabilityKey = singularizePhrase(rawCapabilityKey);
 
-        if (rawQueryNormalized.equals(rawItemName)
-                || searchQueryNormalized.equals(rawItemName)
-                || searchQueryNormalized.equals(singularItemName)) {
+        if ((!rawQueryNormalized.isEmpty() && rawQueryNormalized.equals(rawItemName))
+                || (!searchQueryNormalized.isEmpty()
+                        && (searchQueryNormalized.equals(rawItemName)
+                                || searchQueryNormalized.equals(singularItemName)))) {
             return SCORE_EXACT_ITEM_NAME;
         }
-        if (rawQueryNormalized.equals(rawCapabilityKey)
-                || searchQueryNormalized.equals(rawCapabilityKey)
-                || searchQueryNormalized.equals(singularCapabilityKey)) {
+        if ((!rawQueryNormalized.isEmpty() && rawQueryNormalized.equals(rawCapabilityKey))
+                || (!searchQueryNormalized.isEmpty()
+                        && (searchQueryNormalized.equals(rawCapabilityKey)
+                                || searchQueryNormalized.equals(singularCapabilityKey)))) {
             return SCORE_EXACT_CAPABILITY_KEY;
         }
 
