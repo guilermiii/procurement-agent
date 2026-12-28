@@ -26,15 +26,18 @@ import com.portfolio.procurement.model.PurchaseOrder;
 import com.portfolio.procurement.model.Quote;
 import com.portfolio.procurement.model.Supplier;
 import com.portfolio.procurement.model.SupplierStatus;
+import com.portfolio.procurement.observability.ProcurementMetrics;
 import com.portfolio.procurement.repository.BudgetRepository;
 import com.portfolio.procurement.repository.CatalogItemRepository;
 import com.portfolio.procurement.repository.InternalInventoryRepository;
 import com.portfolio.procurement.repository.PurchaseOrderRepository;
 import com.portfolio.procurement.repository.QuoteRepository;
 import com.portfolio.procurement.repository.SupplierRepository;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.lang.reflect.Field;
 import java.math.BigDecimal;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -45,6 +48,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.Sort;
 
 @ExtendWith(MockitoExtension.class)
 class OrderServiceTest {
@@ -365,5 +369,97 @@ class OrderServiceTest {
         assertThat(budget.getSpentBudget()).isEqualByComparingTo("150.00");
         assertThat(budget.getAvailableBudget()).isEqualByComparingTo("19850.00");
         verify(orderRepository).acquireRequesterAdvisoryLock("gui");
+    }
+
+    @Test
+    void shouldThrowIllegalArgumentBeforeComputeHashWhenRequesterOrDepartmentMissing() {
+        CreateOrderRequest missingRequester =
+                new CreateOrderRequest(null, "TI", "mouse", 1, null, null, "ok", 0, 0, null);
+        CreateOrderRequest blankDept =
+                new CreateOrderRequest("gui", "   ", "mouse", 1, null, null, "ok", 0, 0, null);
+
+        assertThatThrownBy(() -> orderService.createOrder("key-null-req", missingRequester))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Solicitante");
+        assertThatThrownBy(() -> orderService.createOrder("key-blank-dept", blankDept))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Departamento");
+        verify(idempotencyService, never()).computeHash(any());
+    }
+
+    @Test
+    void shouldRecordRejectedMetricAndUseDeterministicOrderSortAndClockOnMutations() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        ProcurementMetrics metrics = new ProcurementMetrics(registry);
+        OrderService instrumented =
+                new OrderService(
+                        orderRepository,
+                        supplierRepository,
+                        budgetRepository,
+                        quoteRepository,
+                        catalogItemRepository,
+                        inventoryRepository,
+                        policyService,
+                        idempotencyService,
+                        auditService,
+                        fixedClock,
+                        Duration.ofHours(24),
+                        metrics);
+
+        CreateOrderRequest nonTi =
+                new CreateOrderRequest("ana", "RH", "mouse", 1, null, null, "ok", 0, 0, null);
+        when(idempotencyService.computeHash(nonTi)).thenReturn("hash-rh");
+        when(idempotencyService.findAndValidate("key-rh", "hash-rh")).thenReturn(Optional.empty());
+        when(orderRepository.save(any(PurchaseOrder.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        instrumented.createOrder("key-rh", nonTi);
+
+        assertThat(
+                        registry.find(ProcurementMetrics.ORDERS_REJECTED)
+                                .tag("rule", "DEPARTMENT_NOT_ALLOWED")
+                                .counter()
+                                .count())
+                .isEqualTo(1.0);
+
+        instrumented.findAll();
+        verify(orderRepository).findAll(Sort.by(Sort.Direction.DESC, "createdAt", "id"));
+
+        OffsetDateTime fixedNow = OffsetDateTime.now(fixedClock);
+        PurchaseOrder po =
+                new PurchaseOrder(
+                        "k-clock",
+                        "alice",
+                        "TI",
+                        1L,
+                        "Monitor",
+                        1,
+                        null,
+                        1L,
+                        new BigDecimal("1000.00"),
+                        new BigDecimal("1000.00"),
+                        ExpenseType.OPEX,
+                        OrderStatus.PENDING_APPROVAL,
+                        "MANAGER_APPROVAL_UP_TO_5000",
+                        null,
+                        fixedNow.minusHours(1));
+        po.markBudgetState(BudgetState.RESERVED, fixedNow);
+        assertThat(po.getUpdatedAt()).isEqualTo(fixedNow);
+        po.recordDecisionBy("bob", ApproverRole.IT_MANAGER, fixedNow);
+        assertThat(po.getUpdatedAt()).isEqualTo(fixedNow);
+        po.markApproved(fixedNow);
+        assertThat(po.getUpdatedAt()).isEqualTo(fixedNow);
+    }
+
+    @Test
+    void shouldAllowNullIdentityFieldsInAgentOrderRequestValidation() {
+        try (var factory = jakarta.validation.Validation.buildDefaultValidatorFactory()) {
+            var validator = factory.getValidator();
+            var valid =
+                    new com.portfolio.procurement.dto.AgentOrderRequest(
+                            null, "Preciso de 1 monitor");
+            var invalid = new com.portfolio.procurement.dto.AgentOrderRequest(null, "   ");
+            assertThat(validator.validate(valid)).isEmpty();
+            assertThat(validator.validate(invalid)).hasSize(1);
+        }
     }
 }

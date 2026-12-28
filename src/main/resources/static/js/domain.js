@@ -9,7 +9,8 @@ const ORDER_STATUS_LABELS = {
   DENIED: { label: "Negado", tone: "danger" },
   APPROVAL_DENIED: { label: "Aprovação negada", tone: "danger" },
   CANCELLED: { label: "Cancelado", tone: "neutral" },
-  EXPIRED: { label: "Expirado", tone: "neutral" },
+  EXPIRED: { label: "Expirado", tone: "warn" },
+  AGENT_TELEMETRY: { label: "Telemetria do agente", tone: "neutral" },
   DRAFT: { label: "Rascunho", tone: "neutral" },
 };
 
@@ -170,7 +171,6 @@ function extractRoles(payload) {
   addNormalizedRoles(payload?.roles, roles);
   addNormalizedRoles(payload?.scope, roles);
   addNormalizedRoles(payload?.scp, roles);
-  addNormalizedRoles(payload?.role, roles);
   return Array.from(roles);
 }
 
@@ -201,11 +201,7 @@ export function decodeJwtSession(token) {
     const roles = extractRoles(payload);
     const sub = typeof payload.sub === "string" && payload.sub.trim() ? payload.sub.trim() : "-";
     const departmentId =
-      typeof payload.department_id === "string" && payload.department_id.trim()
-        ? payload.department_id.trim()
-        : typeof payload.department === "string" && payload.department.trim()
-          ? payload.department.trim()
-          : "-";
+      typeof payload.department_id === "string" && payload.department_id.trim() ? payload.department_id.trim() : "-";
     return {
       validFormat: true,
       sub,

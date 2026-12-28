@@ -17,20 +17,48 @@ export function newIdempotencyKey() {
   if (globalThis.crypto?.randomUUID) {
     return globalThis.crypto.randomUUID();
   }
-  return `req-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  if (globalThis.crypto?.getRandomValues) {
+    const bytes = new Uint8Array(16);
+    globalThis.crypto.getRandomValues(bytes);
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    return `req-${hex}`;
+  }
+  return `req-${Date.now()}-${performance.now().toString(16).replace(".", "")}`;
 }
 
 async function request(path, options = {}) {
-  const headers = new Headers(options.headers || {});
+  const { timeoutMs = 30_000, ...fetchOptions } = options;
+  const headers = new Headers(fetchOptions.headers || {});
   const token = getToken();
   if (token) {
     headers.set("Authorization", `Bearer ${token}`);
   }
-  if (options.body !== undefined && !headers.has("Content-Type")) {
+  if (fetchOptions.body !== undefined && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
 
-  const res = await fetch(path, { ...options, headers });
+  const controller = new AbortController();
+  const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  let res;
+  try {
+    res = await fetch(path, { ...fetchOptions, headers, signal: controller.signal });
+  } catch (err) {
+    if (err?.name === "AbortError") {
+      const timeoutErr = new Error("Tempo limite da requisição excedido.");
+      timeoutErr.status = 408;
+      timeoutErr.payload = null;
+      timeoutErr.ruleTriggered = null;
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+
+  if (res.status === 204) {
+    return null;
+  }
+
   const contentType = res.headers.get("content-type") || "";
   const isJson = contentType.includes("json");
   const payload = isJson ? await res.json().catch(() => null) : await res.text().catch(() => "");
@@ -61,13 +89,15 @@ export const api = {
       method: "POST",
       headers: { "Idempotency-Key": idempotencyKey },
       body: JSON.stringify(body),
+      timeoutMs: 60_000,
     }),
   decideApproval: (orderId, body) =>
     request(`/api/approvals/${encodeURIComponent(orderId)}/decision`, {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  listBudgets: () => request("/api/budgets"),
+  listBudgets: (department) =>
+    request(department ? `/api/budgets?department=${encodeURIComponent(department)}` : "/api/budgets"),
   listInventory: () => request("/api/inventory"),
   listAudit: () => request("/api/audit"),
   listOrderAudit: (orderId) => request(`/api/audit/orders/${encodeURIComponent(orderId)}`),

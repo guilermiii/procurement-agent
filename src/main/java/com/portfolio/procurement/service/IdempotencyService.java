@@ -66,8 +66,21 @@ public class IdempotencyService {
     }
 
     public String computeAgentHash(String requester, String message) {
+        return computeAgentHash(requester, PolicyService.ALLOWED_DEPARTMENT, message);
+    }
+
+    public String computeAgentHash(String requester, String department, String message) {
+        String normalizedDept =
+                department != null && !department.isBlank()
+                        ? department.trim().toUpperCase()
+                        : PolicyService.ALLOWED_DEPARTMENT;
         String canonical =
-                String.join("|", "AGENT", requester.trim().toLowerCase(), message.trim());
+                String.join(
+                        "|",
+                        "AGENT",
+                        requester.trim().toLowerCase(),
+                        normalizedDept,
+                        message.trim());
         return sha256(canonical);
     }
 

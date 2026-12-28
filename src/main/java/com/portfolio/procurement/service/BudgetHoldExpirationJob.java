@@ -83,14 +83,20 @@ public class BudgetHoldExpirationJob {
         }
 
         for (PurchaseOrder order : expiredOrders) {
+            String department =
+                    order.getDepartment() != null && !order.getDepartment().isBlank()
+                            ? order.getDepartment().trim()
+                            : PolicyService.ALLOWED_DEPARTMENT;
             Budget budget =
                     budgetRepository
                             .findByDepartmentAndExpenseTypeForUpdate(
-                                    PolicyService.ALLOWED_DEPARTMENT, order.getExpenseType())
+                                    department, order.getExpenseType())
                             .orElseThrow(
                                     () ->
                                             new ResourceNotFoundException(
-                                                    "Orcamento do departamento TI/"
+                                                    "Orcamento do departamento "
+                                                            + department
+                                                            + "/"
                                                             + order.getExpenseType()
                                                             + " nao encontrado"));
 

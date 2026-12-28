@@ -13,6 +13,7 @@ import org.springframework.stereotype.Component;
 public class ProcurementMetrics {
 
     public static final String ORDERS_CREATED = "procurement.orders.created";
+    public static final String ORDERS_REJECTED = "procurement.orders.rejected";
     public static final String BUDGET_HOLDS_EXPIRED = "procurement.budget_holds.expired";
     public static final String APPROVALS_DECISIONS = "procurement.approvals.decisions";
     public static final String AGENT_LLM_TOKENS = "procurement.agent.llm.tokens";
@@ -55,6 +56,18 @@ public class ProcurementMetrics {
                 .description("Total de pedidos de compra criados")
                 .tag("status", status != null ? status.name() : "UNKNOWN")
                 .tag("expense_type", expenseType != null ? expenseType.name() : "NONE")
+                .register(meterRegistry)
+                .increment();
+    }
+
+    public void recordOrderRejected(String ruleTriggered) {
+        Counter.builder(ORDERS_REJECTED)
+                .description("Total de pedidos rejeitados por regra de negocio")
+                .tag(
+                        "rule",
+                        ruleTriggered != null && !ruleTriggered.isBlank()
+                                ? ruleTriggered.trim()
+                                : "UNKNOWN")
                 .register(meterRegistry)
                 .increment();
     }

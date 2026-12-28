@@ -83,4 +83,14 @@ class IdempotencyServiceTest {
                 .isInstanceOf(ConflictException.class)
                 .hasMessageContaining("payload diferente");
     }
+
+    @Test
+    void shouldProduceDifferentAgentHashWhenDepartmentDiffers() {
+        String tiHash = idempotencyService.computeAgentHash("gui", "TI", "1 monitor");
+        String rhHash = idempotencyService.computeAgentHash("gui", "RH", "1 monitor");
+
+        assertThat(tiHash)
+                .isEqualTo(idempotencyService.computeAgentHash("gui", "1 monitor"))
+                .isNotEqualTo(rhHash);
+    }
 }

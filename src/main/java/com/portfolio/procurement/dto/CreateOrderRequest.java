@@ -8,8 +8,8 @@ import jakarta.validation.constraints.PositiveOrZero;
 import java.math.BigDecimal;
 
 public record CreateOrderRequest(
-        @NotBlank String requester,
-        @NotBlank String department,
+        String requester,
+        String department,
         @NotBlank String itemName,
         @NotNull @Positive @Max(10000) Integer quantity,
         Long supplierId,
