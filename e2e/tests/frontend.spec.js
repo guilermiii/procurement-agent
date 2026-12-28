@@ -201,8 +201,17 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(banner).toHaveClass(/hidden/);
   });
 
-  test("6b. Approvals view handles 422 SOD_VIOLATION and renders untrusted text safely", async ({ page }) => {
+  test("6b. Approvals master-detail inbox handles inline approval, SoD warning, Hold TTL, and XSS safely", async ({
+    page,
+  }) => {
     const xssItem = '<img src=x onerror="window.__xss=1">Notebook';
+    const holdExpiresAt = new Date(Date.now() + 12 * 3600 * 1000).toISOString();
+    let dialogOpened = false;
+    page.on("dialog", async (dialog) => {
+      dialogOpened = true;
+      await dialog.dismiss();
+    });
+
     await page.route("**/api/orders", (route) =>
       route.fulfill({
         status: 200,
@@ -212,8 +221,26 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
             id: 77,
             itemName: xssItem,
             requester: "joao",
+            department: "TI",
+            quantity: 1,
+            expenseType: "CAPEX",
             totalAmount: 4500,
             requiredApproverRole: "IT_DIRECTOR",
+            ruleTriggered: "DIRECTOR_APPROVAL_UP_TO_25000",
+            holdExpiresAt,
+            status: "PENDING_APPROVAL",
+          },
+          {
+            id: 78,
+            itemName: "Monitor 27",
+            requester: "ana",
+            department: "TI",
+            quantity: 2,
+            expenseType: "OPEX",
+            totalAmount: 2400,
+            requiredApproverRole: "IT_MANAGER",
+            ruleTriggered: "MANAGER_APPROVAL_UP_TO_5000",
+            holdExpiresAt: null,
             status: "PENDING_APPROVAL",
           },
         ]),
@@ -232,17 +259,40 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       }),
     );
 
-    page.on("dialog", (dialog) => dialog.accept("aprovando"));
     await page.goto("/#approvals");
+    await connectSession(page, SAMPLE_JWT);
+
+    await expect(page.locator("#approvals-badge")).toBeVisible();
+    await expect(page.locator("#approvals-badge")).toHaveText("2");
     await expect(page.locator("body")).toContainText("Diretor de TI");
     await expect(page.locator("body")).toContainText("Aguardando aprovação");
+    await expect(page.locator("body")).toContainText("CAPEX");
+    await expect(page.locator("body")).toContainText("Hold expira em");
+    await expect(page.locator("body")).toContainText("Aviso prévio de SoD");
     expect(await page.evaluate(() => Boolean(window.__xss))).toBe(false);
 
+    // Inline approval without window.prompt()
     await page.getByRole("button", { name: "Aprovar" }).click();
+    await expect(page.locator("#inline-approve-reason")).toBeVisible();
+    await page.getByRole("button", { name: "Confirmar aprovação" }).click();
+    expect(dialogOpened).toBe(false);
+
     const banner = page.locator("#banner");
     await expect(banner).toBeVisible();
     await expect(banner).toHaveAttribute("role", "alert");
     await expect(banner).toContainText("SOD_VIOLATION");
+
+    // Keyboard shortcuts J/K, R, Esc and quick chips
+    await page.keyboard.press("j");
+    await expect(page.locator(".detail-title")).toContainText("Monitor 27");
+    await page.keyboard.press("k");
+    await expect(page.locator(".detail-title")).toContainText("Notebook");
+    await page.keyboard.press("r");
+    await expect(page.locator("#inline-reject-reason")).toBeVisible();
+    await page.getByRole("button", { name: "Fora do orçamento" }).click();
+    await expect(page.locator("#inline-reject-reason")).toHaveValue("Fora do orçamento");
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#inline-reject-reason")).toBeHidden();
   });
 
   test("7. Resources view handles partial failure (budgets ok, inventory 500)", async ({ page }) => {

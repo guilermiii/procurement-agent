@@ -50,7 +50,7 @@ If the Plane MCP server is not connected or returns an auth/connection error, st
    - **Title:** concise imperative outcome (e.g., `Implement CAPEX/OPEX split and Budget Hold`).
    - **Description:** user/business value, linked spec section, in-scope summary, and explicit out-of-scope note.
    - **Acceptance Criteria:** verifiable checklist including unit + E2E/integration test coverage (and evals when AI prompts/tools change).
-   - **Metadata:** priority (`urgent`, `high`, `medium`, `low`), relevant labels (e.g., `feature`, `slice`, `backend`, `evals`), and state (`Backlog` or `Todo`).
+   - **Metadata:** priority (`urgent`, `high`, `medium`, `low`), relevant domain labels (e.g., `feature`, `slice`, `backend`, `frontend`, `security`, `ci`, `evals`), **mandatory** estimation labels — one `complexity:{low|medium|high}` and one `difficulty:{easy|medium|hard}` — and state (`Backlog` or `Todo`).
 3. Link slice issues as sub-issues or module members in dependency order.
 
 #### B. Triage & Prioritize Backlog
