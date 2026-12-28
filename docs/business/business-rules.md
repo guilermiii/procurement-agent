@@ -1,15 +1,28 @@
-# Regras de Negócio — IT Procurement Agent (V2)
+# Regras de Negócio — IT Procurement Agent
 
-> **Fonte de verdade operacional:** implementadas de forma 100% determinística em `PolicyService` e `OrderService`.  
-> **Referência completa:** [docs/it-procurement-spec.md](../it-procurement-spec.md)
+> **Fonte de verdade operacional:** implementadas de forma 100% determinística em `PolicyService`, `OrderService`, `BudgetHoldExpirationJob`, `MasterDataAdminService` e `SecurityConfig`.  
+> **Referências arquiteturais:** [ADR-0001](../adr/0001-minimalist-frontend-stack.md) · [ADR-0002](../adr/0002-backend-stack-and-architecture.md) · [Especificação histórica V2](../it-procurement-spec.md)
 
 ---
 
-## Ordem Determinística de Precedência
+## Segurança, Identidade e Autorização (OAuth2/JWT)
+
+- **RN-00 (Autenticação Stateless e Identidade Vinculada ao Token):**
+  - Todos os endpoints `/api/**` exigem JWT válido (`401 Unauthorized` em `ProblemDetail` se ausente, inválido ou expirado). Apenas assets estáticos da UI (`/`, `/index.html`, `/styles.css`, `/js/**`) e probes `/actuator/health`, `/actuator/health/liveness`, `/actuator/health/readiness` são públicos.
+  - `requester`, `department`, `approver` e `approverRole` são extraídos **exclusivamente** do JWT (`sub`, `department_id` e `roles`/`scope`/`scp`) via `JwtClaimExtractor` — nunca confiados ao body JSON ou ao LLM.
+  - Aprovação humana (`POST /api/approvals/{orderId}/decision`) exige `ROLE_IT_MANAGER` ou `ROLE_IT_DIRECTOR` (`403 Forbidden` para outros papéis).
+  - Endpoints `/actuator/prometheus` e `/actuator/info` exigem `ROLE_OPS` ou `ROLE_ADMIN`.
+  - Mutações administrativas de cadastros mestres (`POST`/`PATCH` em `/api/suppliers/**` e `/api/catalog/**`) exigem `ROLE_IT_DIRECTOR` ou `ROLE_ADMIN`; leituras `GET` são liberadas a qualquer usuário autenticado.
+
+---
+
+## Ordem Determinística de Precedência na Criação de Pedidos
 
 ### Fase 1 — Pré-Cotação (sem lock de orçamento)
 1. **RN-01 (Departamento):** apenas `TI` (case-insensitive) é permitido. Outros departamentos → `REJECTED` (`DEPARTMENT_NOT_ALLOWED`, sem lookup no catálogo).
-2. **RN-02 (Catálogo & *Shadow IT*):** item é buscado em `catalog_items` por `LOWER(TRIM(item_name))`. Se `sanctioned = false` → `REJECTED` (`SHADOW_IT_UNSANCTIONED_TOOL`) listando alternativas homologadas da mesma `capability_key`.
+2. **RN-02 (Catálogo & *Shadow IT*):** item é buscado em `catalog_items` por `LOWER(TRIM(item_name))`.
+   - Item inexistente: `POST /api/orders` retorna `404 Not Found`; quando invocado pela tool do agente, persiste/retorna `REJECTED` (`CATALOG_ITEM_NOT_FOUND`).
+   - Se `sanctioned = false` → `REJECTED` (`SHADOW_IT_UNSANCTIONED_TOOL`) listando alternativas homologadas da mesma `capability_key`.
 3. **RN-03 (Estoque Interno / Pool SaaS):** soma `SUM(available_quantity)` em `internal_inventory` (`HARDWARE_STOCK` para hardware/periféricos; `SAAS_LICENSE_POOL` para SaaS). Se `SUM >= quantity` → `REJECTED` (`INTERNAL_STOCK_OR_LICENSE_AVAILABLE`) listando os `source_reference`.
 
 ### Fase 2 — Fornecedor, Cotação, Preço e Locks Financeiros
@@ -24,28 +37,51 @@
 8. **RN-08 (TCV Determinístico):** `ONE_TIME` / `ANNUAL` = `unit_price * quantity`; `MONTHLY` = `unit_price * 12 * quantity`.
 9. **RN-09 (Classificação Contábil):** `HARDWARE` com `unit_price >= R$ 1.200,00` → `CAPEX`; demais casos → `OPEX`.
 
-### Locks, Orçamento, Alçada e *Anti-Split PO* (Janela 24h)
+### Locks, Teto, Orçamento, Alçada e *Anti-Split PO* (Janela 24h)
 10. **Locks Ordenados:** `pg_advisory_xact_lock(hashtext(LOWER(TRIM(requester))))` → `Budget(TI, expense_type) FOR UPDATE`.
-11. **RN-10 (Orçamentos & *Budget Hold*):** buckets independentes `(TI, CAPEX)` e `(TI, OPEX)` com invariante `total_budget = available_budget + reserved_budget + spent_budget`.
-    - `APPROVED` automático: `available -> spent` (`budget_state = DEBITED`).
-    - `PENDING_APPROVAL`: `available -> reserved` (`budget_state = RESERVED`).
-    - Decisão humana (`FOR NO KEY UPDATE` na PO antes do `FOR UPDATE` no budget): aprovar move `reserved -> spent` (`DEBITED`); rejeitar move `reserved -> available` (`RELEASED`).
-    - Sem saldo disponível → `REJECTED` (`INSUFFICIENT_BUDGET`).
-12. **RN-11 & RN-12 (Alçada Multinível + *Anti-Split PO* Monotônico 24h):**
+11. **RN-10, RN-11 & RN-12 (Ordem exata em `PolicyService.evaluateWithDoA`):**
     - `totalAmount > R$ 25.000,00` → `REJECTED` (`EXCEEDS_MAX_LIMIT`)
     - `cumulative24h > R$ 25.000,00` → `REJECTED` (`ANTI_SPLIT_24H_MAX_LIMIT_EXCEEDED`)
+    - `totalAmount > availableBudget` → `REJECTED` (`INSUFFICIENT_BUDGET`)
     - `totalAmount > R$ 5.000,00` → `PENDING_APPROVAL` / `IT_DIRECTOR` (`DIRECTOR_APPROVAL_UP_TO_25000`)
     - `cumulative24h > R$ 5.000,00` → `PENDING_APPROVAL` / `IT_DIRECTOR` (`ANTI_SPLIT_24H_DIRECTOR_THRESHOLD_EXCEEDED`)
     - `totalAmount > R$ 500,00` → `PENDING_APPROVAL` / `IT_MANAGER` (`MANAGER_APPROVAL_UP_TO_5000`)
     - `quantity > 1` → `PENDING_APPROVAL` / `IT_MANAGER` (`MULTIPLE_UNITS_REQUIRE_APPROVAL`)
     - `cumulative24h > R$ 500,00` → `PENDING_APPROVAL` / `IT_MANAGER` (`ANTI_SPLIT_24H_THRESHOLD_EXCEEDED`)
     - Caso contrário → `APPROVED` (`AUTO_APPROVAL_UP_TO_500`).
+12. **Efeitos no Orçamento (`CAPEX` / `OPEX`) & *Budget Hold*:** buckets independentes `(TI, CAPEX)` e `(TI, OPEX)` com invariante `total_budget = available_budget + reserved_budget + spent_budget`.
+    - `APPROVED` automático: `available -> spent` (`budget_state = DEBITED`, `hold_expires_at = NULL`).
+    - `PENDING_APPROVAL`: `available -> reserved` (`budget_state = RESERVED`, `hold_expires_at = now + procurement.budget-hold.ttl`, default `PT24H`).
+    - Decisão humana (`FOR NO KEY UPDATE` na PO antes do `FOR UPDATE` no budget): aprovar move `reserved -> spent` (`DEBITED`); rejeitar move `reserved -> available` (`RELEASED`).
 
 ---
 
-## Governança Transversal
+## Ciclo de Vida de Expiração de *Budget Hold* (TTL)
+
+- **RN-17 (Expiração Automática de Reserva):**
+  - `BudgetHoldExpirationJob` executa periodicamente via `@Scheduled` (`procurement.budget-hold.sweep-interval`, default `PT5M`; habilitado por `procurement.budget-hold.enabled=true`; lote `batch-size=50`).
+  - Seleciona pedidos `PENDING_APPROVAL` com `budget_state = RESERVED` e `hold_expires_at <= now` usando `FOR UPDATE SKIP LOCKED`, trava o `Budget` correspondente (`FOR UPDATE`), libera `reserved -> available` (`budget_state = RELEASED`), marca `status = REJECTED`, `rule_triggered = BUDGET_HOLD_EXPIRED`, `rejection_reason = 'Budget hold expired after TTL'`, registra `audit_logs` (`decision = EXPIRED`, `requester = system:budget-hold-expiration`) e incrementa `procurement.budget_holds.expired`.
+  - Em `OrderService.decideApproval`, pedidos já expirados (`BUDGET_HOLD_EXPIRED`) ou com `hold_expires_at <= now` aguardando varredura retornam **`409 Conflict`**.
+
+---
+
+## Gestão de Cadastros Mestres (Fornecedores, Catálogo e Cotações)
+
+- **RN-18 (Governança RBAC em `MasterDataAdminService`):**
+  - Leitura (`GET /api/catalog`, `GET /api/suppliers`, `GET /api/suppliers/{id}/quotes`) disponível para qualquer usuário autenticado; `annualTcv` e `infosecEligible` são sempre calculados no backend (`Clock` UTC).
+  - Escrita (`POST`/`PATCH`) restrita a `ROLE_IT_DIRECTOR` ou `ROLE_ADMIN`, sem exposição de `DELETE` físico.
+  - Duplicidade de fornecedor (`findByNameIgnoreCase`), item de catálogo (`uk_catalog_items_lower_name`) ou par fornecedor+item em cotação retorna **`409 Conflict`**.
+  - Validações sintáticas nos DTOs (`@NotBlank`, `@Positive`, `@PositiveOrZero`, `@Digits`) retornam **`400 Bad Request`**; validações de domínio no serviço retornam **`422 Unprocessable Entity`** (`INVALID_SUPPLIER_NAME`, `INVALID_QUOTE_PRICE`, `INVALID_DELIVERY_DAYS`).
+  - Recursos inexistentes retornam **`404 Not Found`**.
+
+---
+
+## Agente de IA (`ProcurementAgent`) e Governança Transversal
 
 - **RN-13 (*SoD*):** solicitante nunca pode aprovar/rejeitar o próprio pedido (`APPROVAL_DENIED` / `SOD_VIOLATION`, HTTP `422`, `noRollbackFor`).
 - **RN-14 (Hierarquia de Cargo):** `IT_DIRECTOR > IT_MANAGER`. `IT_MANAGER` tentando decidir pedido de `IT_DIRECTOR` → `APPROVAL_DENIED` / `INSUFFICIENT_APPROVER_ROLE`, HTTP `422`.
-- **RN-15 (Idempotência):** `Idempotency-Key` + `SHA-256` canônico (`AGENT|` e `ORDER|`). Mesmo hash → `200 OK`; payload divergente → `409 Conflict`.
-- **RN-16 (Auditoria):** toda decisão grava em `audit_logs` com tokens e custo estimado em USD.
+- **RN-15 (Idempotência):** `Idempotency-Key` + `SHA-256` canônico (`AGENT|` e `ORDER|`). Mesmo hash → `200 OK`; payload divergente → `409 Conflict`. Comparação em tempo constante (`MessageDigest.isEqual`).
+- **RN-16 (Auditoria & Telemetria):** toda decisão (automática, humana, negada por SoD/cargo ou expirada por TTL) grava em `audit_logs` com tokens e custo estimado em USD; o agente também registra evento `AGENT_TELEMETRY` quando cria/rejeita PO.
+- **RN-19 (Fronteira *untrusted* e Fallbacks do Agente):**
+  - Sem PO persistida, o agente **nunca** pode retornar `APPROVED` ou `PENDING_APPROVAL` — apenas `REJECTED` (`AGENT_REJECTED`) ou `NEEDS_CLARIFICATION`.
+  - Se o LLM deixar de chamar `submitPurchaseOrder`, `ProcurementAgent` aplica fallbacks determinísticos para **Shadow IT** (`sanctioned = false` citado por nome inteiro na mensagem) e para **estoque interno / pool SaaS** (quando departamento é `TI` e a mensagem contém verbo de compra + quantidade explícita com saldo suficiente).
