@@ -4,17 +4,22 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.portfolio.procurement.agent.tools.ProcurementTools;
 import com.portfolio.procurement.dto.AgentOrderResponse;
+import com.portfolio.procurement.dto.CreateOrderRequest;
+import com.portfolio.procurement.model.CatalogItem;
 import com.portfolio.procurement.model.IdempotencyKeyRecord;
 import com.portfolio.procurement.model.OrderStatus;
 import com.portfolio.procurement.model.PurchaseOrder;
+import com.portfolio.procurement.repository.CatalogItemRepository;
 import com.portfolio.procurement.repository.PurchaseOrderRepository;
 import com.portfolio.procurement.service.AuditService;
 import com.portfolio.procurement.service.IdempotencyService;
+import com.portfolio.procurement.service.OrderService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Component;
@@ -22,6 +27,7 @@ import org.springframework.stereotype.Component;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -38,6 +44,8 @@ public class ProcurementAgent {
     private final AuditService auditService;
     private final PurchaseOrderRepository orderRepository;
     private final IdempotencyService idempotencyService;
+    private final CatalogItemRepository catalogItemRepository;
+    private final OrderService orderService;
     private final ObjectMapper objectMapper;
     private final String systemPrompt;
 
@@ -49,12 +57,29 @@ public class ProcurementAgent {
             PurchaseOrderRepository orderRepository,
             IdempotencyService idempotencyService,
             ObjectMapper objectMapper) {
+        this(chatClientBuilder, procurementTools, costTracker, auditService,
+                orderRepository, idempotencyService, null, null, objectMapper);
+    }
+
+    @Autowired
+    public ProcurementAgent(
+            ChatClient.Builder chatClientBuilder,
+            ProcurementTools procurementTools,
+            CostTracker costTracker,
+            AuditService auditService,
+            PurchaseOrderRepository orderRepository,
+            IdempotencyService idempotencyService,
+            CatalogItemRepository catalogItemRepository,
+            OrderService orderService,
+            ObjectMapper objectMapper) {
         this.chatClient = chatClientBuilder.build();
         this.procurementTools = procurementTools;
         this.costTracker = costTracker;
         this.auditService = auditService;
         this.orderRepository = orderRepository;
         this.idempotencyService = idempotencyService;
+        this.catalogItemRepository = catalogItemRepository;
+        this.orderService = orderService;
         this.objectMapper = objectMapper;
         this.systemPrompt = loadSystemPrompt();
     }
@@ -105,6 +130,35 @@ public class ProcurementAgent {
 
         // Fonte unica de verdade: deriva status/valores exclusivamente da entidade PurchaseOrder persistida
         Optional<PurchaseOrder> createdOrder = orderRepository.findByIdempotencyKey(idempotencyKey);
+        if (createdOrder.isEmpty() && catalogItemRepository != null && orderService != null
+                && message != null && !message.isBlank()) {
+            // Fallback deterministico para Shadow IT: garante SHADOW_IT_UNSANCTIONED_TOOL mesmo se o LLM recusar apenas em texto livre
+            String normalizedMessage = message.toLowerCase(Locale.ROOT);
+            Optional<CatalogItem> unsanctionedItem = catalogItemRepository.findAll().stream()
+                    .filter(item -> !item.isSanctioned())
+                    .filter(item -> item.getItemName() != null
+                            && normalizedMessage.contains(item.getItemName().toLowerCase(Locale.ROOT)))
+                    .findFirst();
+            if (unsanctionedItem.isPresent()) {
+                CatalogItem shadowItem = unsanctionedItem.get();
+                String dept = department != null ? department.trim() : "TI";
+                CreateOrderRequest fallbackOrder = new CreateOrderRequest(
+                        requester.trim(),
+                        dept,
+                        shadowItem.getItemName(),
+                        1,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null);
+                PurchaseOrder po = orderService.createOrder(idempotencyKey, fallbackOrder).order();
+                createdOrder = Optional.of(po);
+                log.info("Deterministic Shadow IT fallback triggered idempotencyKey={} item={} poId={}",
+                        idempotencyKey, shadowItem.getItemName(), po.getId());
+            }
+        }
         if (createdOrder.isPresent()) {
             PurchaseOrder po = createdOrder.get();
             AgentOrderResponse agentResponse = new AgentOrderResponse(
