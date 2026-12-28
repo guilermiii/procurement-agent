@@ -23,11 +23,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 @AutoConfigureMockMvc
 @Testcontainers
 @ActiveProfiles("test")
-@TestPropertySource(
-        properties = {
-            "procurement.security.enabled=true",
-            "procurement.security.jwt.secret=" + TestJwtHelper.TEST_SECRET
-        })
+@TestPropertySource(properties = {"procurement.security.jwt.secret=" + TestJwtHelper.TEST_SECRET})
 class FrontendStaticAssetsTest {
 
     @Container @ServiceConnection
@@ -46,6 +42,8 @@ class FrontendStaticAssetsTest {
         mockMvc.perform(get("/styles.css")).andExpect(status().isOk());
 
         mockMvc.perform(get("/js/api.js")).andExpect(status().isOk());
+
+        mockMvc.perform(get("/js/domain.js")).andExpect(status().isOk());
 
         mockMvc.perform(get("/js/views.js")).andExpect(status().isOk());
 

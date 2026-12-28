@@ -34,7 +34,6 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 @ActiveProfiles("test")
 @TestPropertySource(
         properties = {
-            "procurement.security.enabled=true",
             "procurement.security.jwt.secret=" + TestJwtHelper.TEST_SECRET,
             "management.otlp.tracing.enabled=false",
             "management.prometheus.metrics.export.enabled=true"
@@ -132,7 +131,7 @@ class ObservabilityIntegrationTest {
                                 .content(body))
                 .andExpect(status().isCreated());
 
-        costTracker.estimateCostUsd(500, 100);
+        costTracker.estimateAndRecordCostUsd(500, 100);
         budgetHoldExpirationJob.expireDueHolds();
 
         assertThat(counterValue("procurement.orders.created")).isGreaterThan(beforeOrders);

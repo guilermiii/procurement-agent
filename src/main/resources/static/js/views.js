@@ -2,6 +2,7 @@ import { api, getToken, newIdempotencyKey } from "./api.js";
 import {
   decodeJwtSession,
   describeApproverRole,
+  describeBudgetState,
   describeExpenseType,
   describeInventoryType,
   describeOrderStatus,
@@ -27,6 +28,39 @@ function el(tag, attrs = {}, children = []) {
 function formatMoney(val) {
   if (val === null || val === undefined || Number.isNaN(Number(val))) return "-";
   return Number(val).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+}
+
+function formatUsd(val) {
+  if (val === null || val === undefined || Number.isNaN(Number(val))) return "-";
+  return `$${Number(val).toFixed(6)}`;
+}
+
+function formatDateTime(val) {
+  if (!val) return "-";
+  const ms = Date.parse(val);
+  if (Number.isNaN(ms)) return "-";
+  return new Date(ms).toLocaleString("pt-BR");
+}
+
+function notificationTypeForStatus(status) {
+  const code = String(status || "").toUpperCase();
+  if (code === "REJECTED" || code === "DENIED" || code === "APPROVAL_DENIED") return "error";
+  if (code === "NEEDS_CLARIFICATION") return "warn";
+  return "ok";
+}
+
+function sessionIdentityNote(session) {
+  if (session?.validFormat && session.sub !== "-") {
+    const dept = session.departmentId && session.departmentId !== "-" ? session.departmentId : "padrão do token";
+    return el("p", {
+      class: "session-derived-note",
+      text: `Identidade (derivada do JWT): ${session.sub} · Depto: ${dept}`,
+    });
+  }
+  return el("p", {
+    class: "session-derived-note",
+    text: "Solicitante e departamento são definidos automaticamente pela sessão JWT no servidor.",
+  });
 }
 
 function statusBadge(status) {
@@ -90,7 +124,7 @@ function buildTable(headers, rows) {
     el(
       "tr",
       {},
-      headers.map((h) => el("th", { text: h })),
+      headers.map((h) => el("th", { scope: "col", text: h })),
     ),
   ]);
   const tbody = el("tbody", {}, rows);
@@ -102,19 +136,17 @@ function emptyRow(colspan, text) {
 }
 
 export async function renderOrdersView(root, notify, onOpenSession, options = {}) {
+  const isActive = options.isActive || (() => true);
   root.replaceChildren();
+  const session = decodeJwtSession(getToken());
+  const derivedRequester = session?.validFormat && session.sub !== "-" ? session.sub : null;
+  const derivedDepartment = session?.validFormat && session.departmentId !== "-" ? session.departmentId : null;
   const resultBox = el("div", { class: "card hidden" });
+  const detailBox = el("div", { class: "card hidden order-detail-panel" });
 
   // Direct order form
   const directForm = el("form", {}, [
-    el("div", { class: "field" }, [
-      el("label", { for: "direct-requester", text: "Solicitante" }),
-      el("input", { id: "direct-requester", name: "requester", required: true, placeholder: "ex: ana.silva" }),
-    ]),
-    el("div", { class: "field" }, [
-      el("label", { for: "direct-department", text: "Departamento" }),
-      el("input", { id: "direct-department", name: "department", required: true, placeholder: "ex: TI" }),
-    ]),
+    sessionIdentityNote(session),
     el("div", { class: "field" }, [
       el("label", { for: "direct-item", text: "Item" }),
       el("input", { id: "direct-item", name: "itemName", required: true, placeholder: "ex: Notebook Dell" }),
@@ -151,21 +183,31 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
   directForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     const btn = directForm.querySelector("button[type=submit]");
+    const originalText = btn.textContent;
     btn.disabled = true;
+    btn.textContent = "Enviando...";
     try {
       const fd = new FormData(directForm);
       const body = {
-        requester: String(fd.get("requester") || "").trim(),
-        department: String(fd.get("department") || "").trim(),
+        requester: derivedRequester,
+        department: derivedDepartment,
         itemName: String(fd.get("itemName") || "").trim(),
         quantity: Number(fd.get("quantity")),
         supplierId: fd.get("supplierId") ? Number(fd.get("supplierId")) : null,
         maxDeliveryDays: fd.get("maxDeliveryDays") ? Number(fd.get("maxDeliveryDays")) : null,
       };
       const order = await api.createOrder(body, directKey);
+      if (!isActive()) return;
       const statusDesc = describeOrderStatus(order.status);
       const ruleDesc = describeRuleTriggered(order.ruleTriggered);
-      notify(`Pedido #${order.id} processado (${statusDesc.label}).`, "ok");
+      const bannerType = notificationTypeForStatus(order.status);
+      notify(
+        order.status === "REJECTED" && order.rejectionReason
+          ? `Pedido #${order.id} rejeitado: ${order.rejectionReason}`
+          : `Pedido #${order.id} processado (${statusDesc.label}).`,
+        bannerType,
+        order.status === "REJECTED" ? { ruleTriggered: order.ruleTriggered } : {},
+      );
       resultBox.classList.remove("hidden");
       resultBox.replaceChildren(
         el("h2", { text: `Resultado do pedido #${order.id}` }),
@@ -176,23 +218,26 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
           ` · Regra: ${ruleDesc.label}`,
         ]),
         ruleDesc.code ? el("p", { class: "code-hint", text: `Código: ${ruleDesc.code}` }) : null,
+        order.rejectionReason ? el("p", { class: "muted", text: `Motivo: ${order.rejectionReason}` }) : null,
       );
-      directForm.reset();
+      if (order.status !== "REJECTED") {
+        directForm.reset();
+      }
       directKey = newIdempotencyKey();
-      await loadOrdersTable();
+      await loadOrdersTable({ isPostSubmitReload: true });
     } catch (err) {
-      notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
+      if (isActive()) {
+        notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
+      }
     } finally {
       btn.disabled = false;
+      btn.textContent = originalText;
     }
   });
 
   // Agent order form
   const agentForm = el("form", {}, [
-    el("div", { class: "field" }, [
-      el("label", { for: "agent-requester", text: "Solicitante" }),
-      el("input", { id: "agent-requester", name: "requester", required: true, placeholder: "ex: ana.silva" }),
-    ]),
+    sessionIdentityNote(session),
     el("div", { class: "field" }, [
       el("label", { for: "agent-message", text: "Pedido em linguagem natural" }),
       el("textarea", {
@@ -212,40 +257,57 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
   agentForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     const btn = agentForm.querySelector("button[type=submit]");
+    const originalText = btn.textContent;
     btn.disabled = true;
+    btn.textContent = "Enviando...";
     try {
       const fd = new FormData(agentForm);
       const resp = await api.createAgentOrder(
         {
-          requester: String(fd.get("requester") || "").trim(),
+          requester: derivedRequester,
           message: String(fd.get("message") || "").trim(),
         },
         agentKey,
       );
+      if (!isActive()) return;
       const statusDesc = describeOrderStatus(resp.status);
       const ruleDesc = describeRuleTriggered(resp.ruleTriggered);
-      notify(`Agente respondeu: ${statusDesc.label}.`, "ok");
+      const bannerType = notificationTypeForStatus(resp.status);
+      notify(
+        `Agente respondeu: ${statusDesc.label}.`,
+        bannerType,
+        bannerType === "error" ? { ruleTriggered: resp.ruleTriggered } : {},
+      );
+      const titleText =
+        resp.purchaseOrderId != null
+          ? `Resposta do agente (Pedido #${resp.purchaseOrderId})`
+          : "Resposta do agente (Sem pedido gerado)";
       resultBox.classList.remove("hidden");
       resultBox.replaceChildren(
-        el("h2", { text: `Resposta do agente (Pedido #${resp.purchaseOrderId ?? "-"})` }),
+        el("h2", { text: titleText }),
         el("p", {}, [
           "Status: ",
           statusBadge(resp.status),
           el("span", {
             class: "num",
-            text: ` · Total: ${formatMoney(resp.totalAmount)} · Tokens: ${(resp.promptTokens || 0) + (resp.completionTokens || 0)}`,
+            text: ` · Total: ${formatMoney(resp.totalAmount)} · Tokens: ${(resp.promptTokens || 0) + (resp.completionTokens || 0)} · Custo: ${formatUsd(resp.estimatedCostUsd)}`,
           }),
         ]),
         ruleDesc.code ? el("p", { class: "code-hint", text: `Regra: ${ruleDesc.label} (${ruleDesc.code})` }) : null,
         el("p", { class: "muted", text: resp.justification || "" }),
       );
-      agentForm.reset();
+      if (resp.status !== "REJECTED" && resp.status !== "NEEDS_CLARIFICATION") {
+        agentForm.reset();
+      }
       agentKey = newIdempotencyKey();
-      await loadOrdersTable();
+      await loadOrdersTable({ isPostSubmitReload: true });
     } catch (err) {
-      notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
+      if (isActive()) {
+        notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
+      }
     } finally {
       btn.disabled = false;
+      btn.textContent = originalText;
     }
   });
 
@@ -255,17 +317,111 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
   ]);
 
   const listContainer = el("div", { class: "card" });
+  let detailSeq = 0;
+  let tableSeq = 0;
 
-  async function loadOrdersTable() {
+  function makeDetailCloseBtn() {
+    return el("button", {
+      type: "button",
+      class: "btn-icon",
+      "aria-label": "Fechar detalhe do pedido",
+      text: "×",
+      onclick: () => {
+        detailSeq += 1;
+        detailBox.classList.add("hidden");
+      },
+    });
+  }
+
+  async function openOrderDetail(orderId) {
+    const seq = ++detailSeq;
+    const closeBtn = makeDetailCloseBtn();
+    detailBox.classList.remove("hidden");
+    detailBox.replaceChildren(
+      el("div", { class: "card-header" }, [el("h2", { text: `Detalhe do pedido #${orderId}` }), closeBtn]),
+      skeletonLoader(),
+    );
+    closeBtn.focus();
+    try {
+      const order = await api.getOrder(orderId);
+      if (!isActive() || seq !== detailSeq) return;
+      const ruleDesc = describeRuleTriggered(order.ruleTriggered);
+      const expenseDesc = describeExpenseType(order.expenseType);
+      const budgetDesc = describeBudgetState(order.budgetState);
+      const reqRoleDesc = describeApproverRole(order.requiredApproverRole);
+      const appRoleDesc = describeApproverRole(order.approvedRole);
+
+      const gridItems = [
+        ["Solicitante", order.requester || "-"],
+        ["Departamento", order.department || "-"],
+        ["Item", order.itemName || "-"],
+        ["Quantidade", `${order.quantity ?? "-"}`],
+        ["Preço unitário", formatMoney(order.unitPrice)],
+        ["Valor total", formatMoney(order.totalAmount)],
+        ["Classificação", expenseDesc.code ? `${expenseDesc.label} (${expenseDesc.code})` : "-"],
+        ["Orçamento", budgetDesc.code ? `${budgetDesc.label} (${budgetDesc.code})` : "-"],
+        ["Fornecedor ID", order.supplierId != null ? `#${order.supplierId}` : "-"],
+        ["Alçada exigida", reqRoleDesc.code ? `${reqRoleDesc.label} (${reqRoleDesc.code})` : "-"],
+        ["Decidido por", order.approvedBy || "-"],
+        ["Papel decisor", appRoleDesc.code ? `${appRoleDesc.label} (${appRoleDesc.code})` : "-"],
+        ["Regra", ruleDesc.code ? `${ruleDesc.label} (${ruleDesc.code})` : "-"],
+        ["Hold expira em", formatDateTime(order.holdExpiresAt)],
+        ["Criado em", formatDateTime(order.createdAt)],
+        ["Atualizado em", formatDateTime(order.updatedAt)],
+      ];
+
+      const loadedCloseBtn = makeDetailCloseBtn();
+      detailBox.replaceChildren(
+        el("div", { class: "card-header" }, [
+          el("div", { class: "order-detail-title-row" }, [
+            el("h2", { text: `Detalhe do pedido #${order.id}` }),
+            statusBadge(order.status),
+          ]),
+          loadedCloseBtn,
+        ]),
+        el(
+          "div",
+          { class: "detail-grid" },
+          gridItems.map(([label, value]) =>
+            el("div", {}, [
+              el("div", { class: "detail-field-label", text: label }),
+              el("div", { class: "detail-field-value num", text: value }),
+            ]),
+          ),
+        ),
+        order.rejectionReason
+          ? el("p", { class: "muted", text: `Motivo / Observação: ${order.rejectionReason}` })
+          : null,
+      );
+      loadedCloseBtn.focus();
+    } catch (err) {
+      if (!isActive() || seq !== detailSeq) return;
+      const errCloseBtn = makeDetailCloseBtn();
+      detailBox.replaceChildren(
+        el("div", { class: "card-header" }, [el("h2", { text: `Detalhe do pedido #${orderId}` }), errCloseBtn]),
+        errorOrAuthBlock(err, onOpenSession),
+      );
+      errCloseBtn.focus();
+    }
+  }
+
+  async function loadOrdersTable({ isPostSubmitReload = false } = {}) {
+    const seq = ++tableSeq;
     listContainer.replaceChildren(
       el("div", { class: "card-header" }, [
         el("h2", { text: "Pedidos" }),
-        el("button", { class: "btn btn-secondary", text: "Atualizar", onclick: loadOrdersTable }),
+        el("button", {
+          type: "button",
+          class: "btn btn-secondary",
+          text: "Atualizar",
+          onclick: () => loadOrdersTable(),
+        }),
       ]),
       skeletonLoader(),
     );
     try {
       const orders = await api.listOrders();
+      if (!isActive() || seq !== tableSeq) return;
       if (typeof options.onPendingCountChange === "function") {
         const pendingCount = orders.filter((o) => String(o.status || "").includes("PENDING")).length;
         options.onPendingCountChange(pendingCount);
@@ -280,25 +436,53 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
               el("td", { text: o.department || "-" }),
               el("td", {}, [statusBadge(o.status)]),
               ruleCell(o.ruleTriggered),
+              el("td", {}, [
+                el("button", {
+                  type: "button",
+                  class: "btn btn-secondary",
+                  text: "Ver detalhe",
+                  onclick: () => openOrderDetail(o.id),
+                }),
+              ]),
             ]),
           )
-        : [emptyRow(7, "Nenhum pedido encontrado.")];
+        : [emptyRow(8, "Nenhum pedido encontrado.")];
       listContainer.replaceChildren(
         el("div", { class: "card-header" }, [
           el("h2", { text: `Pedidos (${orders.length})` }),
-          el("button", { class: "btn btn-secondary", text: "Atualizar", onclick: loadOrdersTable }),
+          el("button", {
+            type: "button",
+            class: "btn btn-secondary",
+            text: "Atualizar",
+            onclick: () => loadOrdersTable(),
+          }),
         ]),
-        buildTable(["ID", "Item", "Qtd", "Total", "Depto", "Status", "Regra"], rows),
+        buildTable(["ID", "Item", "Qtd", "Total", "Depto", "Status", "Regra", "Ações"], rows),
       );
     } catch (err) {
+      if (!isActive() || seq !== tableSeq) return;
       if (typeof options.onPendingCountChange === "function") {
         options.onPendingCountChange(0);
       }
-      listContainer.replaceChildren(el("h2", { text: "Pedidos" }), errorOrAuthBlock(err, onOpenSession));
+      if (isPostSubmitReload) {
+        notify(`Pedido processado, mas falhou ao atualizar a lista: ${err.message}`, "warn");
+      }
+      listContainer.replaceChildren(
+        el("div", { class: "card-header" }, [
+          el("h2", { text: "Pedidos" }),
+          el("button", {
+            type: "button",
+            class: "btn btn-secondary",
+            text: "Atualizar",
+            onclick: () => loadOrdersTable(),
+          }),
+        ]),
+        errorOrAuthBlock(err, onOpenSession),
+      );
     }
   }
 
-  root.append(formsGrid, resultBox, listContainer);
+  root.append(formsGrid, resultBox, detailBox, listContainer);
   await loadOrdersTable();
 }
 
@@ -372,7 +556,7 @@ function getApprovalWarnings(order, session) {
 let activeApprovalsKeyHandler = null;
 let activeApprovalsTimer = null;
 
-function cleanupApprovalsListeners() {
+export function cleanupApprovalsListeners() {
   if (activeApprovalsKeyHandler) {
     document.removeEventListener("keydown", activeApprovalsKeyHandler);
     activeApprovalsKeyHandler = null;
@@ -384,6 +568,7 @@ function cleanupApprovalsListeners() {
 }
 
 export async function renderApprovalsView(root, notify, onOpenSession, options = {}) {
+  const isActive = options.isActive || (() => true);
   cleanupApprovalsListeners();
 
   root.replaceChildren();
@@ -478,6 +663,7 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
     let succeeded = false;
     try {
       const updated = await api.decideApproval(order.id, { approved, reason: cleanReason });
+      if (!isActive()) return;
       const statusDesc = describeOrderStatus(updated.status);
       notify(`Pedido #${order.id} atualizado para ${statusDesc.label}.`, "ok");
       decisionMode = null;
@@ -486,9 +672,10 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
       succeeded = true;
       await load();
     } catch (err) {
+      if (!isActive()) return;
       notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
     } finally {
-      if (!succeeded) {
+      if (!succeeded && isActive()) {
         submitting = false;
         renderInbox();
         const activeInput = wrapper.querySelector(
@@ -800,6 +987,7 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
     );
     try {
       const orders = await api.listOrders();
+      if (!isActive()) return;
       pending = orders.filter((o) => String(o.status || "").includes("PENDING"));
       notifyPendingCount(pending.length);
       if (!pending.some((o) => o.id === selectedId)) {
@@ -807,10 +995,14 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
       }
       renderInbox();
     } catch (err) {
+      if (!isActive()) return;
       notifyPendingCount(0);
       wrapper.replaceChildren(
         el("div", { class: "card" }, [
-          el("h2", { text: "Aprovações pendentes" }),
+          el("div", { class: "card-header" }, [
+            el("h2", { text: "Aprovações pendentes" }),
+            el("button", { type: "button", class: "btn btn-secondary", text: "Atualizar", onclick: load }),
+          ]),
           errorOrAuthBlock(err, onOpenSession),
         ]),
       );
@@ -863,112 +1055,195 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
   await load();
 }
 
-export async function renderResourcesView(root, _notify, onOpenSession) {
+export async function renderResourcesView(root, _notify, onOpenSession, options = {}) {
+  const isActive = options.isActive || (() => true);
   root.replaceChildren();
-  const budgetsCard = el("div", { class: "card" }, [el("h2", { text: "Orçamento" }), skeletonLoader()]);
-  const inventoryCard = el("div", { class: "card" }, [el("h2", { text: "Estoque interno" }), skeletonLoader()]);
+  const budgetsCard = el("div", { class: "card" });
+  const inventoryCard = el("div", { class: "card" });
   root.append(budgetsCard, inventoryCard);
+  let resourcesSeq = 0;
 
-  const [budgetsRes, invRes] = await Promise.allSettled([api.listBudgets(), api.listInventory()]);
-
-  if (budgetsRes.status === "fulfilled") {
-    const items = budgetsRes.value;
-    const rows = items.length
-      ? items.map((b) =>
-          el("tr", {}, [
-            el("td", { text: b.department }),
-            el("td", {}, [labelWithCode(describeExpenseType(b.expenseType))]),
-            el("td", { class: "num", text: formatMoney(b.totalBudget) }),
-            el("td", { class: "num", text: formatMoney(b.reservedBudget) }),
-            el("td", { class: "num", text: formatMoney(b.spentBudget) }),
-            el("td", { class: "num", text: formatMoney(b.availableBudget) }),
-          ]),
-        )
-      : [emptyRow(6, "Nenhum orçamento cadastrado.")];
+  async function loadAll() {
+    const seq = ++resourcesSeq;
+    const session = decodeJwtSession(getToken());
+    const department = session?.validFormat && session.departmentId !== "-" ? session.departmentId : undefined;
     budgetsCard.replaceChildren(
-      el("h2", { text: `Orçamento (${items.length})` }),
-      buildTable(["Departamento", "Tipo", "Total", "Reservado", "Gasto", "Disponível"], rows),
+      el("div", { class: "card-header" }, [
+        el("h2", { text: "Orçamento" }),
+        el("button", { type: "button", class: "btn btn-secondary", text: "Atualizar", onclick: loadAll }),
+      ]),
+      skeletonLoader(),
     );
-  } else {
-    budgetsCard.replaceChildren(el("h2", { text: "Orçamento" }), errorOrAuthBlock(budgetsRes.reason, onOpenSession));
+    inventoryCard.replaceChildren(
+      el("div", { class: "card-header" }, [
+        el("h2", { text: "Estoque interno" }),
+        el("button", { type: "button", class: "btn btn-secondary", text: "Atualizar", onclick: loadAll }),
+      ]),
+      skeletonLoader(),
+    );
+
+    const [budgetsRes, invRes] = await Promise.allSettled([api.listBudgets(department), api.listInventory()]);
+    if (!isActive() || seq !== resourcesSeq) return;
+
+    if (budgetsRes.status === "fulfilled") {
+      const items = budgetsRes.value;
+      const rows = items.length
+        ? items.map((b) =>
+            el("tr", {}, [
+              el("td", { text: b.department }),
+              el("td", {}, [labelWithCode(describeExpenseType(b.expenseType))]),
+              el("td", { class: "num", text: formatMoney(b.totalBudget) }),
+              el("td", { class: "num", text: formatMoney(b.reservedBudget) }),
+              el("td", { class: "num", text: formatMoney(b.spentBudget) }),
+              el("td", { class: "num", text: formatMoney(b.availableBudget) }),
+            ]),
+          )
+        : [emptyRow(6, "Nenhum orçamento cadastrado.")];
+      budgetsCard.replaceChildren(
+        el("div", { class: "card-header" }, [
+          el("h2", { text: `Orçamento (${items.length})` }),
+          el("button", { type: "button", class: "btn btn-secondary", text: "Atualizar", onclick: loadAll }),
+        ]),
+        buildTable(["Departamento", "Tipo", "Total", "Reservado", "Gasto", "Disponível"], rows),
+      );
+    } else {
+      budgetsCard.replaceChildren(
+        el("div", { class: "card-header" }, [
+          el("h2", { text: "Orçamento" }),
+          el("button", { type: "button", class: "btn btn-secondary", text: "Atualizar", onclick: loadAll }),
+        ]),
+        errorOrAuthBlock(budgetsRes.reason, onOpenSession),
+      );
+    }
+
+    if (invRes.status === "fulfilled") {
+      const items = invRes.value;
+      const rows = items.length
+        ? items.map((i) =>
+            el("tr", {}, [
+              el("td", { class: "mono num", text: `#${i.id}` }),
+              el("td", { text: i.capabilityKey || "-" }),
+              el("td", {}, [labelWithCode(describeInventoryType(i.inventoryType))]),
+              el("td", { class: "num", text: `${i.availableQuantity ?? 0}` }),
+              el("td", { class: "muted", text: i.sourceReference || "-" }),
+            ]),
+          )
+        : [emptyRow(5, "Nenhum item em estoque interno.")];
+      inventoryCard.replaceChildren(
+        el("div", { class: "card-header" }, [
+          el("h2", { text: `Estoque interno (${items.length})` }),
+          el("button", { type: "button", class: "btn btn-secondary", text: "Atualizar", onclick: loadAll }),
+        ]),
+        buildTable(["ID", "Chave", "Tipo", "Qtd disponível", "Origem"], rows),
+      );
+    } else {
+      inventoryCard.replaceChildren(
+        el("div", { class: "card-header" }, [
+          el("h2", { text: "Estoque interno" }),
+          el("button", { type: "button", class: "btn btn-secondary", text: "Atualizar", onclick: loadAll }),
+        ]),
+        errorOrAuthBlock(invRes.reason, onOpenSession),
+      );
+    }
   }
 
-  if (invRes.status === "fulfilled") {
-    const items = invRes.value;
-    const rows = items.length
-      ? items.map((i) =>
-          el("tr", {}, [
-            el("td", { class: "mono num", text: `#${i.id}` }),
-            el("td", { text: i.capabilityKey || "-" }),
-            el("td", {}, [labelWithCode(describeInventoryType(i.inventoryType))]),
-            el("td", { class: "num", text: `${i.availableQuantity ?? 0}` }),
-            el("td", { class: "muted", text: i.sourceReference || "-" }),
-          ]),
-        )
-      : [emptyRow(5, "Nenhum item em estoque interno.")];
-    inventoryCard.replaceChildren(
-      el("h2", { text: `Estoque interno (${items.length})` }),
-      buildTable(["ID", "Chave", "Tipo", "Qtd disponível", "Origem"], rows),
-    );
-  } else {
-    inventoryCard.replaceChildren(
-      el("h2", { text: "Estoque interno" }),
-      errorOrAuthBlock(invRes.reason, onOpenSession),
-    );
-  }
+  await loadAll();
 }
 
-export async function renderAuditView(root, notify, onOpenSession) {
+export async function renderAuditView(root, notify, onOpenSession, options = {}) {
+  const isActive = options.isActive || (() => true);
   root.replaceChildren();
-  const filterInput = el("input", { type: "number", min: 1, placeholder: "Filtrar por ID do pedido" });
-  filterInput.style.width = "210px";
-  const card = el("div", { class: "card" });
+
+  let currentOrderId = "";
+  let auditSeq = 0;
+  const titleEl = el("h2", { text: "Trilha de auditoria" });
+  const filterInput = el("input", {
+    type: "number",
+    min: 1,
+    step: 1,
+    class: "audit-filter-input",
+    placeholder: "Filtrar por ID do pedido",
+    "aria-label": "Filtrar por ID do pedido",
+  });
+  const filterForm = el("form", { class: "audit-filter-form" }, [
+    filterInput,
+    el("button", { type: "submit", class: "btn btn-secondary", text: "Filtrar" }),
+    el("button", {
+      type: "button",
+      class: "btn btn-secondary",
+      text: "Limpar",
+      onclick: () => {
+        filterInput.value = "";
+        currentOrderId = "";
+        load("");
+      },
+    }),
+    el("button", {
+      type: "button",
+      class: "btn btn-secondary",
+      text: "Atualizar",
+      onclick: () => load(currentOrderId),
+    }),
+  ]);
+  filterForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const raw = filterInput.value.trim();
+    if (!raw) {
+      currentOrderId = "";
+      load("");
+      return;
+    }
+    if (!/^[1-9]\d*$/.test(raw)) {
+      notify("Informe um ID de pedido inteiro positivo.", "error");
+      filterInput.focus();
+      return;
+    }
+    currentOrderId = raw;
+    load(currentOrderId);
+  });
+
+  const bodyContainer = el("div", {});
+  const card = el("div", { class: "card" }, [
+    el("div", { class: "card-header" }, [titleEl, filterForm]),
+    bodyContainer,
+  ]);
   root.append(card);
 
   async function load(orderId = "") {
-    card.replaceChildren(el("h2", { text: "Trilha de auditoria" }), skeletonLoader());
+    const seq = ++auditSeq;
+    titleEl.textContent = "Trilha de auditoria";
+    bodyContainer.replaceChildren(skeletonLoader());
     try {
       const logs = orderId ? await api.listOrderAudit(orderId) : await api.listAudit();
+      if (!isActive() || seq !== auditSeq) return;
+      titleEl.textContent = `Trilha de auditoria (${logs.length})`;
       const rows = logs.length
         ? logs.map((l) =>
             el("tr", {}, [
               el("td", { class: "mono num", text: `#${l.id}` }),
               el("td", { class: "mono num", text: l.purchaseOrderId ? `#${l.purchaseOrderId}` : "-" }),
+              el("td", { class: "num", text: formatDateTime(l.createdAt) }),
               el("td", { text: l.requester || "-" }),
               el("td", {}, [statusBadge(l.decision)]),
               ruleCell(l.ruleTriggered),
+              el("td", { class: "muted", text: l.agentJustification || "-" }),
               el("td", { class: "num", text: `${(l.promptTokens || 0) + (l.completionTokens || 0)}` }),
-              el("td", {
-                class: "mono num",
-                text: l.estimatedCostUsd != null ? `$${Number(l.estimatedCostUsd).toFixed(5)}` : "-",
-              }),
+              el("td", { class: "mono num", text: l.estimatedCostUsd != null ? formatUsd(l.estimatedCostUsd) : "-" }),
             ]),
           )
-        : [emptyRow(7, "Nenhum registro de auditoria encontrado.")];
-      const headerActions = el("div", { class: "actions" }, [
-        filterInput,
-        el("button", { class: "btn btn-secondary", text: "Filtrar", onclick: () => load(filterInput.value.trim()) }),
-        el("button", {
-          class: "btn btn-secondary",
-          text: "Limpar",
-          onclick: () => {
-            filterInput.value = "";
-            load("");
-          },
-        }),
-      ]);
-      card.replaceChildren(
-        el("div", { class: "card-header" }, [
-          el("h2", { text: `Trilha de auditoria (${logs.length})` }),
-          headerActions,
-        ]),
-        buildTable(["ID", "Pedido", "Solicitante", "Decisão", "Regra", "Tokens", "Custo (USD)"], rows),
+        : [emptyRow(9, "Nenhum registro de auditoria encontrado.")];
+      bodyContainer.replaceChildren(
+        buildTable(
+          ["ID", "Pedido", "Data/Hora", "Solicitante", "Decisão", "Regra", "Justificativa", "Tokens", "Custo (USD)"],
+          rows,
+        ),
       );
     } catch (err) {
+      if (!isActive() || seq !== auditSeq) return;
       if (err?.status !== 401) {
         notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
       }
-      card.replaceChildren(el("h2", { text: "Trilha de auditoria" }), errorOrAuthBlock(err, onOpenSession));
+      bodyContainer.replaceChildren(errorOrAuthBlock(err, onOpenSession));
     }
   }
 

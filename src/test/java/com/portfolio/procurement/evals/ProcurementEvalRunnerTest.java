@@ -1,7 +1,5 @@
 package com.portfolio.procurement.evals;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.portfolio.procurement.agent.ProcurementAgent;
@@ -15,6 +13,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
@@ -106,6 +105,7 @@ class ProcurementEvalRunnerTest {
                         "%-12s | %-5s | %-7s | %-6s | %-13s | %-11s",
                         "Categoria", "Total", "Acertos", "Taxa", "Tokens medios", "Custo medio"));
 
+        SoftAssertions softly = new SoftAssertions();
         for (var mapEntry : byCategory.entrySet()) {
             String category = mapEntry.getKey();
             List<EvalResult> results = mapEntry.getValue();
@@ -133,11 +133,11 @@ class ProcurementEvalRunnerTest {
                             category, total, passedCount, accuracy, avgTokens, avgCost));
 
             if ("borda".equalsIgnoreCase(category) || "adversarial".equalsIgnoreCase(category)) {
-                assertThat(accuracy)
+                softly.assertThat(accuracy)
                         .as("Categoria %s exige 100%% de acerto", category)
                         .isEqualTo(100.0);
             } else {
-                assertThat(accuracy)
+                softly.assertThat(accuracy)
                         .as("Categoria %s exige >= 80%% de acerto", category)
                         .isGreaterThanOrEqualTo(80.0);
             }
@@ -147,5 +147,6 @@ class ProcurementEvalRunnerTest {
             log.warn("Falhas encontradas:");
             failures.forEach(log::warn);
         }
+        softly.assertAll();
     }
 }

@@ -221,9 +221,13 @@ public class PurchaseOrder {
     }
 
     public void recordDecisionBy(String approver, ApproverRole role) {
+        recordDecisionBy(approver, role, OffsetDateTime.now());
+    }
+
+    public void recordDecisionBy(String approver, ApproverRole role, OffsetDateTime now) {
         this.approvedBy = approver;
         this.approvedRole = role;
-        this.updatedAt = OffsetDateTime.now();
+        this.updatedAt = now;
     }
 
     public String getRuleTriggered() {
@@ -243,25 +247,41 @@ public class PurchaseOrder {
     }
 
     public void markApproved() {
+        markApproved(OffsetDateTime.now());
+    }
+
+    public void markApproved(OffsetDateTime now) {
         this.status = OrderStatus.APPROVED;
         this.rejectionReason = null;
-        this.updatedAt = OffsetDateTime.now();
+        this.updatedAt = now;
     }
 
     public void markRejected(String reason) {
+        markRejected(reason, OffsetDateTime.now());
+    }
+
+    public void markRejected(String reason, OffsetDateTime now) {
         this.status = OrderStatus.REJECTED;
         this.rejectionReason = reason;
-        this.updatedAt = OffsetDateTime.now();
+        this.updatedAt = now;
     }
 
     public void markBudgetState(BudgetState state) {
+        markBudgetState(state, OffsetDateTime.now());
+    }
+
+    public void markBudgetState(BudgetState state, OffsetDateTime now) {
         this.budgetState = state;
-        this.updatedAt = OffsetDateTime.now();
+        this.updatedAt = now;
     }
 
     public void markBudgetDebited() {
+        markBudgetDebited(OffsetDateTime.now());
+    }
+
+    public void markBudgetDebited(OffsetDateTime now) {
         this.budgetState = BudgetState.DEBITED;
-        this.updatedAt = OffsetDateTime.now();
+        this.updatedAt = now;
     }
 
     public OffsetDateTime getHoldExpiresAt() {

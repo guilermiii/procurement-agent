@@ -34,6 +34,7 @@ import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -146,6 +147,16 @@ public class OrderService {
     @Transactional
     public CreateOrderResult createOrder(
             String idempotencyKey, CreateOrderRequest request, String overrideRequestHash) {
+        if (request.requester() == null || request.requester().isBlank()) {
+            throw new IllegalArgumentException("Solicitante obrigatorio");
+        }
+        if (request.department() == null || request.department().isBlank()) {
+            throw new IllegalArgumentException("Departamento obrigatorio");
+        }
+        String requester = request.requester().trim();
+        String department = request.department().trim();
+        String itemName = request.itemName().trim();
+
         String requestHash =
                 overrideRequestHash != null
                         ? overrideRequestHash
@@ -164,9 +175,6 @@ public class OrderService {
             return new CreateOrderResult(found, false);
         }
 
-        String requester = request.requester().trim();
-        String department = request.department().trim();
-        String itemName = request.itemName().trim();
         OffsetDateTime now = OffsetDateTime.now(clock);
         LocalDate todayUtc = LocalDate.now(clock);
 
@@ -431,11 +439,11 @@ public class OrderService {
         if (decision.status() == OrderStatus.APPROVED) {
             budget.debitAuto(totalAmount);
             budgetRepository.save(budget);
-            order.markBudgetState(BudgetState.DEBITED);
+            order.markBudgetState(BudgetState.DEBITED, now);
         } else if (decision.status() == OrderStatus.PENDING_APPROVAL) {
             budget.reserve(totalAmount);
             budgetRepository.save(budget);
-            order.markBudgetState(BudgetState.RESERVED);
+            order.markBudgetState(BudgetState.RESERVED, now);
             order.setHoldExpiresAt(now.plus(holdTtl));
         }
 
@@ -470,6 +478,9 @@ public class OrderService {
                 request.estimatedCostUsd() != null ? request.estimatedCostUsd() : BigDecimal.ZERO);
 
         metrics.recordOrderCreated(saved.getStatus(), saved.getExpenseType());
+        if (saved.getStatus() == OrderStatus.REJECTED) {
+            metrics.recordOrderRejected(decision.ruleTriggered());
+        }
         return new CreateOrderResult(saved, true);
     }
 
@@ -568,6 +579,7 @@ public class OrderService {
                 request.estimatedCostUsd() != null ? request.estimatedCostUsd() : BigDecimal.ZERO);
 
         metrics.recordOrderCreated(saved.getStatus(), saved.getExpenseType());
+        metrics.recordOrderRejected(ruleTriggered);
         return new CreateOrderResult(saved, true);
     }
 
@@ -639,26 +651,32 @@ public class OrderService {
                     "Cargo " + request.approverRole() + " insuficiente; pedido exige IT_DIRECTOR");
         }
 
+        String orderDepartment =
+                order.getDepartment() != null && !order.getDepartment().isBlank()
+                        ? order.getDepartment().trim()
+                        : PolicyService.ALLOWED_DEPARTMENT;
         Budget budget =
                 budgetRepository
                         .findByDepartmentAndExpenseTypeForUpdate(
-                                PolicyService.ALLOWED_DEPARTMENT, order.getExpenseType())
+                                orderDepartment, order.getExpenseType())
                         .orElseThrow(
                                 () ->
                                         new ResourceNotFoundException(
-                                                "Orcamento do departamento TI/"
+                                                "Orcamento do departamento "
+                                                        + orderDepartment
+                                                        + "/"
                                                         + order.getExpenseType()
                                                         + " nao encontrado"));
 
-        order.recordDecisionBy(approver, request.approverRole());
+        order.recordDecisionBy(approver, request.approverRole(), now);
 
         if (request.approved()) {
             if (order.getBudgetState() == BudgetState.RESERVED) {
                 budget.commitReservation(order.getTotalAmount());
                 budgetRepository.save(budget);
-                order.markBudgetState(BudgetState.DEBITED);
+                order.markBudgetState(BudgetState.DEBITED, now);
             }
-            order.markApproved();
+            order.markApproved(now);
             PurchaseOrder saved = orderRepository.save(order);
             auditService.record(
                     saved.getId(),
@@ -677,13 +695,13 @@ public class OrderService {
         if (order.getBudgetState() == BudgetState.RESERVED) {
             budget.releaseReservation(order.getTotalAmount());
             budgetRepository.save(budget);
-            order.markBudgetState(BudgetState.RELEASED);
+            order.markBudgetState(BudgetState.RELEASED, now);
         }
         String reason =
                 (request.reason() != null && !request.reason().isBlank())
                         ? request.reason()
                         : "Rejeitado na aprovacao humana";
-        order.markRejected(reason);
+        order.markRejected(reason, now);
         PurchaseOrder saved = orderRepository.save(order);
         auditService.record(
                 saved.getId(),
@@ -708,6 +726,6 @@ public class OrderService {
 
     @Transactional(readOnly = true)
     public List<PurchaseOrder> findAll() {
-        return orderRepository.findAll();
+        return orderRepository.findAll(Sort.by(Sort.Direction.DESC, "createdAt", "id"));
     }
 }
