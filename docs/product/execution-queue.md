@@ -7,11 +7,9 @@
 
 ---
 
-## 1. `Conversational Agent V1` (`Todo`)
+## 1. `Conversational Agent V1` (`Concluído`)
 
-| Ordem | ID | Título | Dependência direta | `complexity` / `difficulty` | Paralelizável? |
-| :---: | :--- | :--- | :--- | :--- | :--- |
-| 1 | **PROCU-33** | `[V1 Slice 4] Evolve AI Assistant tab into guided chat UI with cards and deterministic quick replies` | `PROCU-40` *(concluída)* | `medium` / `medium` | **Sim** *(com mocks Playwright)* |
+*(Todas as slices do V1 — `PROCU-30`, `PROCU-31`, `PROCU-39`, `PROCU-32`, `PROCU-40` e `PROCU-33` — foram concluídas.)*
 
 ### Por que esta ordem?
 - **Princípio:** `ferramentas/contratos` → `guarda de intenção e escopo` → `banco/persistência` → `concorrência/replay/TTL` → `interface`.
