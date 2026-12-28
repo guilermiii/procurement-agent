@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 import com.portfolio.procurement.agent.tools.ProcurementTools;
 import com.portfolio.procurement.agent.tools.TurnContextCollector;
 import com.portfolio.procurement.dto.CatalogLookupResponse;
+import com.portfolio.procurement.model.AgentResponseMode;
 import com.portfolio.procurement.model.BillingCycle;
 import com.portfolio.procurement.model.Budget;
 import com.portfolio.procurement.model.CatalogItem;
@@ -651,5 +652,32 @@ class ProcurementToolsTest {
                         "monitor", new ToolContext(Map.of()));
         assertThat(result.found()).isFalse();
         assertThat(result.suggestedItems()).containsExactly(monitor24, monitor27);
+    }
+
+    @Test
+    void shouldFailClosedInSubmitPurchaseOrderWhenResponseModeIsQuery() {
+        ToolContext queryCtx =
+                new ToolContext(
+                        Map.of(
+                                ProcurementTools.CTX_RESPONSE_MODE,
+                                AgentResponseMode.QUERY,
+                                ProcurementTools.CTX_IDEMPOTENCY_KEY,
+                                "key-q",
+                                ProcurementTools.CTX_REQUESTER,
+                                "gui",
+                                ProcurementTools.CTX_DEPARTMENT,
+                                "TI",
+                                ProcurementTools.CTX_REQUEST_HASH,
+                                "hash-q",
+                                ProcurementTools.CTX_SUBMITTED_GUARD,
+                                new AtomicBoolean(false)));
+
+        assertThatThrownBy(
+                        () ->
+                                procurementTools.submitPurchaseOrder(
+                                        "mouse sem fio", 1, null, null, "consulta", queryCtx))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("QUERY");
+        verifyNoInteractions(orderService);
     }
 }

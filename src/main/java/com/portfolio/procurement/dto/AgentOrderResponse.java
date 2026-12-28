@@ -1,12 +1,20 @@
 package com.portfolio.procurement.dto;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonProperty;
+import com.portfolio.procurement.agent.tools.ProcurementTools;
+import com.portfolio.procurement.model.AgentResponseMode;
 import com.portfolio.procurement.model.ApproverRole;
 import com.portfolio.procurement.model.ExpenseType;
 import com.portfolio.procurement.model.OrderStatus;
 import java.math.BigDecimal;
+import java.util.List;
 
+@JsonIgnoreProperties(ignoreUnknown = true)
 public record AgentOrderResponse(
         String idempotencyKey,
+        AgentResponseMode responseMode,
         Long purchaseOrderId,
         OrderStatus status,
         ExpenseType expenseType,
@@ -14,6 +22,95 @@ public record AgentOrderResponse(
         ApproverRole requiredApproverRole,
         String ruleTriggered,
         String justification,
+        List<QuickReplyOption> quickReplies,
+        List<CatalogLookupResponse> catalogOptions,
+        List<ProcurementTools.OrderSummary> orderSummaries,
+        List<ProcurementTools.BudgetSummary> budgetSummaries,
         int promptTokens,
         int completionTokens,
-        BigDecimal estimatedCostUsd) {}
+        BigDecimal estimatedCostUsd) {
+
+    @JsonCreator
+    public AgentOrderResponse(
+            @JsonProperty("idempotencyKey") String idempotencyKey,
+            @JsonProperty("responseMode") AgentResponseMode responseMode,
+            @JsonProperty("purchaseOrderId") Long purchaseOrderId,
+            @JsonProperty("status") OrderStatus status,
+            @JsonProperty("expenseType") ExpenseType expenseType,
+            @JsonProperty("totalAmount") BigDecimal totalAmount,
+            @JsonProperty("requiredApproverRole") ApproverRole requiredApproverRole,
+            @JsonProperty("ruleTriggered") String ruleTriggered,
+            @JsonProperty("justification") String justification,
+            @JsonProperty("quickReplies") List<QuickReplyOption> quickReplies,
+            @JsonProperty("catalogOptions") List<CatalogLookupResponse> catalogOptions,
+            @JsonProperty("orderSummaries") List<ProcurementTools.OrderSummary> orderSummaries,
+            @JsonProperty("budgetSummaries") List<ProcurementTools.BudgetSummary> budgetSummaries,
+            @JsonProperty("promptTokens") int promptTokens,
+            @JsonProperty("completionTokens") int completionTokens,
+            @JsonProperty("estimatedCostUsd") BigDecimal estimatedCostUsd) {
+        this.idempotencyKey = idempotencyKey;
+        this.responseMode =
+                responseMode != null
+                        ? responseMode
+                        : inferResponseMode(purchaseOrderId, status, ruleTriggered);
+        this.purchaseOrderId = purchaseOrderId;
+        this.status = status;
+        this.expenseType = expenseType;
+        this.totalAmount = totalAmount;
+        this.requiredApproverRole = requiredApproverRole;
+        this.ruleTriggered = ruleTriggered;
+        this.justification = justification;
+        this.quickReplies = QuickReplyOption.sanitizeList(quickReplies);
+        this.catalogOptions = catalogOptions != null ? List.copyOf(catalogOptions) : List.of();
+        this.orderSummaries = orderSummaries != null ? List.copyOf(orderSummaries) : List.of();
+        this.budgetSummaries = budgetSummaries != null ? List.copyOf(budgetSummaries) : List.of();
+        this.promptTokens = promptTokens;
+        this.completionTokens = completionTokens;
+        this.estimatedCostUsd = estimatedCostUsd;
+    }
+
+    public AgentOrderResponse(
+            String idempotencyKey,
+            Long purchaseOrderId,
+            OrderStatus status,
+            ExpenseType expenseType,
+            BigDecimal totalAmount,
+            ApproverRole requiredApproverRole,
+            String ruleTriggered,
+            String justification,
+            int promptTokens,
+            int completionTokens,
+            BigDecimal estimatedCostUsd) {
+        this(
+                idempotencyKey,
+                inferResponseMode(purchaseOrderId, status, ruleTriggered),
+                purchaseOrderId,
+                status,
+                expenseType,
+                totalAmount,
+                requiredApproverRole,
+                ruleTriggered,
+                justification,
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of(),
+                promptTokens,
+                completionTokens,
+                estimatedCostUsd);
+    }
+
+    private static AgentResponseMode inferResponseMode(
+            Long purchaseOrderId, OrderStatus status, String ruleTriggered) {
+        if (purchaseOrderId != null) {
+            return AgentResponseMode.TRANSACTION;
+        }
+        if (status == null && "READ_ONLY_QUERY".equals(ruleTriggered)) {
+            return AgentResponseMode.QUERY;
+        }
+        if (status == OrderStatus.REJECTED) {
+            return AgentResponseMode.TRANSACTION;
+        }
+        return AgentResponseMode.CLARIFICATION;
+    }
+}

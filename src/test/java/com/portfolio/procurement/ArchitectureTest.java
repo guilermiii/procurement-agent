@@ -4,6 +4,7 @@ import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.methods;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 
+import com.portfolio.procurement.agent.ProcurementAgent;
 import com.tngtech.archunit.core.domain.JavaCall;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
@@ -18,6 +19,7 @@ import com.tngtech.archunit.lang.SimpleConditionEvent;
 import com.tngtech.archunit.library.GeneralCodingRules;
 import jakarta.persistence.Entity;
 import org.junit.jupiter.api.Test;
+import org.springframework.transaction.annotation.Transactional;
 
 class ArchitectureTest {
 
@@ -93,6 +95,29 @@ class ArchitectureTest {
                         .resideInAPackage("..agent.tools..")
                         .should(notCallWriteRepositoryMethods());
         rule.check(CLASSES);
+    }
+
+    @Test
+    void procurementAgentShouldNeverHoldTransactionalAcrossLlmCalls() {
+        ArchRule classRule =
+                noClasses()
+                        .that()
+                        .areAssignableTo(ProcurementAgent.class)
+                        .should()
+                        .beAnnotatedWith(Transactional.class)
+                        .orShould()
+                        .beAnnotatedWith(jakarta.transaction.Transactional.class);
+        ArchRule methodRule =
+                methods()
+                        .that()
+                        .areDeclaredInClassesThat()
+                        .areAssignableTo(ProcurementAgent.class)
+                        .should()
+                        .notBeAnnotatedWith(Transactional.class)
+                        .andShould()
+                        .notBeAnnotatedWith(jakarta.transaction.Transactional.class);
+        classRule.check(CLASSES);
+        methodRule.check(CLASSES);
     }
 
     private static ArchCondition<JavaClass> notCallWriteRepositoryMethods() {
