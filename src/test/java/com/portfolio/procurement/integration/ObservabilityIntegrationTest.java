@@ -132,7 +132,8 @@ class ObservabilityIntegrationTest extends AbstractPostgresIntegrationTest {
     }
 
     private double counterValue(String name, String... tags) {
-        Counter counter = meterRegistry.find(name).tags(tags).counter();
-        return counter != null ? counter.count() : 0.0;
+        return meterRegistry.find(name).tags(tags).counters().stream()
+                .mapToDouble(Counter::count)
+                .sum();
     }
 }

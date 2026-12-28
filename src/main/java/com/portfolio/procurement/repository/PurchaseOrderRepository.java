@@ -5,12 +5,26 @@ import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface PurchaseOrderRepository extends JpaRepository<PurchaseOrder, Long> {
     Optional<PurchaseOrder> findByIdempotencyKey(String idempotencyKey);
+
+    @Query(
+            "SELECT p FROM PurchaseOrder p "
+                    + "WHERE LOWER(TRIM(p.requester)) = LOWER(TRIM(:requester)) "
+                    + "ORDER BY p.createdAt DESC, p.id DESC")
+    List<PurchaseOrder> findByRequesterNormalizedOrderByCreatedAtDescIdDesc(
+            @Param("requester") String requester, Pageable pageable);
+
+    @Query(
+            "SELECT p FROM PurchaseOrder p "
+                    + "WHERE p.id = :id AND LOWER(TRIM(p.requester)) = LOWER(TRIM(:requester))")
+    Optional<PurchaseOrder> findByIdAndRequesterNormalized(
+            @Param("id") Long id, @Param("requester") String requester);
 
     @Query(
             value = "SELECT * FROM purchase_orders WHERE id = :id FOR NO KEY UPDATE",
