@@ -2,6 +2,7 @@ import { getToken, setToken } from "./api.js";
 import { decodeJwtSession, describeApproverRole, describeRuleTriggered } from "./domain.js";
 import {
   cleanupApprovalsListeners,
+  cleanupOrdersListeners,
   renderApprovalsView,
   renderAuditView,
   renderOrdersView,
@@ -144,6 +145,12 @@ const currentHashView = () => {
   return base || "orders";
 };
 
+const currentHashQuery = () => {
+  const raw = location.hash.replace(/^#/, "").trim();
+  const qIdx = raw.indexOf("?");
+  return qIdx >= 0 ? new URLSearchParams(raw.slice(qIdx + 1)) : new URLSearchParams();
+};
+
 const VIEWS = {
   orders: (ctx) =>
     renderOrdersView(root, notify, openSessionDialog, {
@@ -155,8 +162,16 @@ const VIEWS = {
       onPendingCountChange: updateApprovalsBadge,
       isActive: ctx.isActive,
     }),
-  resources: (ctx) => renderResourcesView(root, notify, openSessionDialog, { isActive: ctx.isActive }),
-  audit: (ctx) => renderAuditView(root, notify, openSessionDialog, { isActive: ctx.isActive }),
+  resources: (ctx) =>
+    renderResourcesView(root, notify, openSessionDialog, {
+      onPendingCountChange: updateApprovalsBadge,
+      isActive: ctx.isActive,
+    }),
+  audit: (ctx) =>
+    renderAuditView(root, notify, openSessionDialog, {
+      initialOrderId: ctx.query.get("orderId") || "",
+      isActive: ctx.isActive,
+    }),
 };
 
 async function navigate(view, updateHash = true) {
@@ -164,6 +179,7 @@ async function navigate(view, updateHash = true) {
   const seq = ++navigationSeq;
   const isActive = () => seq === navigationSeq;
   cleanupApprovalsListeners();
+  cleanupOrdersListeners();
 
   navButtons.forEach((btn) => {
     const active = btn.dataset.view === target;
@@ -174,11 +190,12 @@ async function navigate(view, updateHash = true) {
       btn.removeAttribute("aria-current");
     }
   });
-  if (updateHash && currentHashView() !== target) {
+  if (updateHash && location.hash !== `#${target}`) {
     location.hash = target;
   }
+  const query = currentHashQuery();
   try {
-    await VIEWS[target]({ isActive });
+    await VIEWS[target]({ isActive, query });
   } catch (err) {
     if (isActive()) {
       notify(err?.message || "Erro inesperado ao carregar a tela.", "error");
