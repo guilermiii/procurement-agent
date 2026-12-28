@@ -1,8 +1,8 @@
 # Especificação Técnica e Funcional — IT Procurement Agent V2 (Hardened)
 
-> **Status:** Revisado pós-Auditoria Red-Team (11 correções `CRITICAL`/`HIGH` incorporadas)  
+> **Status:** Referência histórica da V2 *(pós-Auditoria Red-Team; evoluções V3 — OAuth2/JWT, TTL de Budget Hold, Actuator/Prometheus/OTel e gestão RBAC de fornecedores/catálogo/cotações — estão refletidas em [business-rules.md](business/business-rules.md), [ADR-0002](adr/0002-backend-stack-and-architecture.md) e [README.md](../README.md))*  
 > **Domínio:** Compras Corporativas do Departamento de TI (*Intake-to-Order*)  
-> **Stack:** Java 25 · Spring Boot 3.4.5 · Spring AI 1.0.0 (DeepSeek) · PostgreSQL 17 · Flyway  
+> **Stack (V2):** Java 25 · Spring Boot 3.4.5 · Spring AI 1.0.0 (DeepSeek) · PostgreSQL 17 · Flyway  
 > **Padrão Arquitetural:** *Thin Agent / Fat Platform* ("O LLM propõe; o motor determinístico dispõe")
 
 ---
