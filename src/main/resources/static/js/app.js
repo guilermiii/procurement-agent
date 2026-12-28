@@ -1,6 +1,12 @@
 import { getToken, setToken } from "./api.js";
 import { decodeJwtSession, describeApproverRole, describeRuleTriggered } from "./domain.js";
-import { renderApprovalsView, renderAuditView, renderOrdersView, renderResourcesView } from "./views.js";
+import {
+  cleanupApprovalsListeners,
+  renderApprovalsView,
+  renderAuditView,
+  renderOrdersView,
+  renderResourcesView,
+} from "./views.js";
 
 const root = document.getElementById("app-root");
 const banner = document.getElementById("banner");
@@ -18,6 +24,7 @@ const approvalsBadge = document.getElementById("approvals-badge");
 const navButtons = Array.from(document.querySelectorAll(".nav-btn"));
 
 let bannerTimer = null;
+let navigationSeq = 0;
 
 function updateApprovalsBadge(count) {
   if (!approvalsBadge) return;
@@ -131,17 +138,33 @@ function closeSessionDialog() {
   }
 }
 
-const currentHashView = () => location.hash.replace("#", "") || "orders";
+const currentHashView = () => {
+  const raw = location.hash.replace(/^#/, "").trim();
+  const base = raw.split("?")[0].split("/")[0];
+  return base || "orders";
+};
 
 const VIEWS = {
-  orders: () => renderOrdersView(root, notify, openSessionDialog, { onPendingCountChange: updateApprovalsBadge }),
-  approvals: () => renderApprovalsView(root, notify, openSessionDialog, { onPendingCountChange: updateApprovalsBadge }),
-  resources: () => renderResourcesView(root, notify, openSessionDialog),
-  audit: () => renderAuditView(root, notify, openSessionDialog),
+  orders: (ctx) =>
+    renderOrdersView(root, notify, openSessionDialog, {
+      onPendingCountChange: updateApprovalsBadge,
+      isActive: ctx.isActive,
+    }),
+  approvals: (ctx) =>
+    renderApprovalsView(root, notify, openSessionDialog, {
+      onPendingCountChange: updateApprovalsBadge,
+      isActive: ctx.isActive,
+    }),
+  resources: (ctx) => renderResourcesView(root, notify, openSessionDialog, { isActive: ctx.isActive }),
+  audit: (ctx) => renderAuditView(root, notify, openSessionDialog, { isActive: ctx.isActive }),
 };
 
 async function navigate(view, updateHash = true) {
   const target = VIEWS[view] ? view : "orders";
+  const seq = ++navigationSeq;
+  const isActive = () => seq === navigationSeq;
+  cleanupApprovalsListeners();
+
   navButtons.forEach((btn) => {
     const active = btn.dataset.view === target;
     btn.classList.toggle("active", active);
@@ -154,7 +177,13 @@ async function navigate(view, updateHash = true) {
   if (updateHash && currentHashView() !== target) {
     location.hash = target;
   }
-  await VIEWS[target]();
+  try {
+    await VIEWS[target]({ isActive });
+  } catch (err) {
+    if (isActive()) {
+      notify(err?.message || "Erro inesperado ao carregar a tela.", "error");
+    }
+  }
 }
 
 navButtons.forEach((btn) => {
