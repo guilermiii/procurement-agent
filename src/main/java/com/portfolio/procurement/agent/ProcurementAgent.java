@@ -60,6 +60,10 @@ public class ProcurementAgent {
     }
 
     public AgentOrderResponse handleRequest(String idempotencyKey, String requester, String message) {
+        return handleRequest(idempotencyKey, requester, "TI", message);
+    }
+
+    public AgentOrderResponse handleRequest(String idempotencyKey, String requester, String department, String message) {
         String requestHash = idempotencyService.computeAgentHash(requester, message);
 
         // Idempotencia na entrada: evita gasto duplicado de tokens e preserva 409 Conflict
@@ -71,6 +75,7 @@ public class ProcurementAgent {
         Map<String, Object> toolContext = Map.of(
                 ProcurementTools.CTX_IDEMPOTENCY_KEY, idempotencyKey,
                 ProcurementTools.CTX_REQUESTER, requester.trim(),
+                ProcurementTools.CTX_DEPARTMENT, department != null ? department.trim() : "TI",
                 ProcurementTools.CTX_REQUEST_HASH, requestHash,
                 ProcurementTools.CTX_SUBMITTED_GUARD, new AtomicBoolean(false));
 

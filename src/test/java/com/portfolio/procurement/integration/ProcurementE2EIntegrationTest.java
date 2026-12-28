@@ -36,7 +36,8 @@ import static org.assertj.core.api.Assertions.assertThat;
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
                 "spring.ai.openai.api-key=test-dummy-key",
-                "spring.ai.openai.base-url=http://localhost:0"
+                "spring.ai.openai.base-url=http://localhost:0",
+                "procurement.security.jwt.secret=" + TestJwtHelper.TEST_SECRET
         }
 )
 class ProcurementE2EIntegrationTest {
@@ -48,19 +49,38 @@ class ProcurementE2EIntegrationTest {
     @Autowired
     private TestRestTemplate restTemplate;
 
-    private HttpHeaders idempHeaders(String key) {
+    private HttpHeaders idempHeaders(String key, String requester, String department) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.set("Idempotency-Key", key);
+        headers.setBearerAuth(TestJwtHelper.token(requester, department, List.of("EMPLOYEE")));
         return headers;
+    }
+
+    private HttpEntity<Void> authEntity() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setBearerAuth(TestJwtHelper.token("reader", "TI", List.of("EMPLOYEE")));
+        return new HttpEntity<>(headers);
     }
 
     private ResponseEntity<OrderResponse> postOrder(String key, CreateOrderRequest body) {
         return restTemplate.exchange(
                 "/api/orders",
                 HttpMethod.POST,
-                new HttpEntity<>(body, idempHeaders(key)),
+                new HttpEntity<>(body, idempHeaders(key, body.requester(), body.department())),
                 OrderResponse.class);
+    }
+
+    private <T> ResponseEntity<T> postDecision(Long orderId, ApprovalDecisionRequest body, Class<T> responseType) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth(TestJwtHelper.token(body.approver(), "TI", List.of(body.approverRole().name())));
+        return restTemplate.exchange(
+                "/api/approvals/{id}/decision",
+                HttpMethod.POST,
+                new HttpEntity<>(body, headers),
+                responseType,
+                orderId);
     }
 
     @Test
@@ -104,7 +124,7 @@ class ProcurementE2EIntegrationTest {
         ResponseEntity<String> conflict = restTemplate.exchange(
                 "/api/orders",
                 HttpMethod.POST,
-                new HttpEntity<>(divergent, idempHeaders(key)),
+                new HttpEntity<>(divergent, idempHeaders(key, divergent.requester(), divergent.department())),
                 String.class);
         assertThat(conflict.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
     }
@@ -114,7 +134,7 @@ class ProcurementE2EIntegrationTest {
         ResponseEntity<List<BudgetResponse>> budgetsResp = restTemplate.exchange(
                 "/api/budgets?department=TI",
                 HttpMethod.GET,
-                null,
+                authEntity(),
                 new ParameterizedTypeReference<>() {});
         assertThat(budgetsResp.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(budgetsResp.getBody()).hasSize(2);
@@ -133,38 +153,34 @@ class ProcurementE2EIntegrationTest {
         assertThat(order.budgetState()).isEqualTo(BudgetState.RESERVED);
 
         // SoD violation -> 422
-        ResponseEntity<String> sodResp = restTemplate.postForEntity(
-                "/api/approvals/{id}/decision",
+        ResponseEntity<String> sodResp = postDecision(
+                order.id(),
                 new ApprovalDecisionRequest(requester, ApproverRole.IT_DIRECTOR, true, "self"),
-                String.class,
-                order.id());
+                String.class);
         assertThat(sodResp.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
 
         // Insufficient role -> 422
-        ResponseEntity<String> roleResp = restTemplate.postForEntity(
-                "/api/approvals/{id}/decision",
+        ResponseEntity<String> roleResp = postDecision(
+                order.id(),
                 new ApprovalDecisionRequest("gestor.ti", ApproverRole.IT_MANAGER, true, "try"),
-                String.class,
-                order.id());
+                String.class);
         assertThat(roleResp.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
 
         // Valid IT_DIRECTOR approval -> 200 OK & DEBITED
-        ResponseEntity<OrderResponse> approved = restTemplate.postForEntity(
-                "/api/approvals/{id}/decision",
+        ResponseEntity<OrderResponse> approved = postDecision(
+                order.id(),
                 new ApprovalDecisionRequest("helena.diretora", ApproverRole.IT_DIRECTOR, true, "ok"),
-                OrderResponse.class,
-                order.id());
+                OrderResponse.class);
         assertThat(approved.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(approved.getBody()).isNotNull();
         assertThat(approved.getBody().status()).isEqualTo(OrderStatus.APPROVED);
         assertThat(approved.getBody().budgetState()).isEqualTo(BudgetState.DEBITED);
 
         // Duplicate approval click -> idempotent 200 OK
-        ResponseEntity<OrderResponse> dup = restTemplate.postForEntity(
-                "/api/approvals/{id}/decision",
+        ResponseEntity<OrderResponse> dup = postDecision(
+                order.id(),
                 new ApprovalDecisionRequest("helena.diretora", ApproverRole.IT_DIRECTOR, true, "ok"),
-                OrderResponse.class,
-                order.id());
+                OrderResponse.class);
         assertThat(dup.getStatusCode()).isEqualTo(HttpStatus.OK);
     }
 
@@ -173,7 +189,7 @@ class ProcurementE2EIntegrationTest {
         ResponseEntity<List<InventoryResponse>> invResp = restTemplate.exchange(
                 "/api/inventory",
                 HttpMethod.GET,
-                null,
+                authEntity(),
                 new ParameterizedTypeReference<>() {});
         assertThat(invResp.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(invResp.getBody()).isNotEmpty();

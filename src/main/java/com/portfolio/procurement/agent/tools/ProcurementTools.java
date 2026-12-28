@@ -37,6 +37,7 @@ public class ProcurementTools {
 
     public static final String CTX_IDEMPOTENCY_KEY = "idempotencyKey";
     public static final String CTX_REQUESTER = "requester";
+    public static final String CTX_DEPARTMENT = "department";
     public static final String CTX_REQUEST_HASH = "requestHash";
     public static final String CTX_SUBMITTED_GUARD = "submittedGuard";
 
@@ -203,6 +204,7 @@ public class ProcurementTools {
         Map<String, Object> ctx = toolContext != null ? toolContext.getContext() : Map.of();
         String idempotencyKey = (String) ctx.get(CTX_IDEMPOTENCY_KEY);
         String requester = (String) ctx.get(CTX_REQUESTER);
+        String ctxDepartment = (String) ctx.get(CTX_DEPARTMENT);
         String requestHash = (String) ctx.get(CTX_REQUEST_HASH);
         AtomicBoolean guard = (AtomicBoolean) ctx.get(CTX_SUBMITTED_GUARD);
 
@@ -213,9 +215,13 @@ public class ProcurementTools {
             throw new IllegalStateException("submitPurchaseOrder ja foi chamada nesta requisicao");
         }
 
+        String effectiveDepartment = (ctxDepartment != null && !ctxDepartment.isBlank())
+                ? ctxDepartment
+                : department;
+
         CreateOrderRequest request = new CreateOrderRequest(
                 requester,
-                department,
+                effectiveDepartment,
                 itemName,
                 quantity,
                 supplierId,

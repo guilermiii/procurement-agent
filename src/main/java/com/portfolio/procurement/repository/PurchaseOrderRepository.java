@@ -7,6 +7,7 @@ import org.springframework.data.repository.query.Param;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Optional;
 
 public interface PurchaseOrderRepository extends JpaRepository<PurchaseOrder, Long> {
@@ -23,4 +24,16 @@ public interface PurchaseOrderRepository extends JpaRepository<PurchaseOrder, Lo
             "AND status IN ('APPROVED', 'PENDING_APPROVAL') " +
             "AND created_at >= :since", nativeQuery = true)
     BigDecimal sumRecentSpend24h(@Param("requester") String requester, @Param("since") OffsetDateTime since);
+
+    @Query(value = "SELECT * FROM purchase_orders " +
+            "WHERE status = 'PENDING_APPROVAL' " +
+            "AND budget_state = 'RESERVED' " +
+            "AND hold_expires_at IS NOT NULL " +
+            "AND hold_expires_at <= :now " +
+            "ORDER BY hold_expires_at ASC " +
+            "LIMIT :batchSize " +
+            "FOR UPDATE SKIP LOCKED", nativeQuery = true)
+    List<PurchaseOrder> findExpiredHoldsForUpdateSkipLocked(
+            @Param("now") OffsetDateTime now,
+            @Param("batchSize") int batchSize);
 }

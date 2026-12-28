@@ -42,7 +42,8 @@ import static org.assertj.core.api.Assertions.assertThat;
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
                 "spring.ai.openai.api-key=test-dummy-key",
-                "spring.ai.openai.base-url=http://localhost:0"
+                "spring.ai.openai.base-url=http://localhost:0",
+                "procurement.security.jwt.secret=" + TestJwtHelper.TEST_SECRET
         }
 )
 class ProcurementConcurrencyIntegrationTest {
@@ -57,10 +58,11 @@ class ProcurementConcurrencyIntegrationTest {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
-    private HttpHeaders idempHeaders(String key) {
+    private HttpHeaders idempHeaders(String key, String requester, String department) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.set("Idempotency-Key", key);
+        headers.setBearerAuth(TestJwtHelper.token(requester.trim(), department.trim(), List.of("EMPLOYEE")));
         return headers;
     }
 
@@ -68,8 +70,20 @@ class ProcurementConcurrencyIntegrationTest {
         return restTemplate.exchange(
                 "/api/orders",
                 HttpMethod.POST,
-                new HttpEntity<>(body, idempHeaders(key)),
+                new HttpEntity<>(body, idempHeaders(key, body.requester(), body.department())),
                 OrderResponse.class);
+    }
+
+    private <T> ResponseEntity<T> postDecision(Long orderId, ApprovalDecisionRequest body, Class<T> responseType) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth(TestJwtHelper.token(body.approver().trim(), "TI", List.of(body.approverRole().name())));
+        return restTemplate.exchange(
+                "/api/approvals/{id}/decision",
+                HttpMethod.POST,
+                new HttpEntity<>(body, headers),
+                responseType,
+                orderId);
     }
 
     private void assertBudgetInvariant(String department, String expenseType) {
@@ -168,11 +182,7 @@ class ProcurementConcurrencyIntegrationTest {
                 futures.add(pool.submit(() -> {
                     ready.countDown();
                     start.await(5, TimeUnit.SECONDS);
-                    return restTemplate.postForEntity(
-                            "/api/approvals/{id}/decision",
-                            decision,
-                            OrderResponse.class,
-                            order.id());
+                    return postDecision(order.id(), decision, OrderResponse.class);
                 }));
             }
             assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
@@ -266,11 +276,7 @@ class ProcurementConcurrencyIntegrationTest {
                 futures.add(pool.submit(() -> {
                     ready.countDown();
                     start.await(5, TimeUnit.SECONDS);
-                    return restTemplate.postForEntity(
-                            "/api/approvals/{id}/decision",
-                            selfApprove,
-                            String.class,
-                            order.id());
+                    return postDecision(order.id(), selfApprove, String.class);
                 }));
             }
             assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
