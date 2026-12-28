@@ -26,7 +26,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
+  verify:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -40,8 +40,8 @@ jobs:
           java-version: '25'
           cache: maven
 
-      - name: Run unit and integration tests (no LLM cost)
-        run: mvn -B test -DexcludedGroups=eval
+      - name: Verify (tests, ArchUnit, Spotless, SpotBugs+FindSecBugs, JaCoCo — no LLM cost)
+        run: mvn -B verify -DexcludedGroups=eval
 
       - name: Fail if any test was skipped
         run: |
@@ -70,3 +70,24 @@ jobs:
               sys.exit(1)
           print("All test suites executed with 0 skipped tests.")
           EOF
+
+  frontend-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+
+      - name: Install Biome tooling
+        working-directory: e2e
+        run: npm ci
+
+      - name: Run Biome lint and format check (HTML, CSS, JS)
+        run: e2e/node_modules/.bin/biome check --config-path=.
