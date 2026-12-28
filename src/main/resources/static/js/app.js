@@ -14,9 +14,17 @@ const sessionTokenInput = document.getElementById("session-token-input");
 const sessionClearBtn = document.getElementById("session-clear-btn");
 const sessionCloseBtn = document.getElementById("session-close-btn");
 const sessionPreview = document.getElementById("session-preview");
+const approvalsBadge = document.getElementById("approvals-badge");
 const navButtons = Array.from(document.querySelectorAll(".nav-btn"));
 
 let bannerTimer = null;
+
+function updateApprovalsBadge(count) {
+  if (!approvalsBadge) return;
+  const total = Number(count) || 0;
+  approvalsBadge.textContent = String(total);
+  approvalsBadge.classList.toggle("hidden", total <= 0);
+}
 
 function dismissBanner() {
   if (bannerTimer) {
@@ -122,8 +130,8 @@ function closeSessionDialog() {
 const currentHashView = () => location.hash.replace("#", "") || "orders";
 
 const VIEWS = {
-  orders: () => renderOrdersView(root, notify, openSessionDialog),
-  approvals: () => renderApprovalsView(root, notify, openSessionDialog),
+  orders: () => renderOrdersView(root, notify, openSessionDialog, { onPendingCountChange: updateApprovalsBadge }),
+  approvals: () => renderApprovalsView(root, notify, openSessionDialog, { onPendingCountChange: updateApprovalsBadge }),
   resources: () => renderResourcesView(root, notify, openSessionDialog),
   audit: () => renderAuditView(root, notify, openSessionDialog),
 };

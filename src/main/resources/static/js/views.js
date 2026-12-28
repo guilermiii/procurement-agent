@@ -1,5 +1,6 @@
-import { api, newIdempotencyKey } from "./api.js";
+import { api, getToken, newIdempotencyKey } from "./api.js";
 import {
+  decodeJwtSession,
   describeApproverRole,
   describeExpenseType,
   describeInventoryType,
@@ -100,7 +101,7 @@ function emptyRow(colspan, text) {
   return el("tr", {}, [el("td", { colspan, class: "muted", text })]);
 }
 
-export async function renderOrdersView(root, notify, onOpenSession) {
+export async function renderOrdersView(root, notify, onOpenSession, options = {}) {
   root.replaceChildren();
   const resultBox = el("div", { class: "card hidden" });
 
@@ -265,6 +266,10 @@ export async function renderOrdersView(root, notify, onOpenSession) {
     );
     try {
       const orders = await api.listOrders();
+      if (typeof options.onPendingCountChange === "function") {
+        const pendingCount = orders.filter((o) => String(o.status || "").includes("PENDING")).length;
+        options.onPendingCountChange(pendingCount);
+      }
       const rows = orders.length
         ? orders.map((o) =>
             el("tr", {}, [
@@ -294,58 +299,473 @@ export async function renderOrdersView(root, notify, onOpenSession) {
   await loadOrdersTable();
 }
 
-export async function renderApprovalsView(root, notify, onOpenSession) {
-  root.replaceChildren();
-  const card = el("div", { class: "card" });
-  root.append(card);
+const REJECTION_QUICK_CHIPS = ["Fora do orçamento", "Usar alternativa homologada", "Falta justificativa"];
 
-  async function decide(orderId, approved) {
-    const reason = prompt(approved ? "Justificativa (opcional):" : "Motivo da rejeição:");
-    if (reason === null) return;
+const ROLE_RANK_UX = {
+  REQUESTER: 0,
+  PROCUREMENT: 1,
+  MANAGER: 1,
+  IT_MANAGER: 1,
+  FINANCE: 2,
+  DIRECTOR: 2,
+  IT_DIRECTOR: 2,
+  ADMIN: 3,
+};
+
+function formatHoldCountdown(holdExpiresAt) {
+  if (!holdExpiresAt) return null;
+  const expiresMs = Date.parse(holdExpiresAt);
+  if (Number.isNaN(expiresMs)) return null;
+  const diffMs = expiresMs - Date.now();
+  if (diffMs <= 0) {
+    return { label: "Reserva expirada", tone: "danger" };
+  }
+  const totalMinutes = Math.floor(diffMs / 60000);
+  const days = Math.floor(totalMinutes / (60 * 24));
+  const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
+  const minutes = totalMinutes % 60;
+  if (days >= 1) {
+    return { label: `Hold expira em ${days}d ${hours}h`, tone: "ok" };
+  }
+  if (hours >= 6) {
+    return { label: `Hold expira em ${hours}h ${minutes}m`, tone: "warn" };
+  }
+  return { label: `Hold expira em ${hours}h ${minutes}m`, tone: "danger" };
+}
+
+function getApprovalWarnings(order, session) {
+  const warnings = [];
+  if (!session?.validFormat) return warnings;
+  if (session.sub && session.sub !== "-" && order.requester && session.sub === order.requester) {
+    warnings.push({
+      tone: "danger",
+      text: "Aviso prévio de SoD: você é o solicitante deste pedido (autoaprovação bloqueada no servidor).",
+    });
+  }
+  const reqRole = order.requiredApproverRole;
+  const userRole = session.role;
+  if (reqRole && userRole && userRole !== "-") {
+    const reqRank = ROLE_RANK_UX[reqRole] ?? -1;
+    const userRank = ROLE_RANK_UX[userRole] ?? -1;
+    if (reqRank > userRank && userRank >= 0) {
+      warnings.push({
+        tone: "warn",
+        text: `Aviso prévio de alçada: este pedido exige ${describeApproverRole(reqRole).label} (${reqRole}) e sua sessão exibe ${describeApproverRole(userRole).label} (${userRole}).`,
+      });
+    }
+  }
+  return warnings;
+}
+
+let activeApprovalsKeyHandler = null;
+
+export async function renderApprovalsView(root, notify, onOpenSession, options = {}) {
+  if (activeApprovalsKeyHandler) {
+    document.removeEventListener("keydown", activeApprovalsKeyHandler);
+    activeApprovalsKeyHandler = null;
+  }
+
+  root.replaceChildren();
+  const wrapper = el("div", { id: "approvals-inbox" });
+  root.append(wrapper);
+
+  let pending = [];
+  let selectedId = null;
+  let decisionMode = null; // null | "approve" | "reject"
+  let reasonDraft = "";
+  let inlineError = "";
+  let submitting = false;
+
+  function notifyPendingCount(count) {
+    if (typeof options.onPendingCountChange === "function") {
+      options.onPendingCountChange(count);
+    }
+  }
+
+  function getSelectedIndex() {
+    if (!pending.length) return -1;
+    const idx = pending.findIndex((o) => o.id === selectedId);
+    return Math.max(idx, 0);
+  }
+
+  function getSelectedOrder() {
+    const idx = getSelectedIndex();
+    return idx >= 0 ? pending[idx] : null;
+  }
+
+  function selectOrder(orderId) {
+    if (selectedId === orderId) return;
+    selectedId = orderId;
+    decisionMode = null;
+    reasonDraft = "";
+    inlineError = "";
+    renderInbox();
+  }
+
+  function openDecision(mode) {
+    if (!getSelectedOrder() || submitting) return;
+    decisionMode = mode;
+    reasonDraft = "";
+    inlineError = "";
+    renderInbox();
+    const input = wrapper.querySelector(mode === "reject" ? "#inline-reject-reason" : "#inline-approve-reason");
+    if (input) input.focus();
+  }
+
+  function cancelDecision() {
+    decisionMode = null;
+    reasonDraft = "";
+    inlineError = "";
+    renderInbox();
+  }
+
+  async function submitDecision(approved) {
+    const order = getSelectedOrder();
+    if (!order || submitting) return;
+    const cleanReason = reasonDraft.trim();
+    if (!approved && !cleanReason) {
+      inlineError = "Informe ou selecione um motivo para rejeitar o pedido.";
+      renderInbox();
+      return;
+    }
+    submitting = true;
+    inlineError = "";
+    renderInbox();
     try {
-      const updated = await api.decideApproval(orderId, { approved, reason: reason.trim() });
+      const updated = await api.decideApproval(order.id, { approved, reason: cleanReason });
       const statusDesc = describeOrderStatus(updated.status);
-      notify(`Pedido #${orderId} atualizado para ${statusDesc.label}.`, "ok");
+      notify(`Pedido #${order.id} atualizado para ${statusDesc.label}.`, "ok");
+      decisionMode = null;
+      reasonDraft = "";
       await load();
     } catch (err) {
       notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
+    } finally {
+      submitting = false;
+      renderInbox();
     }
   }
 
+  function buildListPane(session) {
+    const items = pending.map((o) => {
+      const isSelected = o.id === selectedId;
+      const countdown = formatHoldCountdown(o.holdExpiresAt);
+      const isSod = session?.validFormat && session.sub && session.sub === o.requester;
+      const badges = [];
+      if (countdown) {
+        badges.push(el("span", { class: `badge badge-${countdown.tone}`, text: countdown.label }));
+      }
+      if (isSod) {
+        badges.push(el("span", { class: "badge badge-danger", text: "SoD" }));
+      }
+      if (o.expenseType) {
+        badges.push(el("span", { class: "badge", text: describeExpenseType(o.expenseType).code }));
+      }
+      return el(
+        "button",
+        {
+          type: "button",
+          class: "approval-item",
+          role: "option",
+          "aria-selected": isSelected ? "true" : "false",
+          onclick: () => selectOrder(o.id),
+        },
+        [
+          el("div", { class: "approval-item-top" }, [
+            el("span", { class: "mono muted", text: `#${o.id}` }),
+            el("span", { class: "num", text: formatMoney(o.totalAmount) }),
+          ]),
+          el("div", { class: "approval-item-title", text: o.itemName || "-" }),
+          el("div", { class: "approval-item-meta" }, [
+            el("span", { text: o.requester || "-" }),
+            el("span", { text: describeApproverRole(o.requiredApproverRole).label }),
+          ]),
+          badges.length ? el("div", { class: "approval-item-badges" }, badges) : null,
+        ],
+      );
+    });
+    return el("div", { class: "approvals-list", role: "listbox", "aria-label": "Fila de aprovações pendentes" }, items);
+  }
+
+  function buildDetailPane(order, session) {
+    const countdown = formatHoldCountdown(order.holdExpiresAt);
+    const warnings = getApprovalWarnings(order, session);
+    const ruleDesc = describeRuleTriggered(order.ruleTriggered);
+    const expenseDesc = describeExpenseType(order.expenseType);
+    const roleDesc = describeApproverRole(order.requiredApproverRole);
+
+    const headerBadges = [statusBadge(order.status)];
+    if (order.expenseType) {
+      headerBadges.push(el("span", { class: "badge", title: expenseDesc.code, text: expenseDesc.label }));
+    }
+    if (countdown) {
+      headerBadges.push(el("span", { class: `badge badge-${countdown.tone}`, text: countdown.label }));
+    }
+
+    const stepper = el("div", { class: "stepper", "aria-label": "Etapas do pedido" }, [
+      el("span", { class: "step step--done", text: "1. Criado" }),
+      el("span", { class: "step-sep", "aria-hidden": "true", text: "→" }),
+      el("span", { class: "step step--active", text: "2. Aguardando aprovação" }),
+      el("span", { class: "step-sep", "aria-hidden": "true", text: "→" }),
+      el("span", { class: "step", text: "3. Decisão" }),
+    ]);
+
+    const summaryGrid = el("div", { class: "detail-grid" }, [
+      el("div", {}, [
+        el("div", { class: "detail-field-label", text: "Valor total" }),
+        el("div", { class: "detail-field-value num", text: formatMoney(order.totalAmount) }),
+      ]),
+      el("div", {}, [
+        el("div", { class: "detail-field-label", text: "Solicitante" }),
+        el("div", { class: "detail-field-value", text: order.requester || "-" }),
+      ]),
+      el("div", {}, [
+        el("div", { class: "detail-field-label", text: "Departamento" }),
+        el("div", { class: "detail-field-value", text: order.department || "-" }),
+      ]),
+      el("div", {}, [
+        el("div", { class: "detail-field-label", text: "Alçada exigida" }),
+        el("div", { class: "detail-field-value" }, [labelWithCode(roleDesc)]),
+      ]),
+      el("div", {}, [
+        el("div", { class: "detail-field-label", text: "Regra acionada" }),
+        el("div", { class: "detail-field-value" }, [
+          el("span", { text: ruleDesc.label }),
+          ruleDesc.code ? el("span", { class: "code-hint", text: ruleDesc.code }) : null,
+        ]),
+      ]),
+      el("div", {}, [
+        el("div", { class: "detail-field-label", text: "Quantidade" }),
+        el("div", { class: "detail-field-value num", text: `${order.quantity ?? "-"}` }),
+      ]),
+    ]);
+
+    const warningNodes = warnings.map((w) => el("div", { class: `callout callout--${w.tone}`, text: w.text }));
+
+    let actionArea;
+    if (decisionMode === "approve") {
+      const input = el("textarea", {
+        id: "inline-approve-reason",
+        rows: 2,
+        placeholder: "Justificativa opcional para aprovação...",
+      });
+      input.value = reasonDraft;
+      input.addEventListener("input", (e) => {
+        reasonDraft = e.target.value;
+      });
+      actionArea = el("div", { class: "inline-decision-box" }, [
+        el("h3", { text: "Confirmar aprovação inline" }),
+        el("div", { class: "field" }, [
+          el("label", { for: "inline-approve-reason", text: "Justificativa (opcional)" }),
+          input,
+        ]),
+        el("div", { class: "actions" }, [
+          el("button", {
+            type: "button",
+            class: "btn btn-ok",
+            disabled: submitting ? "disabled" : null,
+            text: submitting ? "Enviando..." : "Confirmar aprovação",
+            onclick: () => submitDecision(true),
+          }),
+          el("button", {
+            type: "button",
+            class: "btn btn-secondary",
+            disabled: submitting ? "disabled" : null,
+            text: "Cancelar",
+            onclick: cancelDecision,
+          }),
+        ]),
+      ]);
+    } else if (decisionMode === "reject") {
+      const textarea = el("textarea", {
+        id: "inline-reject-reason",
+        rows: 2,
+        placeholder: "Descreva o motivo da rejeição...",
+      });
+      textarea.value = reasonDraft;
+      textarea.addEventListener("input", (e) => {
+        reasonDraft = e.target.value;
+        if (inlineError && reasonDraft.trim()) {
+          inlineError = "";
+          const errNode = wrapper.querySelector(".inline-error");
+          if (errNode) errNode.remove();
+        }
+      });
+
+      const chips = el(
+        "div",
+        { class: "chip-row", "aria-label": "Motivos rápidos de rejeição" },
+        REJECTION_QUICK_CHIPS.map((chipText) =>
+          el("button", {
+            type: "button",
+            class: `chip-btn${reasonDraft === chipText ? " active" : ""}`,
+            text: chipText,
+            onclick: () => {
+              reasonDraft = chipText;
+              inlineError = "";
+              renderInbox();
+            },
+          }),
+        ),
+      );
+
+      actionArea = el("div", { class: "inline-decision-box" }, [
+        el("h3", { text: "Rejeitar pedido" }),
+        chips,
+        el("div", { class: "field" }, [
+          el("label", { for: "inline-reject-reason", text: "Motivo da rejeição" }),
+          textarea,
+        ]),
+        inlineError ? el("p", { class: "inline-error", role: "alert", text: inlineError }) : null,
+        el("div", { class: "actions" }, [
+          el("button", {
+            type: "button",
+            class: "btn btn-danger",
+            disabled: submitting ? "disabled" : null,
+            text: submitting ? "Enviando..." : "Confirmar rejeição",
+            onclick: () => submitDecision(false),
+          }),
+          el("button", {
+            type: "button",
+            class: "btn btn-secondary",
+            disabled: submitting ? "disabled" : null,
+            text: "Cancelar",
+            onclick: cancelDecision,
+          }),
+        ]),
+      ]);
+    } else {
+      actionArea = el("div", { class: "actions" }, [
+        el("button", {
+          type: "button",
+          class: "btn btn-ok",
+          text: "Aprovar",
+          onclick: () => openDecision("approve"),
+        }),
+        el("button", {
+          type: "button",
+          class: "btn btn-danger",
+          text: "Rejeitar",
+          onclick: () => openDecision("reject"),
+        }),
+      ]);
+    }
+
+    const shortcuts = el("div", { class: "shortcuts-hint" }, [
+      el("span", {}, [el("kbd", { text: "J" }), " / ", el("kbd", { text: "K" }), " navegar"]),
+      el("span", {}, [el("kbd", { text: "A" }), " aprovar"]),
+      el("span", {}, [el("kbd", { text: "R" }), " rejeitar"]),
+      el("span", {}, [el("kbd", { text: "Esc" }), " cancelar"]),
+    ]);
+
+    return el("div", { class: "approvals-detail" }, [
+      el("div", { class: "detail-header" }, [
+        el("div", {}, [
+          el("div", { class: "mono muted", text: `Pedido #${order.id}` }),
+          el("h3", { class: "detail-title", text: order.itemName || "-" }),
+        ]),
+        el("div", { class: "detail-badges" }, headerBadges),
+      ]),
+      stepper,
+      ...warningNodes,
+      summaryGrid,
+      actionArea,
+      shortcuts,
+    ]);
+  }
+
+  function renderInbox() {
+    const session = decodeJwtSession(getToken());
+    const header = el("div", { class: "card-header" }, [
+      el("h2", { text: `Aprovações pendentes (${pending.length})` }),
+      el("button", { type: "button", class: "btn btn-secondary", text: "Atualizar", onclick: load }),
+    ]);
+
+    if (!pending.length) {
+      wrapper.replaceChildren(
+        el("div", { class: "card" }, [
+          header,
+          el("div", { class: "empty-state" }, [
+            el("h3", { text: "Fila limpa" }),
+            el("p", { text: "Nenhum pedido aguardando aprovação humana." }),
+          ]),
+        ]),
+      );
+      return;
+    }
+
+    const current = getSelectedOrder();
+    selectedId = current.id;
+
+    wrapper.replaceChildren(
+      el("div", { class: "card" }, [header]),
+      el("div", { class: "approvals-shell" }, [buildListPane(session), buildDetailPane(current, session)]),
+    );
+  }
+
   async function load() {
-    card.replaceChildren(el("h2", { text: "Aprovações pendentes" }), skeletonLoader());
+    wrapper.replaceChildren(
+      el("div", { class: "card" }, [el("h2", { text: "Aprovações pendentes" }), skeletonLoader()]),
+    );
     try {
       const orders = await api.listOrders();
-      const pending = orders.filter((o) => String(o.status || "").includes("PENDING"));
-      const rows = pending.length
-        ? pending.map((o) =>
-            el("tr", {}, [
-              el("td", { class: "mono num", text: `#${o.id}` }),
-              el("td", { text: o.itemName || "-" }),
-              el("td", { text: o.requester || "-" }),
-              el("td", { class: "num", text: formatMoney(o.totalAmount) }),
-              el("td", {}, [labelWithCode(describeApproverRole(o.requiredApproverRole))]),
-              el("td", {}, [statusBadge(o.status)]),
-              el("td", {}, [
-                el("div", { class: "actions" }, [
-                  el("button", { class: "btn btn-ok", text: "Aprovar", onclick: () => decide(o.id, true) }),
-                  el("button", { class: "btn btn-danger", text: "Rejeitar", onclick: () => decide(o.id, false) }),
-                ]),
-              ]),
-            ]),
-          )
-        : [emptyRow(7, "Nenhum pedido aguardando aprovação humana.")];
-      card.replaceChildren(
-        el("div", { class: "card-header" }, [
-          el("h2", { text: `Aprovações pendentes (${pending.length})` }),
-          el("button", { class: "btn btn-secondary", text: "Atualizar", onclick: load }),
-        ]),
-        buildTable(["ID", "Item", "Solicitante", "Total", "Alçada", "Status", "Ações"], rows),
-      );
+      pending = orders.filter((o) => String(o.status || "").includes("PENDING"));
+      notifyPendingCount(pending.length);
+      if (!pending.some((o) => o.id === selectedId)) {
+        selectedId = pending.length ? pending[0].id : null;
+      }
+      renderInbox();
     } catch (err) {
-      card.replaceChildren(el("h2", { text: "Aprovações pendentes" }), errorOrAuthBlock(err, onOpenSession));
+      notifyPendingCount(0);
+      wrapper.replaceChildren(
+        el("div", { class: "card" }, [
+          el("h2", { text: "Aprovações pendentes" }),
+          errorOrAuthBlock(err, onOpenSession),
+        ]),
+      );
     }
   }
+
+  activeApprovalsKeyHandler = (event) => {
+    if (!document.body.contains(wrapper)) {
+      document.removeEventListener("keydown", activeApprovalsKeyHandler);
+      activeApprovalsKeyHandler = null;
+      return;
+    }
+    const dialog = document.getElementById("session-dialog");
+    if (dialog?.open) return;
+    const tag = event.target?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || event.target?.isContentEditable) {
+      if (event.key === "Escape" && decisionMode) {
+        event.preventDefault();
+        cancelDecision();
+      }
+      return;
+    }
+    if (!pending.length) return;
+    const key = event.key.toLowerCase();
+    if (key === "j") {
+      event.preventDefault();
+      const idx = getSelectedIndex();
+      const next = pending[(idx + 1) % pending.length];
+      selectOrder(next.id);
+    } else if (key === "k") {
+      event.preventDefault();
+      const idx = getSelectedIndex();
+      const prev = pending[(idx - 1 + pending.length) % pending.length];
+      selectOrder(prev.id);
+    } else if (key === "a") {
+      event.preventDefault();
+      openDecision("approve");
+    } else if (key === "r") {
+      event.preventDefault();
+      openDecision("reject");
+    } else if (event.key === "Escape" && decisionMode) {
+      event.preventDefault();
+      cancelDecision();
+    }
+  };
+  document.addEventListener("keydown", activeApprovalsKeyHandler);
 
   await load();
 }

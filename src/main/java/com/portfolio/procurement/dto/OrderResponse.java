@@ -28,6 +28,7 @@ public record OrderResponse(
         String ruleTriggered,
         String rejectionReason,
         BudgetState budgetState,
+        OffsetDateTime holdExpiresAt,
         OffsetDateTime createdAt,
         OffsetDateTime updatedAt) {
     public static OrderResponse from(PurchaseOrder order) {
@@ -51,6 +52,7 @@ public record OrderResponse(
                 order.getRuleTriggered(),
                 order.getRejectionReason(),
                 order.getBudgetState(),
+                order.getHoldExpiresAt(),
                 order.getCreatedAt(),
                 order.getUpdatedAt());
     }
