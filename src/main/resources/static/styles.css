@@ -1349,6 +1349,7 @@ kbd {
 .nav-badge.hidden,
 .banner.hidden,
 .session-preview.hidden,
-.card.hidden {
+.card.hidden,
+.lookup-hint.hidden {
   display: none;
 }

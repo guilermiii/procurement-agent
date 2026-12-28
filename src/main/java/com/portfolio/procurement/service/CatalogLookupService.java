@@ -5,6 +5,7 @@ import com.portfolio.procurement.dto.SupplierLookupResponse;
 import com.portfolio.procurement.model.CatalogItem;
 import com.portfolio.procurement.model.ExpenseType;
 import com.portfolio.procurement.model.InternalInventory;
+import com.portfolio.procurement.model.InventoryType;
 import com.portfolio.procurement.model.ItemCategory;
 import com.portfolio.procurement.model.Quote;
 import com.portfolio.procurement.model.Supplier;
@@ -68,12 +69,19 @@ public class CatalogLookupService {
                             candidate.compareTo(existing) < 0 ? candidate : existing);
         }
 
-        Map<Long, Integer> stockByItemId = new HashMap<>();
+        Map<Long, Integer> hardwareStockByItemId = new HashMap<>();
+        Map<String, Integer> saasPoolByCapabilityKey = new HashMap<>();
         for (InternalInventory inv : inventoryRepository.findAll()) {
-            Long itemId = inv.getCatalogItemId();
             int qty = inv.getAvailableQuantity() != null ? inv.getAvailableQuantity() : 0;
-            if (itemId != null && qty > 0) {
-                stockByItemId.merge(itemId, qty, Integer::sum);
+            if (qty <= 0) {
+                continue;
+            }
+            if (inv.getInventoryType() == InventoryType.HARDWARE_STOCK
+                    && inv.getCatalogItemId() != null) {
+                hardwareStockByItemId.merge(inv.getCatalogItemId(), qty, Integer::sum);
+            } else if (inv.getInventoryType() == InventoryType.SAAS_LICENSE_POOL
+                    && inv.getCapabilityKey() != null) {
+                saasPoolByCapabilityKey.merge(inv.getCapabilityKey(), qty, Integer::sum);
             }
         }
 
@@ -95,7 +103,8 @@ public class CatalogLookupService {
                                             ? activeQuotesByItemId.getOrDefault(itemId, 0L)
                                             : 0L;
                             int internalStock =
-                                    itemId != null ? stockByItemId.getOrDefault(itemId, 0) : 0;
+                                    resolveAvailableInternalQuantity(
+                                            item, hardwareStockByItemId, saasPoolByCapabilityKey);
                             ExpenseType expenseType =
                                     resolveReferenceExpenseType(item.getCategory(), referencePrice);
                             return new CatalogLookupResponse(
@@ -153,6 +162,22 @@ public class CatalogLookupService {
         return supplier.isInfosecCertified()
                 && supplier.getInfosecExpiresAt() != null
                 && !supplier.getInfosecExpiresAt().isBefore(todayUtc);
+    }
+
+    private int resolveAvailableInternalQuantity(
+            CatalogItem item,
+            Map<Long, Integer> hardwareStockByItemId,
+            Map<String, Integer> saasPoolByCapabilityKey) {
+        if (item.getCategory() == ItemCategory.HARDWARE
+                || item.getCategory() == ItemCategory.PERIPHERAL) {
+            return item.getId() != null ? hardwareStockByItemId.getOrDefault(item.getId(), 0) : 0;
+        }
+        if (item.getCategory() == ItemCategory.SAAS) {
+            return item.getCapabilityKey() != null
+                    ? saasPoolByCapabilityKey.getOrDefault(item.getCapabilityKey(), 0)
+                    : 0;
+        }
+        return 0;
     }
 
     private ExpenseType resolveReferenceExpenseType(

@@ -90,23 +90,27 @@ class CatalogLookupServiceTest {
 
         Supplier active1 = withId(new Supplier("Dell", SupplierStatus.ACTIVE), 1L);
         Supplier active2 = withId(new Supplier("Kalunga", SupplierStatus.ACTIVE), 2L);
-        Supplier blocked = withId(new Supplier("Blocked Corp", SupplierStatus.BLOCKED), 3L);
 
         Quote qExpensive =
                 new Quote(active2, notebook, "Notebook Dell", new BigDecimal("4500.00"), 5);
         Quote qCheap = new Quote(active1, notebook, "Notebook Dell", new BigDecimal("3900.00"), 7);
-        Quote qBlocked =
-                new Quote(blocked, notebook, "Notebook Dell", new BigDecimal("1000.00"), 1);
 
         InternalInventory inv1 =
                 new InternalInventory(10L, "laptop", InventoryType.HARDWARE_STOCK, 3, "almox-a");
         InternalInventory inv2 =
                 new InternalInventory(10L, "laptop", InventoryType.HARDWARE_STOCK, 2, "almox-b");
+        InternalInventory mismatched =
+                new InternalInventory(
+                        10L, "laptop", InventoryType.SAAS_LICENSE_POOL, 99, "wrong-type");
+        InternalInventory sharedSaasPool =
+                new InternalInventory(
+                        999L, "task-management", InventoryType.SAAS_LICENSE_POOL, 7, "pool-jira");
 
         when(catalogItemRepository.findAll()).thenReturn(List.of(trello, notebook, mouse));
         when(quoteRepository.findAllBySupplierStatus(SupplierStatus.ACTIVE))
                 .thenReturn(List.of(qExpensive, qCheap));
-        when(inventoryRepository.findAll()).thenReturn(List.of(inv1, inv2));
+        when(inventoryRepository.findAll())
+                .thenReturn(List.of(inv1, inv2, mismatched, sharedSaasPool));
 
         List<CatalogLookupResponse> result = service.listCatalog(null);
 
@@ -130,7 +134,34 @@ class CatalogLookupServiceTest {
         CatalogLookupResponse trelloDto = result.get(2);
         assertThat(trelloDto.sanctioned()).isFalse();
         assertThat(trelloDto.expenseType()).isEqualTo(ExpenseType.OPEX);
-        assertThat(qBlocked.getSupplier().getStatus()).isEqualTo(SupplierStatus.BLOCKED);
+        assertThat(trelloDto.availableInternalQuantity()).isEqualTo(7);
+    }
+
+    @Test
+    void ignoresInternalInventoryForCloudAndServiceCategories() throws Exception {
+        CatalogItem cloud =
+                withId(
+                        new CatalogItem(
+                                "AWS EC2",
+                                ItemCategory.CLOUD,
+                                "compute",
+                                BillingCycle.MONTHLY,
+                                DataClassification.CONFIDENTIAL,
+                                true),
+                        20L);
+        InternalInventory wrongCloudStock =
+                new InternalInventory(20L, "compute", InventoryType.HARDWARE_STOCK, 4, "ignored");
+        InternalInventory wrongCloudPool =
+                new InternalInventory(
+                        20L, "compute", InventoryType.SAAS_LICENSE_POOL, 6, "ignored");
+
+        when(catalogItemRepository.findAll()).thenReturn(List.of(cloud));
+        when(quoteRepository.findAllBySupplierStatus(SupplierStatus.ACTIVE)).thenReturn(List.of());
+        when(inventoryRepository.findAll()).thenReturn(List.of(wrongCloudStock, wrongCloudPool));
+
+        List<CatalogLookupResponse> result = service.listCatalog(null);
+        assertThat(result).hasSize(1);
+        assertThat(result.getFirst().availableInternalQuantity()).isZero();
     }
 
     @Test

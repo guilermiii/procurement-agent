@@ -449,15 +449,22 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     name: "itemName",
     list: "direct-item-list",
     autocomplete: "off",
+    "aria-describedby": "direct-item-hint",
     required: true,
     placeholder: "ex: Notebook Dell",
   });
   const directItemList = el("datalist", { id: "direct-item-list" });
   const directItemHint = el("div", { id: "direct-item-hint", class: "lookup-hint hidden", "aria-live": "polite" });
 
-  const directSupplierSelect = el("select", { id: "direct-supplier", name: "supplierId" }, [
-    el("option", { value: "", text: "Seleção automática (melhor cotação)" }),
-  ]);
+  const directSupplierSelect = el(
+    "select",
+    {
+      id: "direct-supplier",
+      name: "supplierId",
+      "aria-describedby": "direct-supplier-hint",
+    },
+    [el("option", { value: "", text: "Seleção automática (melhor cotação)" })],
+  );
   const directSupplierHint = el("div", {
     id: "direct-supplier-hint",
     class: "lookup-hint hidden",
@@ -545,7 +552,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     const dpaCls = match.dpaSigned ? "badge badge-ok" : "badge badge-warn";
     const dpaText = match.dpaSigned ? "DPA assinado" : "Sem DPA";
 
-    directSupplierHint.className = "lookup-hint";
+    directSupplierHint.className = match.status === "BLOCKED" ? "lookup-hint lookup-hint--danger" : "lookup-hint";
     directSupplierHint.replaceChildren(
       el("div", { class: "lookup-hint-badges" }, [
         el("span", { class: statusCls, text: statusDesc.label }),
@@ -565,7 +572,8 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
           parts.push(`Ref. ${formatMoney(item.referenceUnitPrice)}`);
         }
         if (!item.sanctioned) parts.push("Não homologado");
-        return el("option", { value: item.itemName, label: parts.join(" · ") || item.itemName });
+        const optionLabel = parts.length ? `${item.itemName} — ${parts.join(" · ")}` : item.itemName;
+        return el("option", { value: item.itemName, label: optionLabel });
       }),
     );
 
@@ -592,6 +600,16 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     if (!isActive() || seq !== lookupSeq) return;
     catalogItems = catalogRes.status === "fulfilled" && Array.isArray(catalogRes.value) ? catalogRes.value : [];
     suppliers = suppliersRes.status === "fulfilled" && Array.isArray(suppliersRes.value) ? suppliersRes.value : [];
+    const lookupErrors = [];
+    if (catalogRes.status === "rejected" && catalogRes.reason?.status !== 401) {
+      lookupErrors.push(`catálogo (${catalogRes.reason?.message || "erro"})`);
+    }
+    if (suppliersRes.status === "rejected" && suppliersRes.reason?.status !== 401) {
+      lookupErrors.push(`fornecedores (${suppliersRes.reason?.message || "erro"})`);
+    }
+    if (lookupErrors.length) {
+      notify(`Não foi possível carregar dados auxiliares: ${lookupErrors.join(", ")}.`, "warn");
+    }
     renderLookupOptions();
   }
 

@@ -467,8 +467,9 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await page.getByRole("tab", { name: "Pedido Estruturado" }).click();
 
     await expect(page.locator("#direct-item-list option")).toHaveCount(2);
-    await page.fill("#direct-item", "Notebook Dell");
     const itemHint = page.locator("#direct-item-hint");
+    await expect(itemHint).toBeHidden();
+    await page.fill("#direct-item", "Notebook Dell");
     await expect(itemHint).toBeVisible();
     await expect(itemHint).toContainText("CAPEX");
     await expect(itemHint).toContainText("Estoque interno: 3");
@@ -477,16 +478,23 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
 
     await page.fill("#direct-item", "Trello");
     await expect(itemHint).toContainText("Não homologado (Shadow IT)");
+    await expect(itemHint).toHaveClass(/lookup-hint--danger/);
     await page.fill("#direct-item", "Notebook Dell");
 
     await page.locator("#panel-structured summary").click();
     const supplierSelect = page.locator("#direct-supplier");
+    const supplierHint = page.locator("#direct-supplier-hint");
+    await expect(supplierHint).toBeHidden();
     await expect(supplierSelect).toContainText("Dell Oficial — Homologado · InfoSec OK · DPA OK");
     await expect(supplierSelect).toContainText("Fornecedor Bloqueado — Bloqueado · Sem InfoSec · Sem DPA");
 
-    await supplierSelect.selectOption("7");
-    const supplierHint = page.locator("#direct-supplier-hint");
+    await supplierSelect.selectOption("9");
     await expect(supplierHint).toBeVisible();
+    await expect(supplierHint).toHaveClass(/lookup-hint--danger/);
+
+    await supplierSelect.selectOption("7");
+    await expect(supplierHint).toBeVisible();
+    await expect(supplierHint).not.toHaveClass(/lookup-hint--danger/);
     await expect(supplierHint).toContainText("Homologado");
     await expect(supplierHint).toContainText("InfoSec válido");
     await expect(supplierHint).toContainText("DPA assinado");
@@ -494,8 +502,8 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await page.locator('#structured-order-form button[type="submit"]').click();
     await expect.poll(() => submittedPayload?.supplierId).toBe(7);
     expect(submittedPayload.itemName).toBe("Notebook Dell");
-    await expect(itemHint).toHaveClass(/hidden/);
-    await expect(supplierHint).toHaveClass(/hidden/);
+    await expect(itemHint).toBeHidden();
+    await expect(supplierHint).toBeHidden();
   });
 
   test("4. Agent order form sends Idempotency-Key to /api/agent/orders and shows unified result card with cost/audit link", async ({
