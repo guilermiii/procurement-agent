@@ -462,4 +462,75 @@ class OrderServiceTest {
             assertThat(validator.validate(invalid)).hasSize(1);
         }
     }
+
+    @Test
+    void shouldThrowNotFoundForMissingCatalogItemOnDirectCreateOrder() {
+        CreateOrderRequest req =
+                new CreateOrderRequest(
+                        "alice",
+                        "TI",
+                        "windows-server",
+                        2,
+                        null,
+                        null,
+                        "servidor",
+                        0,
+                        0,
+                        BigDecimal.ZERO);
+
+        when(idempotencyService.computeHash(req)).thenReturn("hash-missing-direct");
+        when(idempotencyService.findAndValidate("key-missing-direct", "hash-missing-direct"))
+                .thenReturn(Optional.empty());
+        when(catalogItemRepository.findByNormalizedItemName("windows-server"))
+                .thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> orderService.createOrder("key-missing-direct", req))
+                .isInstanceOf(ResourceNotFoundException.class)
+                .hasMessageContaining("windows-server");
+        verify(orderRepository, never()).save(any());
+    }
+
+    @Test
+    void shouldRejectMissingCatalogItemWithout404WhenCreatedForAgent() {
+        CreateOrderRequest req =
+                new CreateOrderRequest(
+                        "alice",
+                        "TI",
+                        "windows-server",
+                        2,
+                        null,
+                        null,
+                        "licenca servidor",
+                        0,
+                        0,
+                        BigDecimal.ZERO);
+
+        when(idempotencyService.findAndValidate("key-missing-agent", "hash-missing-agent"))
+                .thenReturn(Optional.empty());
+        when(catalogItemRepository.findByNormalizedItemName("windows-server"))
+                .thenReturn(Optional.empty());
+        when(orderRepository.save(any(PurchaseOrder.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        OrderService.CreateOrderResult result =
+                orderService.createOrderForAgent("key-missing-agent", req, "hash-missing-agent");
+
+        assertThat(result.created()).isTrue();
+        assertThat(result.order().getStatus()).isEqualTo(OrderStatus.REJECTED);
+        assertThat(result.order().getRuleTriggered())
+                .isEqualTo(OrderService.RULE_CATALOG_ITEM_NOT_FOUND);
+        assertThat(result.order().getTotalAmount()).isEqualByComparingTo(BigDecimal.ZERO);
+        assertThat(result.order().getBudgetState()).isEqualTo(BudgetState.NONE);
+        assertThat(result.order().getRejectionReason()).contains("windows-server");
+        verify(auditService)
+                .record(
+                        any(),
+                        eq("alice"),
+                        eq(null),
+                        eq("REJECTED"),
+                        eq(OrderService.RULE_CATALOG_ITEM_NOT_FOUND),
+                        eq("licenca servidor"),
+                        eq(0),
+                        eq(0),
+                        eq(BigDecimal.ZERO));
+    }
 }

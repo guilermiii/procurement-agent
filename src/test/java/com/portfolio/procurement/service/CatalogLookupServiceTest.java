@@ -203,6 +203,217 @@ class CatalogLookupServiceTest {
     }
 
     @Test
+    void searchCatalogFlexibleHandlesPluralAccentsHyphensPrefixesAndAliases() throws Exception {
+        CatalogItem monitor =
+                withId(
+                        new CatalogItem(
+                                "monitor 27 polegadas",
+                                ItemCategory.HARDWARE,
+                                "hardware_monitor",
+                                BillingCycle.ONE_TIME,
+                                DataClassification.INTERNAL,
+                                true),
+                        1L);
+        CatalogItem dock =
+                withId(
+                        new CatalogItem(
+                                "estacao dock usb",
+                                ItemCategory.HARDWARE,
+                                "hardware_dock",
+                                BillingCycle.ONE_TIME,
+                                DataClassification.INTERNAL,
+                                true),
+                        2L);
+        CatalogItem notebook =
+                withId(
+                        new CatalogItem(
+                                "notebook",
+                                ItemCategory.HARDWARE,
+                                "hardware_laptop",
+                                BillingCycle.ONE_TIME,
+                                DataClassification.INTERNAL,
+                                true),
+                        3L);
+        CatalogItem mouse =
+                withId(
+                        new CatalogItem(
+                                "mouse sem fio",
+                                ItemCategory.PERIPHERAL,
+                                "peripheral_mouse",
+                                BillingCycle.ONE_TIME,
+                                DataClassification.INTERNAL,
+                                true),
+                        4L);
+        CatalogItem jira =
+                withId(
+                        new CatalogItem(
+                                "jira software",
+                                ItemCategory.SAAS,
+                                "project-tracking",
+                                BillingCycle.MONTHLY,
+                                DataClassification.CONFIDENTIAL,
+                                true),
+                        5L);
+        CatalogItem licenca =
+                withId(
+                        new CatalogItem(
+                                "licenca de software",
+                                ItemCategory.SAAS,
+                                "saas_general",
+                                BillingCycle.MONTHLY,
+                                DataClassification.INTERNAL,
+                                true),
+                        6L);
+
+        when(catalogItemRepository.findAll())
+                .thenReturn(List.of(monitor, dock, notebook, mouse, jira, licenca));
+        when(quoteRepository.findAllBySupplierStatus(SupplierStatus.ACTIVE)).thenReturn(List.of());
+        when(inventoryRepository.findAll()).thenReturn(List.of());
+
+        assertThat(service.searchCatalogFlexible("monitores", 5))
+                .extracting(CatalogLookupResponse::itemName)
+                .containsExactly("monitor 27 polegadas");
+
+        assertThat(service.searchCatalogFlexible("estação dock", 5))
+                .extracting(CatalogLookupResponse::itemName)
+                .containsExactly("estacao dock usb");
+
+        assertThat(service.searchCatalogFlexible("estações-dock", 5))
+                .extracting(CatalogLookupResponse::itemName)
+                .containsExactly("estacao dock usb");
+
+        assertThat(service.searchCatalogFlexible("compra de mouses sem fio", 5))
+                .extracting(CatalogLookupResponse::itemName)
+                .containsExactly("mouse sem fio");
+
+        assertThat(service.searchCatalogFlexible("tela", 5))
+                .extracting(CatalogLookupResponse::itemName)
+                .containsExactly("monitor 27 polegadas");
+
+        assertThat(service.searchCatalogFlexible("laptop", 5))
+                .extracting(CatalogLookupResponse::itemName)
+                .containsExactly("notebook");
+
+        var exactLicense = service.searchCatalogScored("licenca de software", 5);
+        assertThat(exactLicense.getFirst().item().itemName()).isEqualTo("licenca de software");
+        assertThat(exactLicense.getFirst().score())
+                .isEqualTo(CatalogLookupService.SCORE_EXACT_ITEM_NAME);
+
+        assertThat(service.searchCatalogFlexible("licencas de windows-server", 5)).isEmpty();
+        assertThat(service.searchCatalogFlexible("windows-server", 5)).isEmpty();
+
+        var trackingScored = service.searchCatalogScored("tracking", 5);
+        assertThat(trackingScored).hasSize(1);
+        assertThat(trackingScored.getFirst().item().itemName()).isEqualTo("jira software");
+        assertThat(trackingScored.getFirst().score()).isEqualTo(60);
+
+        assertThat(service.normalizeSearchTerm("licencas de windows-server"))
+                .isEqualTo("windows server");
+        assertThat(service.normalizeSearchTerm("  Estação-Dock  ")).isEqualTo("estacao dock");
+    }
+
+    @Test
+    void searchCatalogFlexibleAppliesLimitsAndDefaultsForBlankQueries() throws Exception {
+        List<CatalogItem> items = new java.util.ArrayList<>();
+        for (int i = 1; i <= 12; i++) {
+            boolean sanctioned = i <= 10;
+            items.add(
+                    withId(
+                            new CatalogItem(
+                                    String.format("item %02d", i),
+                                    ItemCategory.HARDWARE,
+                                    "cap_" + i,
+                                    BillingCycle.ONE_TIME,
+                                    DataClassification.INTERNAL,
+                                    sanctioned),
+                            (long) i));
+        }
+
+        when(catalogItemRepository.findAll()).thenReturn(items);
+        when(quoteRepository.findAllBySupplierStatus(SupplierStatus.ACTIVE)).thenReturn(List.of());
+        when(inventoryRepository.findAll()).thenReturn(List.of());
+
+        assertThat(service.listCatalog(null)).hasSize(12);
+        assertThat(service.searchCatalogFlexible(null, 0)).hasSize(5);
+        assertThat(service.searchCatalogFlexible("   ", -3)).hasSize(5);
+        assertThat(service.searchCatalogFlexible("item", 50)).hasSize(10);
+        assertThat(service.searchCatalogFlexible("item", 3)).hasSize(3);
+    }
+
+    @Test
+    void findsTopSanctionedItemsByCategorySortedAlphabetically() throws Exception {
+        CatalogItem unsanctioned =
+                withId(
+                        new CatalogItem(
+                                "trello gratuito",
+                                ItemCategory.SAAS,
+                                "project_management",
+                                BillingCycle.MONTHLY,
+                                DataClassification.CONFIDENTIAL,
+                                false),
+                        1L);
+        CatalogItem zSaas =
+                withId(
+                        new CatalogItem(
+                                "zoom pro",
+                                ItemCategory.SAAS,
+                                "video",
+                                BillingCycle.MONTHLY,
+                                DataClassification.CONFIDENTIAL,
+                                true),
+                        2L);
+        CatalogItem jira =
+                withId(
+                        new CatalogItem(
+                                "jira software",
+                                ItemCategory.SAAS,
+                                "project_management",
+                                BillingCycle.MONTHLY,
+                                DataClassification.CONFIDENTIAL,
+                                true),
+                        3L);
+        CatalogItem crm =
+                withId(
+                        new CatalogItem(
+                                "crm corporativo",
+                                ItemCategory.SAAS,
+                                "crm",
+                                BillingCycle.MONTHLY,
+                                DataClassification.RESTRICTED_PII,
+                                true),
+                        4L);
+        CatalogItem slack =
+                withId(
+                        new CatalogItem(
+                                "slack enterprise",
+                                ItemCategory.SAAS,
+                                "chat",
+                                BillingCycle.MONTHLY,
+                                DataClassification.CONFIDENTIAL,
+                                true),
+                        5L);
+        CatalogItem hardware =
+                withId(
+                        new CatalogItem(
+                                "monitor 27 polegadas",
+                                ItemCategory.HARDWARE,
+                                "hardware_monitor",
+                                BillingCycle.ONE_TIME,
+                                DataClassification.INTERNAL,
+                                true),
+                        6L);
+
+        when(catalogItemRepository.findAll())
+                .thenReturn(List.of(unsanctioned, zSaas, jira, crm, slack, hardware));
+        when(quoteRepository.findAllBySupplierStatus(SupplierStatus.ACTIVE)).thenReturn(List.of());
+        when(inventoryRepository.findAll()).thenReturn(List.of());
+
+        assertThat(service.findSanctionedByCategory(ItemCategory.SAAS, 3))
+                .extracting(CatalogLookupResponse::itemName)
+                .containsExactly("crm corporativo", "jira software", "slack enterprise");
+    }
+
+    @Test
     void listsSuppliersWithInfosecValidityQuoteCountAndStatusFilter() throws Exception {
         Supplier validActive =
                 withId(

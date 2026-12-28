@@ -5,9 +5,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.portfolio.procurement.agent.tools.ProcurementTools;
+import com.portfolio.procurement.agent.tools.TurnContextCollector;
+import com.portfolio.procurement.dto.CatalogLookupResponse;
 import com.portfolio.procurement.model.BillingCycle;
 import com.portfolio.procurement.model.Budget;
 import com.portfolio.procurement.model.CatalogItem;
@@ -24,12 +27,15 @@ import com.portfolio.procurement.model.SupplierStatus;
 import com.portfolio.procurement.repository.BudgetRepository;
 import com.portfolio.procurement.repository.CatalogItemRepository;
 import com.portfolio.procurement.repository.InternalInventoryRepository;
+import com.portfolio.procurement.repository.PurchaseOrderRepository;
 import com.portfolio.procurement.repository.QuoteRepository;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
@@ -41,6 +47,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.ai.chat.model.ToolContext;
+import org.springframework.ai.tool.annotation.ToolParam;
+import org.springframework.data.domain.PageRequest;
 
 @ExtendWith(MockitoExtension.class)
 class ProcurementToolsTest {
@@ -49,6 +57,8 @@ class ProcurementToolsTest {
     @Mock private BudgetRepository budgetRepository;
     @Mock private CatalogItemRepository catalogItemRepository;
     @Mock private InternalInventoryRepository inventoryRepository;
+    @Mock private PurchaseOrderRepository orderRepository;
+    @Mock private CatalogLookupService catalogLookupService;
     @Mock private OrderService orderService;
 
     private ProcurementTools procurementTools;
@@ -62,6 +72,8 @@ class ProcurementToolsTest {
                         budgetRepository,
                         catalogItemRepository,
                         inventoryRepository,
+                        orderRepository,
+                        catalogLookupService,
                         orderService,
                         new PolicyService(),
                         fixedClock);
@@ -111,6 +123,49 @@ class ProcurementToolsTest {
     }
 
     @Test
+    void shouldResolveQuotesViaFlexibleSearchWhenSingleHighConfidenceCandidateExists() {
+        Supplier cert =
+                new Supplier(
+                        "Dell Brasil", SupplierStatus.ACTIVE, true, LocalDate.of(2027, 1, 1), true);
+        setId(cert, 2L);
+        CatalogItem monitor =
+                new CatalogItem(
+                        "monitor 27 polegadas",
+                        ItemCategory.HARDWARE,
+                        "hardware_monitor",
+                        BillingCycle.ONE_TIME,
+                        DataClassification.INTERNAL,
+                        true);
+        setId(monitor, 10L);
+        CatalogLookupResponse lookup =
+                new CatalogLookupResponse(
+                        10L,
+                        "monitor 27 polegadas",
+                        ItemCategory.HARDWARE,
+                        "hardware_monitor",
+                        BillingCycle.ONE_TIME,
+                        DataClassification.INTERNAL,
+                        true,
+                        new BigDecimal("1800.00"),
+                        ExpenseType.CAPEX,
+                        0,
+                        1);
+        Quote q = new Quote(cert, monitor, "monitor 27 polegadas", new BigDecimal("1800.00"), 3);
+
+        when(quoteRepository.findActiveQuotesByItemName("monitores", SupplierStatus.ACTIVE))
+                .thenReturn(List.of());
+        when(catalogLookupService.searchCatalogScored("monitores", 5))
+                .thenReturn(List.of(new CatalogLookupService.ScoredCatalogMatch(lookup, 70)));
+        when(quoteRepository.findByCatalogItemIdAndSupplierStatus(10L, SupplierStatus.ACTIVE))
+                .thenReturn(List.of(q));
+
+        var result = procurementTools.listQuotesForItem("monitores");
+
+        assertThat(result).hasSize(1);
+        assertThat(result.getFirst().itemName()).isEqualTo("monitor 27 polegadas");
+    }
+
+    @Test
     void shouldCheckInternalInventoryAndCatalogWithShadowItAlternatives() {
         CatalogItem unsanctioned =
                 new CatalogItem(
@@ -146,7 +201,10 @@ class ProcurementToolsTest {
                                         5,
                                         "POOL-1")));
 
-        var summary = procurementTools.checkInternalInventoryAndCatalog("trello gratuito");
+        TurnContextCollector collector = new TurnContextCollector();
+        ToolContext ctx = new ToolContext(Map.of(ProcurementTools.CTX_TURN_COLLECTOR, collector));
+
+        var summary = procurementTools.checkInternalInventoryAndCatalog("trello gratuito", ctx);
 
         assertThat(summary.found()).isTrue();
         assertThat(summary.sanctioned()).isFalse();
@@ -156,33 +214,303 @@ class ProcurementToolsTest {
     }
 
     @Test
-    void shouldReturnCapexAndOpexBudgets() {
+    void shouldFallbackToUniqueHighConfidenceMatchOrReturnSuggestionsInInventoryTool() {
+        CatalogItem monitor =
+                new CatalogItem(
+                        "monitor 27 polegadas",
+                        ItemCategory.HARDWARE,
+                        "hardware_monitor",
+                        BillingCycle.ONE_TIME,
+                        DataClassification.INTERNAL,
+                        true);
+        setId(monitor, 11L);
+        CatalogLookupResponse monitorDto =
+                new CatalogLookupResponse(
+                        11L,
+                        "monitor 27 polegadas",
+                        ItemCategory.HARDWARE,
+                        "hardware_monitor",
+                        BillingCycle.ONE_TIME,
+                        DataClassification.INTERNAL,
+                        true,
+                        new BigDecimal("1800.00"),
+                        ExpenseType.CAPEX,
+                        0,
+                        3);
+
+        when(catalogItemRepository.findByNormalizedItemName("monitores"))
+                .thenReturn(Optional.empty());
+        when(catalogLookupService.searchCatalogScored("monitores", 5))
+                .thenReturn(List.of(new CatalogLookupService.ScoredCatalogMatch(monitorDto, 70)));
+        when(catalogItemRepository.findById(11L)).thenReturn(Optional.of(monitor));
+        when(inventoryRepository.findByCatalogItemIdAndInventoryTypeAndAvailableQuantityGreaterThan(
+                        11L, InventoryType.HARDWARE_STOCK, 0))
+                .thenReturn(List.of());
+
+        TurnContextCollector collector = new TurnContextCollector();
+        ToolContext ctx = new ToolContext(Map.of(ProcurementTools.CTX_TURN_COLLECTOR, collector));
+
+        var found = procurementTools.checkInternalInventoryAndCatalog("monitores", ctx);
+        assertThat(found.found()).isTrue();
+        assertThat(found.itemName()).isEqualTo("monitor 27 polegadas");
+        assertThat(collector.catalogOptions()).hasSize(1);
+
+        // Missing item returns found=false and suggestions (no 404)
+        CatalogLookupResponse suggested =
+                new CatalogLookupResponse(
+                        99L,
+                        "jira software",
+                        ItemCategory.SAAS,
+                        "project_management",
+                        BillingCycle.MONTHLY,
+                        DataClassification.CONFIDENTIAL,
+                        true,
+                        new BigDecimal("90.00"),
+                        ExpenseType.OPEX,
+                        5,
+                        3);
+        when(catalogItemRepository.findByNormalizedItemName("windows-server"))
+                .thenReturn(Optional.empty());
+        when(catalogLookupService.searchCatalogScored("windows-server", 5))
+                .thenReturn(List.of(new CatalogLookupService.ScoredCatalogMatch(suggested, 50)));
+
+        var missing = procurementTools.checkInternalInventoryAndCatalog("windows-server", ctx);
+        assertThat(missing.found()).isFalse();
+        assertThat(missing.suggestedItems()).containsExactly(suggested);
+    }
+
+    @Test
+    void shouldSearchCatalogWithCapAndSimilarSoftwareWhenNotFound() {
+        CatalogLookupResponse monitor =
+                new CatalogLookupResponse(
+                        1L,
+                        "monitor 27 polegadas",
+                        ItemCategory.HARDWARE,
+                        "hardware_monitor",
+                        BillingCycle.ONE_TIME,
+                        DataClassification.INTERNAL,
+                        true,
+                        new BigDecimal("1800.00"),
+                        ExpenseType.CAPEX,
+                        0,
+                        3);
+        CatalogLookupResponse jira =
+                new CatalogLookupResponse(
+                        2L,
+                        "jira software",
+                        ItemCategory.SAAS,
+                        "project_management",
+                        BillingCycle.MONTHLY,
+                        DataClassification.CONFIDENTIAL,
+                        true,
+                        new BigDecimal("90.00"),
+                        ExpenseType.OPEX,
+                        5,
+                        3);
+
+        when(catalogLookupService.normalizeSearchTerm("monitores")).thenReturn("monitor");
+        when(catalogLookupService.searchCatalogScored("monitores", 10))
+                .thenReturn(List.of(new CatalogLookupService.ScoredCatalogMatch(monitor, 70)));
+
+        TurnContextCollector collector = new TurnContextCollector();
+        ToolContext ctx = new ToolContext(Map.of(ProcurementTools.CTX_TURN_COLLECTOR, collector));
+
+        var hit = procurementTools.searchCatalog("monitores", 99, ctx);
+        assertThat(hit.found()).isTrue();
+        assertThat(hit.normalizedQuery()).isEqualTo("monitor");
+        assertThat(hit.matches()).containsExactly(monitor);
+        assertThat(hit.similarSoftwareItems()).isEmpty();
+        assertThat(collector.catalogOptions()).containsExactly(monitor);
+
+        when(catalogLookupService.normalizeSearchTerm("licencas de windows-server"))
+                .thenReturn("windows server");
+        when(catalogLookupService.searchCatalogScored("licencas de windows-server", 5))
+                .thenReturn(List.of());
+        when(catalogLookupService.findSanctionedByCategory(ItemCategory.SAAS, 3))
+                .thenReturn(List.of(jira));
+
+        var miss = procurementTools.searchCatalog("licencas de windows-server", null, ctx);
+        assertThat(miss.found()).isFalse();
+        assertThat(miss.normalizedQuery()).isEqualTo("windows server");
+        assertThat(miss.matches()).isEmpty();
+        assertThat(miss.similarSoftwareItems()).containsExactly(jira);
+        assertThat(collector.catalogOptions()).containsExactly(monitor);
+    }
+
+    @Test
+    void shouldReturnDepartmentBudgetsOnlyFromToolContextAndFailClosed() {
         when(budgetRepository.findByDepartmentIgnoreCaseOrderByExpenseTypeAsc("TI"))
                 .thenReturn(
                         List.of(
                                 new Budget("TI", ExpenseType.CAPEX, new BigDecimal("50000.00")),
                                 new Budget("TI", ExpenseType.OPEX, new BigDecimal("20000.00"))));
-        when(budgetRepository.findByDepartmentIgnoreCaseOrderByExpenseTypeAsc("RH"))
-                .thenReturn(List.of());
 
-        assertThat(procurementTools.getDepartmentBudgets("TI")).hasSize(2);
-        assertThat(procurementTools.getDepartmentBudgets("RH")).isEmpty();
+        TurnContextCollector collector = new TurnContextCollector();
+        ToolContext ctx =
+                new ToolContext(
+                        Map.of(
+                                ProcurementTools.CTX_DEPARTMENT,
+                                "TI",
+                                ProcurementTools.CTX_TURN_COLLECTOR,
+                                collector));
+
+        var result = procurementTools.getDepartmentBudgets(ctx);
+        assertThat(result).hasSize(2);
+        assertThat(collector.budgetSummaries()).hasSize(2);
+
+        assertThatThrownBy(() -> procurementTools.getDepartmentBudgets(new ToolContext(Map.of())))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("department");
     }
 
     @Test
-    void shouldDelegateOrderSubmissionUsingToolContextAndBlockSecondCall() {
+    void shouldIsolateListMyOrdersByRequesterFromToolContextAndFailClosed() {
+        PurchaseOrder aliceOrder =
+                new PurchaseOrder(
+                        "k-a1",
+                        "alice",
+                        "TI",
+                        1L,
+                        "monitor 27 polegadas",
+                        1,
+                        null,
+                        1L,
+                        new BigDecimal("1800.00"),
+                        new BigDecimal("1800.00"),
+                        ExpenseType.CAPEX,
+                        OrderStatus.PENDING_APPROVAL,
+                        "MANAGER_APPROVAL_UP_TO_5000",
+                        null,
+                        OffsetDateTime.parse("2026-12-27T12:00:00Z"));
+        setId(aliceOrder, 10L);
+
+        when(orderRepository.findByRequesterNormalizedOrderByCreatedAtDescIdDesc(
+                        "alice", PageRequest.of(0, 10)))
+                .thenReturn(List.of(aliceOrder));
+        when(orderRepository.findByIdAndRequesterNormalized(99L, "alice"))
+                .thenReturn(Optional.empty());
+
+        TurnContextCollector aliceCollector = new TurnContextCollector();
+        ToolContext aliceCtx =
+                new ToolContext(
+                        Map.of(
+                                ProcurementTools.CTX_REQUESTER,
+                                "alice",
+                                ProcurementTools.CTX_TURN_COLLECTOR,
+                                aliceCollector));
+
+        var list = procurementTools.listMyOrders(null, 50, aliceCtx);
+        assertThat(list.found()).isTrue();
+        assertThat(list.orders()).hasSize(1);
+        assertThat(list.orders().getFirst().id()).isEqualTo(10L);
+        assertThat(aliceCollector.orderSummaries()).hasSize(1);
+
+        var otherOrder = procurementTools.listMyOrders(99L, null, aliceCtx);
+        assertThat(otherOrder.found()).isFalse();
+        assertThat(otherOrder.orders()).isEmpty();
+
+        assertThatThrownBy(() -> procurementTools.listMyOrders(null, 5, new ToolContext(Map.of())))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("requester");
+        verifyNoInteractions(orderService);
+    }
+
+    @Test
+    void shouldIsolateTurnContextCollectorPerRequestAndEnforceCaps() {
+        TurnContextCollector aliceCollector = new TurnContextCollector();
+        TurnContextCollector bobCollector = new TurnContextCollector();
+
+        for (int i = 1; i <= 12; i++) {
+            aliceCollector.addCatalogOption(
+                    new CatalogLookupResponse(
+                            (long) i,
+                            "item-" + i,
+                            ItemCategory.HARDWARE,
+                            "cap-" + i,
+                            BillingCycle.ONE_TIME,
+                            DataClassification.INTERNAL,
+                            true,
+                            BigDecimal.TEN,
+                            ExpenseType.OPEX,
+                            0,
+                            3));
+            aliceCollector.addOrderSummary(
+                    new ProcurementTools.OrderSummary(
+                            (long) i,
+                            "item-" + i,
+                            1,
+                            BigDecimal.TEN,
+                            OrderStatus.APPROVED,
+                            "AUTO",
+                            "OPEX",
+                            OffsetDateTime.parse("2026-12-27T12:00:00Z")));
+            aliceCollector.addBudgetSummary(
+                    new ProcurementTools.BudgetSummary(
+                            "TI",
+                            "TYPE-" + i,
+                            BigDecimal.TEN,
+                            BigDecimal.ZERO,
+                            BigDecimal.ZERO,
+                            BigDecimal.TEN));
+        }
+
+        bobCollector.addCatalogOption(
+                new CatalogLookupResponse(
+                        999L,
+                        "bob-item",
+                        ItemCategory.SAAS,
+                        "bob-cap",
+                        BillingCycle.MONTHLY,
+                        DataClassification.CONFIDENTIAL,
+                        true,
+                        BigDecimal.ONE,
+                        ExpenseType.OPEX,
+                        0,
+                        3));
+
+        assertThat(aliceCollector.catalogOptions()).hasSize(5);
+        assertThat(aliceCollector.orderSummaries()).hasSize(10);
+        assertThat(aliceCollector.budgetSummaries()).hasSize(4);
+        assertThat(bobCollector.catalogOptions())
+                .extracting(CatalogLookupResponse::itemName)
+                .containsExactly("bob-item");
+        assertThat(bobCollector.orderSummaries()).isEmpty();
+        assertThat(bobCollector.budgetSummaries()).isEmpty();
+    }
+
+    @Test
+    void shouldNotExposeDepartmentAsToolParamInBudgetOrSubmitTools() {
+        for (Method method : ProcurementTools.class.getDeclaredMethods()) {
+            if (method.getName().equals("getDepartmentBudgets")
+                    || method.getName().equals("submitPurchaseOrder")) {
+                assertThat(method.getParameters())
+                        .noneMatch(
+                                param ->
+                                        param.isAnnotationPresent(ToolParam.class)
+                                                && param.getAnnotation(ToolParam.class)
+                                                        .description()
+                                                        .toLowerCase()
+                                                        .contains("departamento"));
+                assertThat(method.getParameters())
+                        .noneMatch(param -> param.getName().equalsIgnoreCase("department"));
+            }
+        }
+    }
+
+    @Test
+    void shouldDelegateOrderSubmissionForAgentUsingToolContextAndBlockSecondCall() {
         PurchaseOrder saved =
                 new PurchaseOrder(
                         "key-1",
                         "gui",
                         "TI",
-                        "Mouse",
+                        "windows-server",
                         2,
-                        1L,
-                        new BigDecimal("240.00"),
-                        OrderStatus.APPROVED,
-                        null);
-        when(orderService.createOrder(eq("key-1"), any(), eq("hash-1")))
+                        null,
+                        BigDecimal.ZERO,
+                        OrderStatus.REJECTED,
+                        "Item nao homologado no catalogo de TI: windows-server");
+        when(orderService.createOrderForAgent(eq("key-1"), any(), eq("hash-1")))
                 .thenReturn(new OrderService.CreateOrderResult(saved, true));
 
         ToolContext ctx =
@@ -190,21 +518,41 @@ class ProcurementToolsTest {
                         Map.of(
                                 ProcurementTools.CTX_IDEMPOTENCY_KEY, "key-1",
                                 ProcurementTools.CTX_REQUESTER, "gui",
+                                ProcurementTools.CTX_DEPARTMENT, "TI",
                                 ProcurementTools.CTX_REQUEST_HASH, "hash-1",
                                 ProcurementTools.CTX_SUBMITTED_GUARD, new AtomicBoolean(false)));
 
         var response =
                 procurementTools.submitPurchaseOrder(
-                        "TI", "Mouse", 2, 1L, null, "menor preco", ctx);
+                        "windows-server", 2, null, null, "licenca", ctx);
 
-        assertThat(response.status()).isEqualTo(OrderStatus.APPROVED);
-        verify(orderService).createOrder(eq("key-1"), any(), eq("hash-1"));
+        assertThat(response.status()).isEqualTo(OrderStatus.REJECTED);
+        verify(orderService).createOrderForAgent(eq("key-1"), any(), eq("hash-1"));
 
         assertThatThrownBy(
                         () ->
                                 procurementTools.submitPurchaseOrder(
-                                        "TI", "Mouse", 2, 1L, null, "segunda tentativa", ctx))
+                                        "windows-server", 2, null, null, "segunda tentativa", ctx))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("ja foi chamada");
+    }
+
+    @Test
+    void shouldFailClosedWhenDepartmentMissingInSubmitPurchaseOrderToolContext() {
+        ToolContext ctx =
+                new ToolContext(
+                        Map.of(
+                                ProcurementTools.CTX_IDEMPOTENCY_KEY, "key-2",
+                                ProcurementTools.CTX_REQUESTER, "gui",
+                                ProcurementTools.CTX_REQUEST_HASH, "hash-2",
+                                ProcurementTools.CTX_SUBMITTED_GUARD, new AtomicBoolean(false)));
+
+        assertThatThrownBy(
+                        () ->
+                                procurementTools.submitPurchaseOrder(
+                                        "mouse sem fio", 1, 1L, null, "ok", ctx))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("department");
+        verifyNoInteractions(orderService);
     }
 }
