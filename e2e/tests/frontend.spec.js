@@ -1478,4 +1478,432 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator("#new-quote-form")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Editar" })).toHaveCount(0);
   });
+
+  test("21. PROCU-33 Jornada A: multi-turn chat with quickReplies sends same conversationId and fresh Idempotency-Key", async ({
+    page,
+  }) => {
+    const captured = [];
+    const convId = "11111111-1111-4111-8111-111111111111";
+
+    await page.route("**/api/orders", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/agent/orders", async (route) => {
+      const body = JSON.parse(route.request().postData() || "{}");
+      const key = route.request().headers()["idempotency-key"];
+      captured.push({ body, key });
+
+      if (captured.length === 1) {
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            idempotencyKey: key,
+            conversationId: convId,
+            responseMode: "CLARIFICATION",
+            purchaseOrderId: null,
+            status: "NEEDS_CLARIFICATION",
+            ruleTriggered: "NEEDS_CLARIFICATION",
+            justification: "Quantas unidades de Monitor 27 você precisa?",
+            quickReplies: [
+              { label: "1 unidade", message: "1 unidade" },
+              { label: "2 unidades", message: "2 unidades" },
+              { label: "3 unidades", message: "3 unidades" },
+            ],
+            catalogOptions: [],
+            orderSummaries: [],
+            budgetSummaries: [],
+            promptTokens: 40,
+            completionTokens: 20,
+            estimatedCostUsd: 0.00001,
+          }),
+        });
+      }
+
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          idempotencyKey: key,
+          conversationId: convId,
+          responseMode: "TRANSACTION",
+          purchaseOrderId: 101,
+          status: "PENDING_APPROVAL",
+          expenseType: "CAPEX",
+          totalAmount: 3200.0,
+          requiredApproverRole: "IT_MANAGER",
+          ruleTriggered: "MANAGER_APPROVAL_UP_TO_5000",
+          beneficiaryTeam: "Engenharia",
+          justification: "Pedido criado para 2 monitores.",
+          quickReplies: [],
+          catalogOptions: [],
+          orderSummaries: [],
+          budgetSummaries: [],
+          promptTokens: 60,
+          completionTokens: 30,
+          estimatedCostUsd: 0.00002,
+        }),
+      });
+    });
+
+    await page.goto("/");
+    await connectSession(page, SAMPLE_JWT);
+
+    await page.fill("#agent-message", "Quero comprar monitor 27");
+    await page.click('#agent-order-form button[type="submit"]');
+
+    const thread = page.locator("#agent-chat-thread");
+    await expect(thread).toHaveAttribute("aria-live", "polite");
+    await expect(thread).toContainText("Quero comprar monitor 27");
+    await expect(thread).toContainText("Quantas unidades de Monitor 27 você precisa?");
+    await expect(page.locator(".result-card")).toBeHidden();
+
+    const chip = thread.getByRole("button", { name: "2 unidades" });
+    await expect(chip).toBeVisible();
+    await chip.click();
+
+    await expect(thread).toContainText("2 unidades");
+    await expect(thread).toContainText("Pedido criado para 2 monitores.");
+    await expect(page.locator(".result-card")).toBeVisible();
+    await expect(page.locator(".result-card")).toContainText("101");
+    await expect(page.locator(".result-card")).toContainText("Engenharia");
+
+    expect(captured).toHaveLength(2);
+    expect(captured[0].body.conversationId ?? null).toBeNull();
+    expect(captured[1].body.conversationId).toBe(convId);
+    expect(captured[1].body.message).toBe("2 unidades");
+    expect(captured[0].key).toBeTruthy();
+    expect(captured[1].key).toBeTruthy();
+    expect(captured[1].key).not.toBe(captured[0].key);
+  });
+
+  test("22. PROCU-33 Jornada B & C: QUERY mode renders Consulta badge and structured cards without PO card or error", async ({
+    page,
+  }) => {
+    const convId = "22222222-2222-4222-8222-222222222222";
+    let requestCount = 0;
+
+    await page.route("**/api/orders", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/agent/orders", (route) => {
+      requestCount += 1;
+      const key = route.request().headers()["idempotency-key"];
+      if (requestCount === 1) {
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            idempotencyKey: key,
+            conversationId: convId,
+            responseMode: "QUERY",
+            purchaseOrderId: null,
+            status: null,
+            ruleTriggered: "READ_ONLY_QUERY",
+            justification: "Encontrei Windows Server no catálogo.",
+            quickReplies: [],
+            catalogOptions: [
+              {
+                id: 7,
+                itemName: "Windows Server Standard",
+                category: "SAAS",
+                sanctioned: true,
+                referenceUnitPrice: 4500.5,
+                expenseType: "OPEX",
+                availableInternalQuantity: 2,
+                activeQuotesCount: 3,
+              },
+            ],
+            orderSummaries: [],
+            budgetSummaries: [],
+            promptTokens: 30,
+            completionTokens: 15,
+            estimatedCostUsd: 0.00001,
+          }),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          idempotencyKey: key,
+          conversationId: convId,
+          responseMode: "QUERY",
+          purchaseOrderId: null,
+          status: null,
+          ruleTriggered: "READ_ONLY_QUERY",
+          justification: "Aqui estão seu orçamento e pedidos recentes.",
+          quickReplies: [],
+          catalogOptions: [],
+          budgetSummaries: [
+            {
+              department: "TI",
+              expenseType: "OPEX",
+              totalBudget: 50000,
+              reservedBudget: 5000,
+              spentBudget: 12000,
+              availableBudget: 33000,
+            },
+          ],
+          orderSummaries: [
+            {
+              id: 88,
+              itemName: "Notebook Dell",
+              quantity: 1,
+              totalAmount: 4800,
+              status: "PENDING_APPROVAL",
+              ruleTriggered: "MANAGER_APPROVAL_UP_TO_5000",
+              expenseType: "CAPEX",
+            },
+          ],
+          promptTokens: 35,
+          completionTokens: 20,
+          estimatedCostUsd: 0.00001,
+        }),
+      });
+    });
+
+    await page.goto("/");
+    await connectSession(page, SAMPLE_JWT);
+
+    await page.fill("#agent-message", "windows-server");
+    await page.click('#agent-order-form button[type="submit"]');
+
+    const thread = page.locator("#agent-chat-thread");
+    await expect(thread).toContainText("Consulta");
+    await expect(thread).toContainText("Windows Server Standard");
+    await expect(thread).toContainText("4.500,50");
+    await expect(thread).toContainText("Homologado");
+    await expect(page.locator("#banner")).not.toHaveClass(/error/);
+    await expect(page.locator(".result-card")).toBeHidden();
+
+    await page.fill("#agent-message", "Qual meu saldo e pedidos?");
+    await page.click('#agent-order-form button[type="submit"]');
+
+    await expect(thread).toContainText("33.000,00");
+    await expect(thread).toContainText("Notebook Dell");
+    await expect(thread.getByRole("link", { name: "#88" })).toHaveAttribute("href", "#audit?orderId=88");
+    await expect(page.locator("#banner")).not.toHaveClass(/error/);
+    await expect(page.locator(".result-card")).toBeHidden();
+  });
+
+  test("23. PROCU-33: New conversation button resets conversationId and thread", async ({ page }) => {
+    const sentConvIds = [];
+    await page.route("**/api/orders", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/agent/orders", (route) => {
+      const body = JSON.parse(route.request().postData() || "{}");
+      sentConvIds.push(body.conversationId ?? null);
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          idempotencyKey: route.request().headers()["idempotency-key"],
+          conversationId: "33333333-3333-4333-8333-333333333333",
+          responseMode: "QUERY",
+          status: null,
+          ruleTriggered: "READ_ONLY_QUERY",
+          justification: "Primeira resposta.",
+          quickReplies: [],
+          catalogOptions: [],
+          orderSummaries: [],
+          budgetSummaries: [],
+          promptTokens: 10,
+          completionTokens: 5,
+          estimatedCostUsd: 0,
+        }),
+      });
+    });
+
+    await page.goto("/");
+    await connectSession(page, SAMPLE_JWT);
+
+    await page.fill("#agent-message", "Consulta inicial");
+    await page.click('#agent-order-form button[type="submit"]');
+    await expect(page.locator("#agent-chat-thread")).toContainText("Primeira resposta.");
+
+    await page.click("#agent-new-conversation-btn");
+    await expect(page.locator("#agent-chat-thread")).not.toContainText("Primeira resposta.");
+
+    await page.fill("#agent-message", "Nova consulta");
+    await page.click('#agent-order-form button[type="submit"]');
+    await expect(page.locator("#agent-chat-thread")).toContainText("Nova consulta");
+
+    expect(sentConvIds).toEqual([null, null]);
+  });
+
+  test("24. PROCU-33: anti-XSS for chat messages, quickReplies, catalogOptions, and beneficiaryTeam in drawer", async ({
+    page,
+  }) => {
+    const xss = '<img src=x onerror="window.__xss=1">';
+
+    await page.route("**/api/orders", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([
+          {
+            id: 500,
+            requester: "joao",
+            department: "TI",
+            beneficiaryTeam: xss,
+            itemName: "Mouse",
+            quantity: 1,
+            unitPrice: 100,
+            totalAmount: 100,
+            expenseType: "OPEX",
+            status: "APPROVED",
+            budgetState: "DEBITED",
+            ruleTriggered: "AUTO_APPROVAL_UP_TO_500",
+            createdAt: "2026-12-28T10:00:00Z",
+            updatedAt: "2026-12-28T10:00:00Z",
+          },
+        ]),
+      }),
+    );
+    await page.route("**/api/orders/500", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          id: 500,
+          requester: "joao",
+          department: "TI",
+          beneficiaryTeam: xss,
+          itemName: "Mouse",
+          quantity: 1,
+          unitPrice: 100,
+          totalAmount: 100,
+          expenseType: "OPEX",
+          status: "APPROVED",
+          budgetState: "DEBITED",
+          ruleTriggered: "AUTO_APPROVAL_UP_TO_500",
+          createdAt: "2026-12-28T10:00:00Z",
+          updatedAt: "2026-12-28T10:00:00Z",
+        }),
+      }),
+    );
+    await page.route("**/api/audit/orders/500", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/agent/orders", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          idempotencyKey: route.request().headers()["idempotency-key"],
+          conversationId: "44444444-4444-4444-8444-444444444444",
+          responseMode: "CLARIFICATION",
+          status: "NEEDS_CLARIFICATION",
+          ruleTriggered: "NEEDS_CLARIFICATION",
+          beneficiaryTeam: xss,
+          justification: `Texto ${xss}`,
+          quickReplies: [{ label: `Chip ${xss}`, message: `Msg ${xss}` }],
+          catalogOptions: [
+            {
+              id: 1,
+              itemName: `Item ${xss}`,
+              category: "HARDWARE",
+              sanctioned: false,
+              referenceUnitPrice: 200,
+              availableInternalQuantity: 0,
+              activeQuotesCount: 0,
+            },
+          ],
+          orderSummaries: [],
+          budgetSummaries: [],
+          promptTokens: 10,
+          completionTokens: 5,
+          estimatedCostUsd: 0,
+        }),
+      }),
+    );
+
+    await page.goto("/");
+    await connectSession(page, SAMPLE_JWT);
+
+    await page.fill("#agent-message", `User ${xss}`);
+    await page.click('#agent-order-form button[type="submit"]');
+
+    await expect(page.locator("#agent-chat-thread")).toContainText(xss);
+    await expect(page.locator("#agent-chat-thread img")).toHaveCount(0);
+
+    await page.locator("table tbody tr").first().click();
+    await expect(page.locator("#order-drawer")).toContainText("Time beneficiário");
+    await expect(page.locator("#order-drawer")).toContainText(xss);
+    await expect(page.locator("#order-drawer img")).toHaveCount(0);
+
+    const xssFlag = await page.evaluate(() => window.__xss);
+    expect(xssFlag).toBeUndefined();
+  });
+
+  test("25. PROCU-33: displays PT-BR labels for 404/409 conversation errors", async ({ page }) => {
+    const errors = [
+      { status: 404, detail: "Conversa não encontrada", ruleTriggered: null },
+      { status: 409, detail: "Conversa expirada", ruleTriggered: "CONVERSATION_EXPIRED" },
+      { status: 409, detail: "Turno em andamento", ruleTriggered: "CONVERSATION_TURN_IN_PROGRESS" },
+    ];
+    let idx = 0;
+
+    await page.route("**/api/orders", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/agent/orders", (route) => {
+      const err = errors[idx++];
+      return route.fulfill({
+        status: err.status,
+        contentType: "application/problem+json",
+        body: JSON.stringify(err),
+      });
+    });
+
+    await page.goto("/");
+    await connectSession(page, SAMPLE_JWT);
+
+    await page.fill("#agent-message", "teste 404");
+    await page.click('#agent-order-form button[type="submit"]');
+    await expect(page.locator("#banner")).toHaveClass(/error/);
+    await expect(page.locator("#banner")).toContainText("Conversa não encontrada");
+
+    await page.fill("#agent-message", "teste 409 expirada");
+    await page.click('#agent-order-form button[type="submit"]');
+    await expect(page.locator("#banner")).toContainText("Conversa expirada");
+    await expect(page.locator("#banner")).toContainText("CONVERSATION_EXPIRED");
+
+    await page.fill("#agent-message", "teste 409 turno");
+    await page.click('#agent-order-form button[type="submit"]');
+    await expect(page.locator("#banner")).toContainText("Turno já em andamento nesta conversa");
+    await expect(page.locator("#banner")).toContainText("CONVERSATION_TURN_IN_PROGRESS");
+  });
 });

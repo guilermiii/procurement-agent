@@ -75,6 +75,9 @@ const DATA_CLASSIFICATION_LABELS = {
 };
 
 const RULE_TRIGGERED_LABELS = {
+  READ_ONLY_QUERY: "Consulta somente leitura",
+  CONVERSATION_EXPIRED: "Conversa expirada",
+  CONVERSATION_TURN_IN_PROGRESS: "Turno já em andamento nesta conversa",
   AUTO_APPROVAL_UP_TO_500: "Aprovação automática (até R$ 500)",
   AUTO_APPROVE_LOW_VALUE: "Aprovação automática por baixo valor",
   MANAGER_APPROVAL_UP_TO_5000: "Requer aprovação do Gestor (até R$ 5.000)",
@@ -128,6 +131,16 @@ function lookup(map, raw) {
     .replaceAll("_", " ")
     .replace(/\b\w/g, (ch) => ch.toUpperCase());
   return { label: readable, code, tone: "neutral" };
+}
+
+const AGENT_RESPONSE_MODE_LABELS = {
+  QUERY: { label: "Consulta", tone: "neutral" },
+  TRANSACTION: { label: "Pedido", tone: "ok" },
+  CLARIFICATION: { label: "Esclarecimento", tone: "warn" },
+};
+
+export function describeAgentResponseMode(mode) {
+  return lookup(AGENT_RESPONSE_MODE_LABELS, mode);
 }
 
 export function describeOrderStatus(status) {

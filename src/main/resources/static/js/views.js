@@ -2,6 +2,7 @@ import { api, getToken, newIdempotencyKey } from "./api.js";
 import {
   computeBudgetSegments,
   decodeJwtSession,
+  describeAgentResponseMode,
   describeApproverRole,
   describeAuditActor,
   describeBillingCycle,
@@ -197,6 +198,8 @@ function buildOrderStepper(status, approvedBy = null) {
   ]);
 }
 
+const AGENT_CONVERSATION_STORAGE_KEY = "procurement_agent_conversation_id";
+
 const AGENT_EXAMPLE_CHIPS = [
   {
     label: "Estoque interno",
@@ -293,6 +296,9 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
           : el("span", { class: "muted", text: "-" }),
       ],
     ];
+    if (data.beneficiaryTeam) {
+      metaItems.push(["Time beneficiário", el("span", { text: String(data.beneficiaryTeam) })]);
+    }
     if (tokens !== null && tokens !== undefined) {
       metaItems.push(["Tokens", el("span", { class: "num", text: String(tokens) })]);
     }
@@ -353,7 +359,61 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     ]);
   }
 
-  // Tab 1: AI Assistant (Default)
+  // Tab 1: AI Assistant (Guided Chat UI - PROCU-33)
+  let activeConversationId = sessionStorage.getItem(AGENT_CONVERSATION_STORAGE_KEY) || null;
+  let agentSending = false;
+  let agentKey = newIdempotencyKey();
+
+  function setActiveConversationId(nextId) {
+    activeConversationId = nextId ? String(nextId).trim() : null;
+    if (activeConversationId) {
+      sessionStorage.setItem(AGENT_CONVERSATION_STORAGE_KEY, activeConversationId);
+    } else {
+      sessionStorage.removeItem(AGENT_CONVERSATION_STORAGE_KEY);
+    }
+    updateConversationBadge();
+  }
+
+  const agentConvBadge = el("span", { class: "badge badge-neutral mono", text: "Nova conversa" });
+
+  function updateConversationBadge() {
+    if (activeConversationId) {
+      agentConvBadge.textContent = `Conversa ${activeConversationId.slice(0, 8)}`;
+    } else {
+      agentConvBadge.textContent = "Nova conversa";
+    }
+  }
+  updateConversationBadge();
+
+  const agentThread = el("div", {
+    id: "agent-chat-thread",
+    class: "agent-chat-thread",
+    role: "log",
+    "aria-live": "polite",
+    "aria-label": "Histórico da conversa com o Assistente IA",
+  });
+
+  const agentNewConvBtn = el("button", {
+    id: "agent-new-conversation-btn",
+    type: "button",
+    class: "btn btn-secondary",
+    text: "Nova conversa",
+    onclick: () => {
+      setActiveConversationId(null);
+      agentThread.replaceChildren();
+      resultBox.className = "card result-card hidden";
+      resultBox.replaceChildren();
+      agentTextarea.value = "";
+      agentKey = newIdempotencyKey();
+      agentTextarea.focus();
+    },
+  });
+
+  const agentChatHeader = el("div", { class: "agent-chat-header" }, [
+    el("div", { class: "agent-chat-meta" }, [el("span", { text: "Sessão de conversa:" }), agentConvBadge]),
+    agentNewConvBtn,
+  ]);
+
   const agentTextarea = el("textarea", {
     id: "agent-message",
     name: "message",
@@ -378,73 +438,302 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     ),
   ]);
 
+  const agentSubmitBtn = el("button", {
+    type: "submit",
+    class: "btn btn-primary",
+    text: "Enviar ao agente IA",
+  });
+
   const agentForm = el("form", { id: "agent-order-form" }, [
     sessionIdentityNote(session),
     buildReadOnlyIdentityRow("agent"),
+    agentChatHeader,
+    agentThread,
     exampleChips,
     el("div", { class: "field" }, [
       el("label", { for: "agent-message", text: "Descreva sua solicitação em linguagem natural" }),
       agentTextarea,
     ]),
-    el("button", { type: "submit", class: "btn btn-primary", text: "Enviar ao agente IA" }),
+    agentSubmitBtn,
   ]);
 
-  let agentKey = newIdempotencyKey();
+  function scrollThreadToBottom() {
+    agentThread.scrollTop = agentThread.scrollHeight;
+  }
+
+  function disablePreviousQuickReplies() {
+    for (const btn of agentThread.querySelectorAll(".quick-reply-btn")) {
+      btn.disabled = true;
+    }
+  }
+
+  function appendUserBubble(text) {
+    const bubble = el("div", { class: "chat-bubble chat-bubble--user" }, [
+      el("div", { class: "chat-bubble-meta" }, [el("strong", { text: derivedRequester || "Você" })]),
+      el("p", { class: "chat-bubble-text", text }),
+    ]);
+    agentThread.append(bubble);
+    scrollThreadToBottom();
+  }
+
+  function appendErrorBubble(message, ruleTriggered, allowReset = false) {
+    const ruleDesc = ruleTriggered ? describeRuleTriggered(ruleTriggered) : null;
+    const bubble = el("div", { class: "chat-bubble chat-bubble--error", role: "alert" }, [
+      el("div", { class: "chat-bubble-meta" }, [
+        el("strong", { text: "Erro na conversa" }),
+        ruleDesc?.code ? el("span", { class: "code-hint", text: `${ruleDesc.label} (${ruleDesc.code})` }) : null,
+      ]),
+      el("p", { class: "chat-bubble-text", text: message }),
+      allowReset
+        ? el("div", { class: "quick-replies" }, [
+            el("button", {
+              type: "button",
+              class: "chip-btn quick-reply-btn",
+              text: "Iniciar nova conversa",
+              onclick: () => agentNewConvBtn.click(),
+            }),
+          ])
+        : null,
+    ]);
+    agentThread.append(bubble);
+    scrollThreadToBottom();
+  }
+
+  function renderCatalogCards(options) {
+    if (!Array.isArray(options) || options.length === 0) return null;
+    return el("div", { class: "chat-cards-section" }, [
+      el("div", { class: "chat-cards-title", text: "Opções de catálogo" }),
+      el(
+        "div",
+        { class: "chat-cards-grid" },
+        options.map((opt) => {
+          const catDesc = describeItemCategory(opt.category);
+          return el("div", { class: "chat-struct-card" }, [
+            el("div", { class: "chat-struct-card-header" }, [
+              el("strong", { text: String(opt.itemName || "-") }),
+              el("span", {
+                class: `badge ${opt.sanctioned ? "badge-ok" : "badge-danger"}`,
+                text: opt.sanctioned ? "Homologado" : "Shadow IT",
+              }),
+            ]),
+            el("div", { class: "chat-struct-card-row" }, [
+              el("span", { text: catDesc.label }),
+              el("span", { class: "num", text: formatMoney(opt.referenceUnitPrice) }),
+            ]),
+            el("div", { class: "chat-struct-card-row" }, [
+              el("span", { class: "num", text: `Estoque: ${opt.availableInternalQuantity ?? 0}` }),
+              el("span", { class: "num", text: `Cotações ativas: ${opt.activeQuotesCount ?? 0}` }),
+            ]),
+          ]);
+        }),
+      ),
+    ]);
+  }
+
+  function renderBudgetCards(summaries) {
+    if (!Array.isArray(summaries) || summaries.length === 0) return null;
+    return el("div", { class: "chat-cards-section" }, [
+      el("div", { class: "chat-cards-title", text: "Resumo orçamentário" }),
+      el(
+        "div",
+        { class: "chat-cards-grid" },
+        summaries.map((b) =>
+          el("div", { class: "chat-struct-card" }, [
+            el("div", { class: "chat-struct-card-header" }, [
+              el("strong", { text: `${b.department || "-"} · ${b.expenseType || "-"}` }),
+            ]),
+            el("div", { class: "chat-struct-card-row" }, [
+              el("span", { text: "Disponível" }),
+              el("strong", { class: "num", text: formatMoney(b.availableBudget) }),
+            ]),
+            el("div", { class: "chat-struct-card-row" }, [
+              el("span", { text: "Reservado" }),
+              el("span", { class: "num", text: formatMoney(b.reservedBudget) }),
+            ]),
+            el("div", { class: "chat-struct-card-row" }, [
+              el("span", { text: "Gasto" }),
+              el("span", { class: "num", text: formatMoney(b.spentBudget) }),
+            ]),
+          ]),
+        ),
+      ),
+    ]);
+  }
+
+  function renderOrderCards(summaries) {
+    if (!Array.isArray(summaries) || summaries.length === 0) return null;
+    return el("div", { class: "chat-cards-section" }, [
+      el("div", { class: "chat-cards-title", text: "Pedidos encontrados" }),
+      el(
+        "div",
+        { class: "chat-cards-grid" },
+        summaries.map((o) =>
+          el("div", { class: "chat-struct-card" }, [
+            el("div", { class: "chat-struct-card-header" }, [
+              o.id != null
+                ? el("a", {
+                    class: "mono num",
+                    href: `#audit?orderId=${encodeURIComponent(o.id)}`,
+                    text: `#${o.id}`,
+                  })
+                : el("span", { text: "-" }),
+              statusBadge(o.status),
+            ]),
+            el("div", { text: String(o.itemName || "-") }),
+            el("div", { class: "chat-struct-card-row" }, [
+              el("span", { class: "num", text: `Qtd: ${o.quantity ?? "-"}` }),
+              el("strong", { class: "num", text: formatMoney(o.totalAmount) }),
+            ]),
+          ]),
+        ),
+      ),
+    ]);
+  }
+
+  function appendAssistantBubble(resp) {
+    const modeDesc = describeAgentResponseMode(resp.responseMode);
+    const modeBadgeClass =
+      modeDesc.tone === "ok" ? "badge badge-ok" : modeDesc.tone === "warn" ? "badge badge-warn" : "badge badge-neutral";
+
+    const quickReplies = Array.isArray(resp.quickReplies) ? resp.quickReplies.slice(0, 4) : [];
+    const quickRepliesRow =
+      quickReplies.length > 0
+        ? el(
+            "div",
+            { class: "quick-replies", "aria-label": "Respostas rápidas" },
+            quickReplies.map((opt) =>
+              el("button", {
+                type: "button",
+                class: "chip-btn quick-reply-btn",
+                text: String(opt.label || ""),
+                onclick: () => {
+                  if (agentSending) return;
+                  const nextMsg = String(opt.message || "").trim();
+                  if (!nextMsg) return;
+                  submitAgentTurn(nextMsg, newIdempotencyKey());
+                },
+              }),
+            ),
+          )
+        : null;
+
+    const bubble = el("div", { class: "chat-bubble chat-bubble--assistant" }, [
+      el("div", { class: "chat-bubble-meta" }, [
+        el("strong", { text: "Assistente IA" }),
+        el("span", { class: modeBadgeClass, text: modeDesc.label }),
+        resp.status ? statusBadge(resp.status) : null,
+        resp.beneficiaryTeam
+          ? el("span", { class: "badge badge-neutral", text: `Time: ${resp.beneficiaryTeam}` })
+          : null,
+      ]),
+      el("p", { class: "chat-bubble-text", text: resp.justification || "Resposta recebida." }),
+      renderCatalogCards(resp.catalogOptions),
+      renderBudgetCards(resp.budgetSummaries),
+      renderOrderCards(resp.orderSummaries),
+      quickRepliesRow,
+    ]);
+
+    agentThread.append(bubble);
+    scrollThreadToBottom();
+  }
+
+  async function submitAgentTurn(messageText, idempotencyKey) {
+    const cleanMessage = String(messageText || "").trim();
+    if (!cleanMessage || agentSending) return;
+
+    agentSending = true;
+    const originalText = agentSubmitBtn.textContent;
+    agentSubmitBtn.disabled = true;
+    agentSubmitBtn.textContent = "Enviando...";
+    disablePreviousQuickReplies();
+    appendUserBubble(cleanMessage);
+
+    try {
+      const payload = {
+        requester: derivedRequester,
+        message: cleanMessage,
+      };
+      if (activeConversationId) {
+        payload.conversationId = activeConversationId;
+      }
+
+      const resp = await api.createAgentOrder(payload, idempotencyKey);
+      if (!isActive()) return;
+
+      if (resp.conversationId) {
+        setActiveConversationId(resp.conversationId);
+      }
+
+      appendAssistantBubble(resp);
+
+      const isQuery = resp.responseMode === "QUERY";
+      const isClarification = resp.responseMode === "CLARIFICATION";
+      const hasOrderCard = !isQuery && !isClarification;
+
+      if (isQuery) {
+        resultBox.className = "card result-card hidden";
+        resultBox.replaceChildren();
+        notify("Consulta concluída.", "info");
+        agentTextarea.value = "";
+      } else if (isClarification) {
+        resultBox.className = "card result-card hidden";
+        resultBox.replaceChildren();
+        notify("Esclarecimento necessário.", "warn");
+        agentTextarea.value = "";
+      } else {
+        const statusDesc = describeOrderStatus(resp.status);
+        const bannerType = notificationTypeForStatus(resp.status);
+        notify(
+          `Agente respondeu: ${statusDesc.label}.`,
+          bannerType,
+          bannerType === "error" ? { ruleTriggered: resp.ruleTriggered } : {},
+        );
+        renderUnifiedResult({
+          orderId: resp.purchaseOrderId ?? null,
+          title:
+            resp.purchaseOrderId != null
+              ? `Resposta do agente (Pedido #${resp.purchaseOrderId})`
+              : "Resposta do agente (Sem pedido gerado)",
+          status: resp.status,
+          expenseType: resp.expenseType,
+          budgetState: resp.budgetState ?? null,
+          requiredApproverRole: resp.requiredApproverRole,
+          totalAmount: resp.totalAmount,
+          ruleTriggered: resp.ruleTriggered,
+          beneficiaryTeam: resp.beneficiaryTeam || null,
+          reason: resp.justification || "",
+          tokens: (resp.promptTokens || 0) + (resp.completionTokens || 0),
+          estimatedCostUsd: resp.estimatedCostUsd ?? 0,
+        });
+        if (resp.status !== "REJECTED" && resp.status !== "NEEDS_CLARIFICATION") {
+          agentTextarea.value = "";
+        }
+      }
+
+      agentKey = newIdempotencyKey();
+      if (hasOrderCard) {
+        await loadOrdersTable({ isPostSubmitReload: true });
+      }
+    } catch (err) {
+      if (isActive()) {
+        const isResettable = err.status === 404 || err.ruleTriggered === "CONVERSATION_EXPIRED";
+        notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
+        appendErrorBubble(err.message, err.ruleTriggered, isResettable);
+      }
+    } finally {
+      agentSending = false;
+      agentSubmitBtn.disabled = false;
+      agentSubmitBtn.textContent = originalText;
+    }
+  }
+
   agentForm.addEventListener("input", () => {
     agentKey = newIdempotencyKey();
   });
   agentForm.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const btn = agentForm.querySelector("button[type=submit]");
-    const originalText = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = "Enviando...";
-    try {
-      const fd = new FormData(agentForm);
-      const resp = await api.createAgentOrder(
-        {
-          requester: derivedRequester,
-          message: String(fd.get("message") || "").trim(),
-        },
-        agentKey,
-      );
-      if (!isActive()) return;
-      const statusDesc = describeOrderStatus(resp.status);
-      const bannerType = notificationTypeForStatus(resp.status);
-      notify(
-        `Agente respondeu: ${statusDesc.label}.`,
-        bannerType,
-        bannerType === "error" ? { ruleTriggered: resp.ruleTriggered } : {},
-      );
-      renderUnifiedResult({
-        orderId: resp.purchaseOrderId ?? null,
-        title:
-          resp.purchaseOrderId != null
-            ? `Resposta do agente (Pedido #${resp.purchaseOrderId})`
-            : "Resposta do agente (Sem pedido gerado)",
-        status: resp.status,
-        expenseType: resp.expenseType,
-        budgetState: resp.budgetState ?? null,
-        requiredApproverRole: resp.requiredApproverRole,
-        totalAmount: resp.totalAmount,
-        ruleTriggered: resp.ruleTriggered,
-        reason: resp.justification || "",
-        tokens: (resp.promptTokens || 0) + (resp.completionTokens || 0),
-        estimatedCostUsd: resp.estimatedCostUsd ?? 0,
-      });
-      if (resp.status !== "REJECTED" && resp.status !== "NEEDS_CLARIFICATION") {
-        agentTextarea.value = "";
-      }
-      agentKey = newIdempotencyKey();
-      await loadOrdersTable({ isPostSubmitReload: true });
-    } catch (err) {
-      if (isActive()) {
-        notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
-      }
-    } finally {
-      btn.disabled = false;
-      btn.textContent = originalText;
-    }
+    const fd = new FormData(agentForm);
+    await submitAgentTurn(String(fd.get("message") || ""), agentKey);
   });
 
   // Tab 2: Structured Order with Progressive Disclosure
@@ -874,6 +1163,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     const gridItems = [
       ["Solicitante", order.requester || "-"],
       ["Departamento", order.department || "-"],
+      ["Time beneficiário", order.beneficiaryTeam || "-"],
       ["Item", order.itemName || "-"],
       ["Quantidade", `${order.quantity ?? "-"}`],
       ["Preço unitário", formatMoney(order.unitPrice)],
