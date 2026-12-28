@@ -3,6 +3,7 @@ package com.portfolio.procurement.agent;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.portfolio.procurement.agent.tools.ProcurementTools;
+import com.portfolio.procurement.agent.tools.TurnContextCollector;
 import com.portfolio.procurement.dto.AgentOrderResponse;
 import com.portfolio.procurement.dto.CreateOrderRequest;
 import com.portfolio.procurement.model.CatalogItem;
@@ -147,6 +148,7 @@ public final class ProcurementAgent {
             return replayExistingResponse(idempotencyKey, existing.get());
         }
 
+        TurnContextCollector turnCollector = new TurnContextCollector();
         Map<String, Object> toolContext =
                 Map.of(
                         ProcurementTools.CTX_IDEMPOTENCY_KEY,
@@ -158,7 +160,9 @@ public final class ProcurementAgent {
                         ProcurementTools.CTX_REQUEST_HASH,
                         requestHash,
                         ProcurementTools.CTX_SUBMITTED_GUARD,
-                        new AtomicBoolean(false));
+                        new AtomicBoolean(false),
+                        ProcurementTools.CTX_TURN_COLLECTOR,
+                        turnCollector);
 
         String userPrompt = "pedido: " + message;
 

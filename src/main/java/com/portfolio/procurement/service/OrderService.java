@@ -42,6 +42,8 @@ import org.springframework.transaction.annotation.Transactional;
 public class OrderService {
 
     public static final String RULE_BUDGET_HOLD_EXPIRED = "BUDGET_HOLD_EXPIRED";
+    public static final String RULE_CATALOG_ITEM_NOT_FOUND = "CATALOG_ITEM_NOT_FOUND";
+    private static final int MAX_ITEM_NAME_LENGTH = 200;
 
     private final PurchaseOrderRepository orderRepository;
     private final SupplierRepository supplierRepository;
@@ -141,17 +143,37 @@ public class OrderService {
 
     @Transactional
     public CreateOrderResult createOrder(String idempotencyKey, CreateOrderRequest request) {
-        return createOrder(idempotencyKey, request, null);
+        return createOrderInternal(idempotencyKey, request, null, false);
     }
 
     @Transactional
     public CreateOrderResult createOrder(
             String idempotencyKey, CreateOrderRequest request, String overrideRequestHash) {
+        return createOrderInternal(idempotencyKey, request, overrideRequestHash, false);
+    }
+
+    @Transactional
+    public CreateOrderResult createOrderForAgent(
+            String idempotencyKey, CreateOrderRequest request, String overrideRequestHash) {
+        return createOrderInternal(idempotencyKey, request, overrideRequestHash, true);
+    }
+
+    private CreateOrderResult createOrderInternal(
+            String idempotencyKey,
+            CreateOrderRequest request,
+            String overrideRequestHash,
+            boolean rejectMissingCatalogItem) {
         if (request.requester() == null || request.requester().isBlank()) {
             throw new IllegalArgumentException("Solicitante obrigatorio");
         }
         if (request.department() == null || request.department().isBlank()) {
             throw new IllegalArgumentException("Departamento obrigatorio");
+        }
+        if (request.itemName() == null || request.itemName().isBlank()) {
+            throw new IllegalArgumentException("Nome do item obrigatorio");
+        }
+        if (request.quantity() == null || request.quantity() <= 0) {
+            throw new IllegalArgumentException("Quantidade deve ser positiva");
         }
         String requester = request.requester().trim();
         String department = request.department().trim();
@@ -197,13 +219,32 @@ public class OrderService {
         }
 
         // Fase 1 — RN-02: Lookup no catalogo + Combate a Shadow IT
-        CatalogItem catalogItem =
-                catalogItemRepository
-                        .findByNormalizedItemName(itemName)
-                        .orElseThrow(
-                                () ->
-                                        new ResourceNotFoundException(
-                                                "Item nao encontrado no catalogo: " + itemName));
+        Optional<CatalogItem> catalogItemOpt =
+                catalogItemRepository.findByNormalizedItemName(itemName);
+        if (catalogItemOpt.isEmpty()) {
+            if (rejectMissingCatalogItem) {
+                String safeItemName =
+                        itemName.length() > MAX_ITEM_NAME_LENGTH
+                                ? itemName.substring(0, MAX_ITEM_NAME_LENGTH)
+                                : itemName;
+                return persistAndAuditRejected(
+                        idempotencyKey,
+                        requestHash,
+                        requester,
+                        department,
+                        null,
+                        safeItemName,
+                        request.quantity(),
+                        request.maxDeliveryDays(),
+                        null,
+                        RULE_CATALOG_ITEM_NOT_FOUND,
+                        "Item nao homologado no catalogo de TI: " + safeItemName,
+                        request,
+                        now);
+            }
+            throw new ResourceNotFoundException("Item nao encontrado no catalogo: " + itemName);
+        }
+        CatalogItem catalogItem = catalogItemOpt.get();
 
         if (!catalogItem.isSanctioned()) {
             List<CatalogItem> alternatives =
