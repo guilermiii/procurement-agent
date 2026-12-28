@@ -50,6 +50,7 @@ function notify(message, type = "ok", options = {}) {
 
   banner.className = `banner ${type}`;
   banner.setAttribute("role", type === "error" ? "alert" : "status");
+  banner.setAttribute("aria-live", type === "error" ? "assertive" : "polite");
 
   if (bannerTimer) {
     clearTimeout(bannerTimer);
@@ -100,6 +101,9 @@ function updateSessionUi() {
     ["Depto", session.departmentId],
     ["Status", session.isExpired ? "Expirado" : session.validFormat ? "Ativo" : "Formato inválido"],
   ];
+  if (session.validFormat && session.exp !== null) {
+    items.push(["Expira em", new Date(session.exp * 1000).toLocaleString("pt-BR")]);
+  }
   for (const [k, v] of items) {
     const span = document.createElement("span");
     const strong = document.createElement("strong");

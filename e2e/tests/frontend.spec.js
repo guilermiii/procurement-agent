@@ -43,9 +43,21 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator("#session-chip")).toContainText("TI");
     await expect(page.locator("#session-chip")).toContainText("Ativa");
 
-    await connectSession(page, "not-a-jwt");
-    await expect(page.locator("#session-chip")).toContainText("Token inválido");
-    await expect(page.locator("#session-chip")).toHaveClass(/session-chip--expired/);
+    await page.click("#session-chip");
+    await expect(page.locator("#session-preview")).toContainText("Expira em:");
+    await page.click("#session-close-btn");
+
+    for (const badToken of [
+      "not-a-jwt",
+      SAMPLE_JWT.split(".").slice(0, 2).join("."),
+      `${SAMPLE_JWT}.extra`,
+      `e30.${Buffer.from('"not-an-object"').toString("base64url")}.sig`,
+      `e30.${Buffer.from("[1,2,3]").toString("base64url")}.sig`,
+    ]) {
+      await connectSession(page, badToken);
+      await expect(page.locator("#session-chip")).toContainText("Token inválido");
+      await expect(page.locator("#session-chip")).toHaveClass(/session-chip--expired/);
+    }
 
     await connectSession(page, EXPIRED_JWT);
     await expect(page.locator("#session-chip")).toContainText("Expirada");
@@ -193,6 +205,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     const banner = page.locator("#banner");
     await expect(banner).toBeVisible();
     await expect(banner).toHaveAttribute("role", "alert");
+    await expect(banner).toHaveAttribute("aria-live", "assertive");
     await expect(banner).toHaveClass(/error/);
     await expect(banner).toContainText("Shadow IT: ferramenta não homologada");
     await expect(banner).toContainText("SHADOW_IT_UNSANCTIONED_TOOL");
@@ -525,5 +538,112 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
 
     await page.getByRole("button", { name: "Limpar" }).click();
     await expect(page.locator('input[placeholder="Filtrar por ID do pedido"]')).toHaveValue("");
+  });
+
+  test("9. Domain dictionary maps all real BudgetState and backend ruleTriggered codes to PT-BR", async ({ page }) => {
+    await page.route("**/api/audit", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([
+          {
+            id: 1,
+            purchaseOrderId: 11,
+            decision: "EXPIRED",
+            ruleTriggered: "BUDGET_HOLD_EXPIRED",
+            promptTokens: 0,
+            completionTokens: 0,
+            estimatedCostUsd: 0,
+          },
+          {
+            id: 2,
+            purchaseOrderId: 12,
+            decision: "APPROVED",
+            ruleTriggered: "HUMAN_APPROVED",
+            promptTokens: 0,
+            completionTokens: 0,
+            estimatedCostUsd: 0,
+          },
+          {
+            id: 3,
+            purchaseOrderId: 13,
+            decision: "REJECTED",
+            ruleTriggered: "HUMAN_REJECTED",
+            promptTokens: 0,
+            completionTokens: 0,
+            estimatedCostUsd: 0,
+          },
+          {
+            id: 4,
+            purchaseOrderId: 14,
+            decision: "APPROVAL_DENIED",
+            ruleTriggered: "APPROVAL_DENIED",
+            promptTokens: 0,
+            completionTokens: 0,
+            estimatedCostUsd: 0,
+          },
+          {
+            id: 5,
+            purchaseOrderId: 15,
+            decision: "APPROVED",
+            ruleTriggered: "AGENT_EXECUTION",
+            promptTokens: 10,
+            completionTokens: 10,
+            estimatedCostUsd: 0.0001,
+          },
+          {
+            id: 6,
+            purchaseOrderId: 16,
+            decision: "REJECTED",
+            ruleTriggered: "AGENT_REJECTED",
+            promptTokens: 10,
+            completionTokens: 10,
+            estimatedCostUsd: 0.0001,
+          },
+          {
+            id: 7,
+            purchaseOrderId: 17,
+            decision: "NEEDS_CLARIFICATION",
+            ruleTriggered: "NEEDS_CLARIFICATION",
+            promptTokens: 10,
+            completionTokens: 10,
+            estimatedCostUsd: 0.0001,
+          },
+          {
+            id: 8,
+            purchaseOrderId: 18,
+            decision: "APPROVED",
+            ruleTriggered: "IDEMPOTENT_REPLAY",
+            promptTokens: 0,
+            completionTokens: 0,
+            estimatedCostUsd: 0,
+          },
+        ]),
+      }),
+    );
+
+    await page.goto("/#audit");
+    await expect(page.locator("body")).toContainText("Reserva de orçamento expirada");
+    await expect(page.locator("body")).toContainText("Aprovado manualmente");
+    await expect(page.locator("body")).toContainText("Rejeitado manualmente");
+    await expect(page.locator("body")).toContainText("Aprovação negada");
+    await expect(page.locator("body")).toContainText("Decisão processada pelo agente");
+    await expect(page.locator("body")).toContainText("Rejeitado pelo agente");
+    await expect(page.locator("body")).toContainText("Esclarecimento necessário");
+    await expect(page.locator("body")).toContainText("Requisição idempotente reutilizada");
+
+    const budgetStates = await page.evaluate(async () => {
+      const mod = await import("/js/domain.js");
+      return {
+        NONE: mod.describeBudgetState("NONE"),
+        RESERVED: mod.describeBudgetState("RESERVED"),
+        DEBITED: mod.describeBudgetState("DEBITED"),
+        RELEASED: mod.describeBudgetState("RELEASED"),
+      };
+    });
+    expect(budgetStates.NONE.label).toBe("Sem reserva");
+    expect(budgetStates.RESERVED.label).toBe("Reservado");
+    expect(budgetStates.DEBITED.label).toBe("Debitado");
+    expect(budgetStates.RELEASED.label).toBe("Liberado");
   });
 });
