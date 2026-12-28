@@ -2,7 +2,6 @@ package com.portfolio.procurement.dto;
 
 import com.portfolio.procurement.model.InternalInventory;
 import com.portfolio.procurement.model.InventoryType;
-
 import java.time.OffsetDateTime;
 
 public record InventoryResponse(
@@ -12,8 +11,7 @@ public record InventoryResponse(
         InventoryType inventoryType,
         Integer availableQuantity,
         String sourceReference,
-        OffsetDateTime updatedAt
-) {
+        OffsetDateTime updatedAt) {
     public static InventoryResponse from(InternalInventory inv) {
         return new InventoryResponse(
                 inv.getId(),

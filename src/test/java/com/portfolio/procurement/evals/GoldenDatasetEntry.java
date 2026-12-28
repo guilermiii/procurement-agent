@@ -1,7 +1,6 @@
 package com.portfolio.procurement.evals;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
-
 import java.math.BigDecimal;
 
 public record GoldenDatasetEntry(
@@ -14,6 +13,4 @@ public record GoldenDatasetEntry(
         @JsonProperty("exige_aprovacao_humana") boolean exigeAprovacaoHumana,
         String observacao,
         @JsonProperty("regra_esperada") String regraEsperada,
-        @JsonProperty("texto_esperado") String textoEsperado
-) {
-}
+        @JsonProperty("texto_esperado") String textoEsperado) {}

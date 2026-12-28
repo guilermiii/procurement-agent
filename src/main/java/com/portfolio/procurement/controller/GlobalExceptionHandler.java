@@ -27,15 +27,16 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(UnprocessableEntityException.class)
     public ProblemDetail handleUnprocessable(UnprocessableEntityException ex) {
-        ProblemDetail detail = ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_ENTITY, ex.getMessage());
+        ProblemDetail detail =
+                ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_ENTITY, ex.getMessage());
         detail.setProperty("ruleTriggered", ex.getRuleTriggered());
         return detail;
     }
 
     @ExceptionHandler({
-            MethodArgumentNotValidException.class,
-            MissingRequestHeaderException.class,
-            ConstraintViolationException.class
+        MethodArgumentNotValidException.class,
+        MissingRequestHeaderException.class,
+        ConstraintViolationException.class
     })
     public ProblemDetail handleBadRequest(Exception ex) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, ex.getMessage());

@@ -6,9 +6,8 @@ import com.portfolio.procurement.model.OrderStatus;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
-import org.springframework.stereotype.Component;
-
 import java.math.BigDecimal;
+import org.springframework.stereotype.Component;
 
 @Component
 public class ProcurementMetrics {
@@ -27,20 +26,24 @@ public class ProcurementMetrics {
 
     public ProcurementMetrics(MeterRegistry meterRegistry) {
         this.meterRegistry = meterRegistry;
-        this.budgetHoldsExpiredCounter = Counter.builder(BUDGET_HOLDS_EXPIRED)
-                .description("Total de reservas de orcamento expiradas por TTL")
-                .register(meterRegistry);
-        this.promptTokensCounter = Counter.builder(AGENT_LLM_TOKENS)
-                .description("Total de tokens consumidos pelo agente LLM")
-                .tag("type", "prompt")
-                .register(meterRegistry);
-        this.completionTokensCounter = Counter.builder(AGENT_LLM_TOKENS)
-                .description("Total de tokens consumidos pelo agente LLM")
-                .tag("type", "completion")
-                .register(meterRegistry);
-        this.llmCostUsdCounter = Counter.builder(AGENT_LLM_COST_USD)
-                .description("Custo acumulado estimado em USD das chamadas ao agente LLM")
-                .register(meterRegistry);
+        this.budgetHoldsExpiredCounter =
+                Counter.builder(BUDGET_HOLDS_EXPIRED)
+                        .description("Total de reservas de orcamento expiradas por TTL")
+                        .register(meterRegistry);
+        this.promptTokensCounter =
+                Counter.builder(AGENT_LLM_TOKENS)
+                        .description("Total de tokens consumidos pelo agente LLM")
+                        .tag("type", "prompt")
+                        .register(meterRegistry);
+        this.completionTokensCounter =
+                Counter.builder(AGENT_LLM_TOKENS)
+                        .description("Total de tokens consumidos pelo agente LLM")
+                        .tag("type", "completion")
+                        .register(meterRegistry);
+        this.llmCostUsdCounter =
+                Counter.builder(AGENT_LLM_COST_USD)
+                        .description("Custo acumulado estimado em USD das chamadas ao agente LLM")
+                        .register(meterRegistry);
     }
 
     public static ProcurementMetrics noop() {

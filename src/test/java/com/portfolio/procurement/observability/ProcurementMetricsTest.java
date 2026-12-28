@@ -1,16 +1,15 @@
 package com.portfolio.procurement.observability;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import com.portfolio.procurement.model.ApproverRole;
 import com.portfolio.procurement.model.ExpenseType;
 import com.portfolio.procurement.model.OrderStatus;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.math.BigDecimal;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-
-import java.math.BigDecimal;
-
-import static org.assertj.core.api.Assertions.assertThat;
 
 class ProcurementMetricsTest {
 
@@ -28,14 +27,16 @@ class ProcurementMetricsTest {
         metrics.recordOrderCreated(OrderStatus.PENDING_APPROVAL, ExpenseType.CAPEX);
         metrics.recordOrderCreated(OrderStatus.REJECTED, null);
 
-        Counter pending = registry.find("procurement.orders.created")
-                .tag("status", "PENDING_APPROVAL")
-                .tag("expense_type", "CAPEX")
-                .counter();
-        Counter rejected = registry.find("procurement.orders.created")
-                .tag("status", "REJECTED")
-                .tag("expense_type", "NONE")
-                .counter();
+        Counter pending =
+                registry.find("procurement.orders.created")
+                        .tag("status", "PENDING_APPROVAL")
+                        .tag("expense_type", "CAPEX")
+                        .counter();
+        Counter rejected =
+                registry.find("procurement.orders.created")
+                        .tag("status", "REJECTED")
+                        .tag("expense_type", "NONE")
+                        .counter();
 
         assertThat(pending).isNotNull();
         assertThat(pending.count()).isEqualTo(1.0);
@@ -58,14 +59,16 @@ class ProcurementMetricsTest {
         metrics.recordApprovalDecision("APPROVED", ApproverRole.IT_MANAGER);
         metrics.recordApprovalDecision("REJECTED", ApproverRole.IT_DIRECTOR);
 
-        Counter approved = registry.find("procurement.approvals.decisions")
-                .tag("decision", "APPROVED")
-                .tag("role", "IT_MANAGER")
-                .counter();
-        Counter rejected = registry.find("procurement.approvals.decisions")
-                .tag("decision", "REJECTED")
-                .tag("role", "IT_DIRECTOR")
-                .counter();
+        Counter approved =
+                registry.find("procurement.approvals.decisions")
+                        .tag("decision", "APPROVED")
+                        .tag("role", "IT_MANAGER")
+                        .counter();
+        Counter rejected =
+                registry.find("procurement.approvals.decisions")
+                        .tag("decision", "REJECTED")
+                        .tag("role", "IT_DIRECTOR")
+                        .counter();
 
         assertThat(approved).isNotNull();
         assertThat(approved.count()).isEqualTo(1.0);
@@ -78,8 +81,10 @@ class ProcurementMetricsTest {
         metrics.recordLlmTokens(120, 45);
         metrics.recordLlmCostUsd(new BigDecimal("0.000082"));
 
-        Counter prompt = registry.find("procurement.agent.llm.tokens").tag("type", "prompt").counter();
-        Counter completion = registry.find("procurement.agent.llm.tokens").tag("type", "completion").counter();
+        Counter prompt =
+                registry.find("procurement.agent.llm.tokens").tag("type", "prompt").counter();
+        Counter completion =
+                registry.find("procurement.agent.llm.tokens").tag("type", "completion").counter();
         Counter cost = registry.find("procurement.agent.llm.cost_usd").counter();
 
         assertThat(prompt).isNotNull();

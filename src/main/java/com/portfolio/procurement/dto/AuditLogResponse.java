@@ -1,7 +1,6 @@
 package com.portfolio.procurement.dto;
 
 import com.portfolio.procurement.model.AuditLog;
-
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 
@@ -16,8 +15,7 @@ public record AuditLogResponse(
         int promptTokens,
         int completionTokens,
         BigDecimal estimatedCostUsd,
-        OffsetDateTime createdAt
-) {
+        OffsetDateTime createdAt) {
     public static AuditLogResponse from(AuditLog log) {
         return new AuditLogResponse(
                 log.getId(),
@@ -30,7 +28,6 @@ public record AuditLogResponse(
                 log.getPromptTokens(),
                 log.getCompletionTokens(),
                 log.getEstimatedCostUsd(),
-                log.getCreatedAt()
-        );
+                log.getCreatedAt());
     }
 }

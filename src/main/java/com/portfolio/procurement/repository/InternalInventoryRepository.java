@@ -2,9 +2,8 @@ package com.portfolio.procurement.repository;
 
 import com.portfolio.procurement.model.InternalInventory;
 import com.portfolio.procurement.model.InventoryType;
-import org.springframework.data.jpa.repository.JpaRepository;
-
 import java.util.List;
+import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface InternalInventoryRepository extends JpaRepository<InternalInventory, Long> {
 

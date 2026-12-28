@@ -1,19 +1,18 @@
 package com.portfolio.procurement.security;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
 import com.portfolio.procurement.model.ApproverRole;
+import java.time.Instant;
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.oauth2.jwt.Jwt;
-
-import java.time.Instant;
-import java.util.Collection;
-import java.util.List;
-import java.util.Map;
-
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class JwtClaimExtractorTest {
 
@@ -73,9 +72,10 @@ class JwtClaimExtractorTest {
     @Test
     void mapsApproverRolePreferringDirectorOverManager() {
         List<GrantedAuthority> managerOnly = List.of(new SimpleGrantedAuthority("ROLE_IT_MANAGER"));
-        List<GrantedAuthority> both = List.of(
-                new SimpleGrantedAuthority("ROLE_IT_MANAGER"),
-                new SimpleGrantedAuthority("ROLE_IT_DIRECTOR"));
+        List<GrantedAuthority> both =
+                List.of(
+                        new SimpleGrantedAuthority("ROLE_IT_MANAGER"),
+                        new SimpleGrantedAuthority("ROLE_IT_DIRECTOR"));
         List<GrantedAuthority> employeeOnly = List.of(new SimpleGrantedAuthority("ROLE_EMPLOYEE"));
 
         assertThat(extractor.extractApproverRole(managerOnly)).isEqualTo(ApproverRole.IT_MANAGER);

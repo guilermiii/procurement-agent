@@ -1,9 +1,8 @@
 package com.portfolio.procurement.repository;
 
 import com.portfolio.procurement.model.Supplier;
-import org.springframework.data.jpa.repository.JpaRepository;
-
 import java.util.Optional;
+import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface SupplierRepository extends JpaRepository<Supplier, Long> {
     Optional<Supplier> findByNameIgnoreCase(String name);

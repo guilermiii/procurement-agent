@@ -22,6 +22,9 @@
 - *Tools* nunca alteram o banco diretamente — sempre chamam um `service/` (onde vivem as regras determinísticas).
 - Registrar `prompt_tokens`, `completion_tokens` e custo estimado em toda execução do agente.
 
-## 5. Git e Higiene
+## 5. Formatação, Qualidade Estática e Git
+- Formatação Java automática via **Spotless** (`mvn spotless:apply` local; `spotless:check` no `mvn verify`).
+- Regras estruturais (ausência de `System.out`, Lombok, exposição de `@Entity`, DTOs como `record`, mutações diretas em `repository`) são validadas automaticamente por **ArchUnit** (`ArchitectureTest`).
+- Bugs em bytecode e segurança estática são verificados por **SpotBugs + FindSecBugs** no `mvn verify`.
 - Commits no padrão Conventional Commits (`feat:`, `fix:`, `docs:`, `test:`, `chore:`).
 - Nunca commitar `target/`, `.env*`, segredos ou arquivos de IDE.

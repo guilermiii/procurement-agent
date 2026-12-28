@@ -14,6 +14,13 @@ import com.portfolio.procurement.repository.PurchaseOrderRepository;
 import com.portfolio.procurement.service.AuditService;
 import com.portfolio.procurement.service.IdempotencyService;
 import com.portfolio.procurement.service.OrderService;
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
@@ -24,16 +31,8 @@ import org.springframework.core.io.ClassPathResource;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Component;
 
-import java.io.IOException;
-import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Optional;
-import java.util.concurrent.atomic.AtomicBoolean;
-
 @Component
-public class ProcurementAgent {
+public final class ProcurementAgent {
 
     private static final Logger log = LoggerFactory.getLogger(ProcurementAgent.class);
     private static final String SYSTEM_PROMPT_PATH = "prompts/procurement-system.md";
@@ -57,8 +56,16 @@ public class ProcurementAgent {
             PurchaseOrderRepository orderRepository,
             IdempotencyService idempotencyService,
             ObjectMapper objectMapper) {
-        this(chatClientBuilder, procurementTools, costTracker, auditService,
-                orderRepository, idempotencyService, null, null, objectMapper);
+        this(
+                chatClientBuilder,
+                procurementTools,
+                costTracker,
+                auditService,
+                orderRepository,
+                idempotencyService,
+                null,
+                null,
+                objectMapper);
     }
 
     @Autowired
@@ -84,95 +91,125 @@ public class ProcurementAgent {
         this.systemPrompt = loadSystemPrompt();
     }
 
-    public AgentOrderResponse handleRequest(String idempotencyKey, String requester, String message) {
+    public AgentOrderResponse handleRequest(
+            String idempotencyKey, String requester, String message) {
         return handleRequest(idempotencyKey, requester, "TI", message);
     }
 
-    public AgentOrderResponse handleRequest(String idempotencyKey, String requester, String department, String message) {
+    public AgentOrderResponse handleRequest(
+            String idempotencyKey, String requester, String department, String message) {
         String requestHash = idempotencyService.computeAgentHash(requester, message);
 
         // Idempotencia na entrada: evita gasto duplicado de tokens e preserva 409 Conflict
-        Optional<IdempotencyKeyRecord> existing = idempotencyService.findAndValidate(idempotencyKey, requestHash);
+        Optional<IdempotencyKeyRecord> existing =
+                idempotencyService.findAndValidate(idempotencyKey, requestHash);
         if (existing.isPresent()) {
             return replayExistingResponse(idempotencyKey, existing.get());
         }
 
-        Map<String, Object> toolContext = Map.of(
-                ProcurementTools.CTX_IDEMPOTENCY_KEY, idempotencyKey,
-                ProcurementTools.CTX_REQUESTER, requester.trim(),
-                ProcurementTools.CTX_DEPARTMENT, department != null ? department.trim() : "TI",
-                ProcurementTools.CTX_REQUEST_HASH, requestHash,
-                ProcurementTools.CTX_SUBMITTED_GUARD, new AtomicBoolean(false));
+        Map<String, Object> toolContext =
+                Map.of(
+                        ProcurementTools.CTX_IDEMPOTENCY_KEY,
+                        idempotencyKey,
+                        ProcurementTools.CTX_REQUESTER,
+                        requester.trim(),
+                        ProcurementTools.CTX_DEPARTMENT,
+                        department != null ? department.trim() : "TI",
+                        ProcurementTools.CTX_REQUEST_HASH,
+                        requestHash,
+                        ProcurementTools.CTX_SUBMITTED_GUARD,
+                        new AtomicBoolean(false));
 
         String userPrompt = "pedido: " + message;
 
-        ChatResponse response = chatClient.prompt()
-                .system(systemPrompt)
-                .user(userPrompt)
-                .tools(procurementTools)
-                .toolContext(toolContext)
-                .call()
-                .chatResponse();
+        ChatResponse response =
+                chatClient
+                        .prompt()
+                        .system(systemPrompt)
+                        .user(userPrompt)
+                        .tools(procurementTools)
+                        .toolContext(toolContext)
+                        .call()
+                        .chatResponse();
 
-        String content = (response != null && response.getResult() != null
-                && response.getResult().getOutput() != null)
-                ? response.getResult().getOutput().getText()
-                : "Dados insuficientes para processar o pedido.";
+        String content =
+                (response != null
+                                && response.getResult() != null
+                                && response.getResult().getOutput() != null)
+                        ? response.getResult().getOutput().getText()
+                        : "Dados insuficientes para processar o pedido.";
 
         int promptTokens = 0;
         int completionTokens = 0;
-        if (response != null && response.getMetadata() != null && response.getMetadata().getUsage() != null) {
+        if (response != null
+                && response.getMetadata() != null
+                && response.getMetadata().getUsage() != null) {
             Usage usage = response.getMetadata().getUsage();
             promptTokens = usage.getPromptTokens() != null ? usage.getPromptTokens() : 0;
-            completionTokens = usage.getCompletionTokens() != null ? usage.getCompletionTokens() : 0;
+            completionTokens =
+                    usage.getCompletionTokens() != null ? usage.getCompletionTokens() : 0;
         }
         BigDecimal cost = costTracker.estimateCostUsd(promptTokens, completionTokens);
 
-        // Fonte unica de verdade: deriva status/valores exclusivamente da entidade PurchaseOrder persistida
+        // Fonte unica de verdade: deriva status/valores exclusivamente da entidade PurchaseOrder
+        // persistida
         Optional<PurchaseOrder> createdOrder = orderRepository.findByIdempotencyKey(idempotencyKey);
-        if (createdOrder.isEmpty() && catalogItemRepository != null && orderService != null
-                && message != null && !message.isBlank()) {
-            // Fallback deterministico para Shadow IT: garante SHADOW_IT_UNSANCTIONED_TOOL mesmo se o LLM recusar apenas em texto livre
+        if (createdOrder.isEmpty()
+                && catalogItemRepository != null
+                && orderService != null
+                && !message.isBlank()) {
+            // Fallback deterministico para Shadow IT: garante SHADOW_IT_UNSANCTIONED_TOOL mesmo se
+            // o LLM recusar apenas em texto livre
             String normalizedMessage = message.toLowerCase(Locale.ROOT);
-            Optional<CatalogItem> unsanctionedItem = catalogItemRepository.findAll().stream()
-                    .filter(item -> !item.isSanctioned())
-                    .filter(item -> item.getItemName() != null
-                            && normalizedMessage.contains(item.getItemName().toLowerCase(Locale.ROOT)))
-                    .findFirst();
+            Optional<CatalogItem> unsanctionedItem =
+                    catalogItemRepository.findAll().stream()
+                            .filter(item -> !item.isSanctioned())
+                            .filter(
+                                    item ->
+                                            item.getItemName() != null
+                                                    && normalizedMessage.contains(
+                                                            item.getItemName()
+                                                                    .toLowerCase(Locale.ROOT)))
+                            .findFirst();
             if (unsanctionedItem.isPresent()) {
                 CatalogItem shadowItem = unsanctionedItem.get();
                 String dept = department != null ? department.trim() : "TI";
-                CreateOrderRequest fallbackOrder = new CreateOrderRequest(
-                        requester.trim(),
-                        dept,
-                        shadowItem.getItemName(),
-                        1,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null);
+                CreateOrderRequest fallbackOrder =
+                        new CreateOrderRequest(
+                                requester.trim(),
+                                dept,
+                                shadowItem.getItemName(),
+                                1,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null);
                 PurchaseOrder po = orderService.createOrder(idempotencyKey, fallbackOrder).order();
                 createdOrder = Optional.of(po);
-                log.info("Deterministic Shadow IT fallback triggered idempotencyKey={} item={} poId={}",
-                        idempotencyKey, shadowItem.getItemName(), po.getId());
+                log.info(
+                        "Deterministic Shadow IT fallback triggered idempotencyKey={} item={} poId={}",
+                        sanitizeForLog(idempotencyKey),
+                        sanitizeForLog(shadowItem.getItemName()),
+                        po.getId());
             }
         }
         if (createdOrder.isPresent()) {
             PurchaseOrder po = createdOrder.get();
-            AgentOrderResponse agentResponse = new AgentOrderResponse(
-                    idempotencyKey,
-                    po.getId(),
-                    po.getStatus(),
-                    po.getExpenseType(),
-                    po.getTotalAmount(),
-                    po.getRequiredApproverRole(),
-                    po.getRuleTriggered(),
-                    po.getRejectionReason() != null ? po.getRejectionReason() : content,
-                    promptTokens,
-                    completionTokens,
-                    cost);
+            AgentOrderResponse agentResponse =
+                    new AgentOrderResponse(
+                            idempotencyKey,
+                            po.getId(),
+                            po.getStatus(),
+                            po.getExpenseType(),
+                            po.getTotalAmount(),
+                            po.getRequiredApproverRole(),
+                            po.getRuleTriggered(),
+                            po.getRejectionReason() != null ? po.getRejectionReason() : content,
+                            promptTokens,
+                            completionTokens,
+                            cost);
 
             auditService.record(
                     po.getId(),
@@ -185,41 +222,56 @@ public class ProcurementAgent {
                     completionTokens,
                     cost);
 
-            log.info("Agent handled idempotencyKey={} poId={} status={} tokens={}/{} cost={}",
-                    idempotencyKey, po.getId(), po.getStatus(), promptTokens, completionTokens, cost);
+            log.info(
+                    "Agent handled idempotencyKey={} poId={} status={} tokens={}/{} cost={}",
+                    sanitizeForLog(idempotencyKey),
+                    po.getId(),
+                    po.getStatus().name(),
+                    promptTokens,
+                    completionTokens,
+                    cost);
             return agentResponse;
         }
 
-        // Sem PO persistido: agente nunca pode retornar APPROVED ou PENDING_APPROVAL (permite REJECTED ou NEEDS_CLARIFICATION)
-        boolean explicitReject = content != null
-                && content.toUpperCase().matches("(?s).*\\b(STATUS|DECIS[AÃ]O)\\b\\W*REJECTED\\b.*");
-        OrderStatus fallbackStatus = explicitReject ? OrderStatus.REJECTED : OrderStatus.NEEDS_CLARIFICATION;
+        // Sem PO persistido: agente nunca pode retornar APPROVED ou PENDING_APPROVAL (permite
+        // REJECTED ou NEEDS_CLARIFICATION)
+        boolean explicitReject =
+                content != null
+                        && content.toUpperCase()
+                                .matches("(?s).*\\b(STATUS|DECIS[AÃ]O)\\b\\W*REJECTED\\b.*");
+        OrderStatus fallbackStatus =
+                explicitReject ? OrderStatus.REJECTED : OrderStatus.NEEDS_CLARIFICATION;
         String fallbackRule = explicitReject ? "AGENT_REJECTED" : "NEEDS_CLARIFICATION";
 
-        AgentOrderResponse clarifyResponse = new AgentOrderResponse(
-                idempotencyKey,
-                null,
-                fallbackStatus,
-                null,
-                BigDecimal.ZERO,
-                null,
-                fallbackRule,
-                content,
-                promptTokens,
-                completionTokens,
-                cost);
+        AgentOrderResponse clarifyResponse =
+                new AgentOrderResponse(
+                        idempotencyKey,
+                        null,
+                        fallbackStatus,
+                        null,
+                        BigDecimal.ZERO,
+                        null,
+                        fallbackRule,
+                        content,
+                        promptTokens,
+                        completionTokens,
+                        cost);
 
         try {
             String payload = objectMapper.writeValueAsString(clarifyResponse);
             idempotencyService.save(idempotencyKey, requestHash, null, 200, payload);
         } catch (DataIntegrityViolationException e) {
-            Optional<IdempotencyKeyRecord> winner = idempotencyService.findAndValidate(idempotencyKey, requestHash);
+            Optional<IdempotencyKeyRecord> winner =
+                    idempotencyService.findAndValidate(idempotencyKey, requestHash);
             if (winner.isPresent()) {
                 return replayExistingResponse(idempotencyKey, winner.get());
             }
             throw e;
         } catch (JsonProcessingException e) {
-            log.warn("Falha ao serializar replay NEEDS_CLARIFICATION para key={}", idempotencyKey, e);
+            log.warn(
+                    "Falha ao serializar replay NEEDS_CLARIFICATION para key={}",
+                    sanitizeForLog(idempotencyKey),
+                    e);
         }
 
         auditService.record(
@@ -233,12 +285,22 @@ public class ProcurementAgent {
                 completionTokens,
                 cost);
 
-        log.info("Agent handled idempotencyKey={} status={} tokens={}/{} cost={}",
-                idempotencyKey, fallbackStatus, promptTokens, completionTokens, cost);
+        log.info(
+                "Agent handled idempotencyKey={} status={} tokens={}/{} cost={}",
+                sanitizeForLog(idempotencyKey),
+                fallbackStatus.name(),
+                promptTokens,
+                completionTokens,
+                cost);
         return clarifyResponse;
     }
 
-    private AgentOrderResponse replayExistingResponse(String idempotencyKey, IdempotencyKeyRecord record) {
+    private static String sanitizeForLog(String value) {
+        return value == null ? "null" : value.replace('\r', '_').replace('\n', '_');
+    }
+
+    private AgentOrderResponse replayExistingResponse(
+            String idempotencyKey, IdempotencyKeyRecord record) {
         if (record.getPurchaseOrderId() != null) {
             Optional<PurchaseOrder> poOpt = orderRepository.findById(record.getPurchaseOrderId());
             if (poOpt.isPresent()) {
@@ -251,7 +313,9 @@ public class ProcurementAgent {
                         po.getTotalAmount(),
                         po.getRequiredApproverRole(),
                         po.getRuleTriggered(),
-                        po.getRejectionReason() != null ? po.getRejectionReason() : "Replay idempotente",
+                        po.getRejectionReason() != null
+                                ? po.getRejectionReason()
+                                : "Replay idempotente",
                         0,
                         0,
                         BigDecimal.ZERO);
@@ -259,7 +323,9 @@ public class ProcurementAgent {
         }
         if (record.getResponsePayload() != null) {
             try {
-                AgentOrderResponse saved = objectMapper.readValue(record.getResponsePayload(), AgentOrderResponse.class);
+                AgentOrderResponse saved =
+                        objectMapper.readValue(
+                                record.getResponsePayload(), AgentOrderResponse.class);
                 return new AgentOrderResponse(
                         saved.idempotencyKey(),
                         saved.purchaseOrderId(),
@@ -273,7 +339,8 @@ public class ProcurementAgent {
                         0,
                         BigDecimal.ZERO);
             } catch (JsonProcessingException e) {
-                log.warn("Falha ao desserializar replay idempotente para key={}", idempotencyKey, e);
+                log.warn(
+                        "Falha ao desserializar replay idempotente para key={}", idempotencyKey, e);
             }
         }
         return new AgentOrderResponse(
@@ -295,7 +362,8 @@ public class ProcurementAgent {
             ClassPathResource resource = new ClassPathResource(SYSTEM_PROMPT_PATH);
             return resource.getContentAsString(StandardCharsets.UTF_8);
         } catch (IOException e) {
-            throw new IllegalStateException("Nao foi possivel carregar system prompt em " + SYSTEM_PROMPT_PATH, e);
+            throw new IllegalStateException(
+                    "Nao foi possivel carregar system prompt em " + SYSTEM_PROMPT_PATH, e);
         }
     }
 }

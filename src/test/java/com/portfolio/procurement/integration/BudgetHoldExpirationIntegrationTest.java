@@ -1,5 +1,7 @@
 package com.portfolio.procurement.integration;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import com.portfolio.procurement.dto.ApprovalDecisionRequest;
 import com.portfolio.procurement.dto.CreateOrderRequest;
 import com.portfolio.procurement.dto.OrderResponse;
@@ -8,6 +10,17 @@ import com.portfolio.procurement.model.BudgetState;
 import com.portfolio.procurement.model.OrderStatus;
 import com.portfolio.procurement.service.BudgetHoldExpirationJob;
 import com.portfolio.procurement.service.OrderService;
+import java.math.BigDecimal;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -24,50 +37,32 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
-import java.math.BigDecimal;
-import java.sql.Timestamp;
-import java.time.Instant;
-import java.util.List;
-import java.util.Map;
-import java.util.UUID;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
-
-import static org.assertj.core.api.Assertions.assertThat;
-
 @Testcontainers(disabledWithoutDocker = true)
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
-                "spring.ai.openai.api-key=test-dummy-key",
-                "spring.ai.openai.base-url=http://localhost:0",
-                "procurement.budget-hold.sweep-interval=PT1H",
-                "procurement.security.jwt.secret=" + TestJwtHelper.TEST_SECRET
-        }
-)
+            "spring.ai.openai.api-key=test-dummy-key",
+            "spring.ai.openai.base-url=http://localhost:0",
+            "procurement.budget-hold.sweep-interval=PT1H",
+            "procurement.security.jwt.secret=" + TestJwtHelper.TEST_SECRET
+        })
 class BudgetHoldExpirationIntegrationTest {
 
-    @Container
-    @ServiceConnection
+    @Container @ServiceConnection
     static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
 
-    @Autowired
-    private TestRestTemplate restTemplate;
+    @Autowired private TestRestTemplate restTemplate;
 
-    @Autowired
-    private JdbcTemplate jdbcTemplate;
+    @Autowired private JdbcTemplate jdbcTemplate;
 
-    @Autowired
-    private BudgetHoldExpirationJob expirationJob;
+    @Autowired private BudgetHoldExpirationJob expirationJob;
 
     private ResponseEntity<OrderResponse> postOrder(String key, CreateOrderRequest body) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.set("Idempotency-Key", key);
-        headers.setBearerAuth(TestJwtHelper.token(body.requester(), body.department(), List.of("EMPLOYEE")));
+        headers.setBearerAuth(
+                TestJwtHelper.token(body.requester(), body.department(), List.of("EMPLOYEE")));
         return restTemplate.exchange(
                 "/api/orders",
                 HttpMethod.POST,
@@ -78,7 +73,8 @@ class BudgetHoldExpirationIntegrationTest {
     private ResponseEntity<String> postDecision(Long orderId, ApprovalDecisionRequest body) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.setBearerAuth(TestJwtHelper.token(body.approver(), "TI", List.of(body.approverRole().name())));
+        headers.setBearerAuth(
+                TestJwtHelper.token(body.approver(), "TI", List.of(body.approverRole().name())));
         return restTemplate.exchange(
                 "/api/approvals/{id}/decision",
                 HttpMethod.POST,
@@ -90,20 +86,26 @@ class BudgetHoldExpirationIntegrationTest {
     private BigDecimal reservedBudget(String department, String expenseType) {
         return jdbcTemplate.queryForObject(
                 "SELECT reserved_budget FROM budgets WHERE UPPER(department) = UPPER(?) AND expense_type = ?",
-                BigDecimal.class, department, expenseType);
+                BigDecimal.class,
+                department,
+                expenseType);
     }
 
     private BigDecimal availableBudget(String department, String expenseType) {
         return jdbcTemplate.queryForObject(
                 "SELECT available_budget FROM budgets WHERE UPPER(department) = UPPER(?) AND expense_type = ?",
-                BigDecimal.class, department, expenseType);
+                BigDecimal.class,
+                department,
+                expenseType);
     }
 
     private void assertBudgetInvariant(String department, String expenseType) {
-        Map<String, Object> row = jdbcTemplate.queryForMap(
-                "SELECT total_budget, reserved_budget, spent_budget, available_budget " +
-                        "FROM budgets WHERE UPPER(department) = UPPER(?) AND expense_type = ?",
-                department, expenseType);
+        Map<String, Object> row =
+                jdbcTemplate.queryForMap(
+                        "SELECT total_budget, reserved_budget, spent_budget, available_budget "
+                                + "FROM budgets WHERE UPPER(department) = UPPER(?) AND expense_type = ?",
+                        department,
+                        expenseType);
         BigDecimal total = (BigDecimal) row.get("total_budget");
         BigDecimal reserved = (BigDecimal) row.get("reserved_budget");
         BigDecimal spent = (BigDecimal) row.get("spent_budget");
@@ -118,8 +120,18 @@ class BudgetHoldExpirationIntegrationTest {
         BigDecimal reservedBefore = reservedBudget("TI", "CAPEX");
         BigDecimal availableBefore = availableBudget("TI", "CAPEX");
 
-        CreateOrderRequest req = new CreateOrderRequest(
-                requester, "TI", "monitor 27 polegadas", 1, null, null, "ttl test", 0, 0, BigDecimal.ZERO);
+        CreateOrderRequest req =
+                new CreateOrderRequest(
+                        requester,
+                        "TI",
+                        "monitor 27 polegadas",
+                        1,
+                        null,
+                        null,
+                        "ttl test",
+                        0,
+                        0,
+                        BigDecimal.ZERO);
         ResponseEntity<OrderResponse> created = postOrder(key, req);
         assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         assertThat(created.getBody()).isNotNull();
@@ -131,10 +143,12 @@ class BudgetHoldExpirationIntegrationTest {
         // Force hold_expires_at into the past
         jdbcTemplate.update(
                 "UPDATE purchase_orders SET hold_expires_at = ? WHERE id = ?",
-                Timestamp.from(Instant.now().minusSeconds(60)), orderId);
+                Timestamp.from(Instant.now().minusSeconds(60)),
+                orderId);
 
         // Before sweep: approval endpoint must return 409 Conflict
-        ApprovalDecisionRequest approveReq = new ApprovalDecisionRequest("manager-1", ApproverRole.IT_MANAGER, true, "late");
+        ApprovalDecisionRequest approveReq =
+                new ApprovalDecisionRequest("manager-1", ApproverRole.IT_MANAGER, true, "late");
         ResponseEntity<String> earlyApprove = postDecision(orderId, approveReq);
         assertThat(earlyApprove.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
 
@@ -142,8 +156,10 @@ class BudgetHoldExpirationIntegrationTest {
         int expiredCount = expirationJob.expireDueHolds();
         assertThat(expiredCount).isGreaterThanOrEqualTo(1);
 
-        Map<String, Object> po = jdbcTemplate.queryForMap(
-                "SELECT status, budget_state, rejection_reason, rule_triggered FROM purchase_orders WHERE id = ?", orderId);
+        Map<String, Object> po =
+                jdbcTemplate.queryForMap(
+                        "SELECT status, budget_state, rejection_reason, rule_triggered FROM purchase_orders WHERE id = ?",
+                        orderId);
         assertThat(po.get("status")).isEqualTo(OrderStatus.REJECTED.name());
         assertThat(po.get("budget_state")).isEqualTo(BudgetState.RELEASED.name());
         assertThat(po.get("rejection_reason")).isEqualTo(BudgetHoldExpirationJob.EXPIRATION_REASON);
@@ -153,13 +169,18 @@ class BudgetHoldExpirationIntegrationTest {
         assertThat(availableBudget("TI", "CAPEX")).isEqualByComparingTo(availableBefore);
         assertBudgetInvariant("TI", "CAPEX");
 
-        Integer auditCount = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM audit_logs WHERE purchase_order_id = ? AND decision = ? AND requester = ?",
-                Integer.class, orderId, BudgetHoldExpirationJob.DECISION_EXPIRED, BudgetHoldExpirationJob.SYSTEM_REQUESTER);
+        Integer auditCount =
+                jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM audit_logs WHERE purchase_order_id = ? AND decision = ? AND requester = ?",
+                        Integer.class,
+                        orderId,
+                        BudgetHoldExpirationJob.DECISION_EXPIRED,
+                        BudgetHoldExpirationJob.SYSTEM_REQUESTER);
         assertThat(auditCount).isEqualTo(1);
 
         // After sweep: rejecting an already expired order must also return 409 Conflict
-        ApprovalDecisionRequest rejectReq = new ApprovalDecisionRequest("manager-1", ApproverRole.IT_MANAGER, false, "late");
+        ApprovalDecisionRequest rejectReq =
+                new ApprovalDecisionRequest("manager-1", ApproverRole.IT_MANAGER, false, "late");
         ResponseEntity<String> lateReject = postDecision(orderId, rejectReq);
         assertThat(lateReject.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
     }
@@ -170,27 +191,42 @@ class BudgetHoldExpirationIntegrationTest {
         String requester = "ttl-conc-user-" + UUID.randomUUID();
         BigDecimal reservedBefore = reservedBudget("TI", "CAPEX");
 
-        CreateOrderRequest req = new CreateOrderRequest(
-                requester, "TI", "monitor 27 polegadas", 1, null, null, "ttl conc", 0, 0, BigDecimal.ZERO);
+        CreateOrderRequest req =
+                new CreateOrderRequest(
+                        requester,
+                        "TI",
+                        "monitor 27 polegadas",
+                        1,
+                        null,
+                        null,
+                        "ttl conc",
+                        0,
+                        0,
+                        BigDecimal.ZERO);
         ResponseEntity<OrderResponse> created = postOrder(key, req);
         assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         Long orderId = created.getBody().id();
 
         jdbcTemplate.update(
                 "UPDATE purchase_orders SET hold_expires_at = ? WHERE id = ?",
-                Timestamp.from(Instant.now().minusSeconds(120)), orderId);
+                Timestamp.from(Instant.now().minusSeconds(120)),
+                orderId);
 
         CountDownLatch start = new CountDownLatch(1);
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
-            Future<Integer> f1 = pool.submit(() -> {
-                start.await(5, TimeUnit.SECONDS);
-                return expirationJob.expireDueHolds();
-            });
-            Future<Integer> f2 = pool.submit(() -> {
-                start.await(5, TimeUnit.SECONDS);
-                return expirationJob.expireDueHolds();
-            });
+            Future<Integer> f1 =
+                    pool.submit(
+                            () -> {
+                                start.await(5, TimeUnit.SECONDS);
+                                return expirationJob.expireDueHolds();
+                            });
+            Future<Integer> f2 =
+                    pool.submit(
+                            () -> {
+                                start.await(5, TimeUnit.SECONDS);
+                                return expirationJob.expireDueHolds();
+                            });
             start.countDown();
             int totalExpired = f1.get(15, TimeUnit.SECONDS) + f2.get(15, TimeUnit.SECONDS);
             assertThat(totalExpired).isEqualTo(1);

@@ -8,7 +8,6 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
-
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 
@@ -44,8 +43,7 @@ public class CatalogItem {
     @Column(name = "created_at", nullable = false, updatable = false)
     private OffsetDateTime createdAt = OffsetDateTime.now(ZoneOffset.UTC);
 
-    protected CatalogItem() {
-    }
+    protected CatalogItem() {}
 
     public CatalogItem(
             String itemName,

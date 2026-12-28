@@ -8,7 +8,6 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
-
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 
@@ -39,14 +38,18 @@ public class Supplier {
     @Column(name = "created_at", nullable = false, updatable = false)
     private OffsetDateTime createdAt = OffsetDateTime.now();
 
-    protected Supplier() {
-    }
+    protected Supplier() {}
 
     public Supplier(String name, SupplierStatus status) {
         this(name, status, true, LocalDate.of(2028, 12, 31), true);
     }
 
-    public Supplier(String name, SupplierStatus status, boolean infosecCertified, LocalDate infosecExpiresAt, boolean dpaSigned) {
+    public Supplier(
+            String name,
+            SupplierStatus status,
+            boolean infosecCertified,
+            LocalDate infosecExpiresAt,
+            boolean dpaSigned) {
         this.name = name;
         this.status = status;
         this.infosecCertified = infosecCertified;

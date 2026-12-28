@@ -5,7 +5,6 @@ import com.portfolio.procurement.model.BudgetState;
 import com.portfolio.procurement.model.ExpenseType;
 import com.portfolio.procurement.model.OrderStatus;
 import com.portfolio.procurement.model.PurchaseOrder;
-
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 
@@ -30,8 +29,7 @@ public record OrderResponse(
         String rejectionReason,
         BudgetState budgetState,
         OffsetDateTime createdAt,
-        OffsetDateTime updatedAt
-) {
+        OffsetDateTime updatedAt) {
     public static OrderResponse from(PurchaseOrder order) {
         return new OrderResponse(
                 order.getId(),
@@ -54,7 +52,6 @@ public record OrderResponse(
                 order.getRejectionReason(),
                 order.getBudgetState(),
                 order.getCreatedAt(),
-                order.getUpdatedAt()
-        );
+                order.getUpdatedAt());
     }
 }
