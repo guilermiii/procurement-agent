@@ -3,10 +3,12 @@
 ## 1. Tratamento de Erros Global
 - Usar `@RestControllerAdvice` com `ProblemDetail` (nativo do Spring Boot 3) ou `record ErrorResponse` padronizado.
 - Mapeamento HTTP:
-  - `400 Bad Request` — validação/entrada inválida.
+  - `400 Bad Request` — validação/entrada inválida (`@Valid`, header ausente, constraint violation).
+  - `401 Unauthorized` — JWT ausente, inválido ou expirado (`SecurityConfig`).
+  - `403 Forbidden` — role/autoridade insuficiente (`SecurityConfig`).
   - `404 Not Found` — recurso inexistente.
-  - `409 Conflict` — conflito de `Idempotency-Key` ou transição de status inválida.
-  - `422 Unprocessable Entity` — regra de negócio violada (ex.: orçamento insuficiente, fornecedor bloqueado).
+  - `409 Conflict` — conflito de `Idempotency-Key`, duplicidade de cadastro mestre ou transição de status/TTL inválida.
+  - `422 Unprocessable Entity` — regra de negócio violada (ex.: orçamento insuficiente, fornecedor bloqueado, SoD), com propriedade `ruleTriggered`.
 
 ## 2. API, DTOs e Valores Monetários
 - Nunca expor entidades JPA diretamente no `controller/`.
