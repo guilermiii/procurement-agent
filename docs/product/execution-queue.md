@@ -11,10 +11,9 @@
 
 | Ordem | ID | Título | Dependência direta | `complexity` / `difficulty` | Paralelizável? |
 | :---: | :--- | :--- | :--- | :--- | :--- |
-| 1 | **PROCU-39** | `[V1 Slice 2B] Add DepartmentScopeGuard, fix A-03 eval runner, and expand golden dataset` | `PROCU-31` *(concluída)* | `medium` / `medium` | Não |
-| 2 | **PROCU-32** | `[V1 Slice 3A] Persist multi-turn conversations (V11), sub isolation, and beneficiary_team` | `PROCU-39` | `medium` / `medium` | Não |
-| 3 | **PROCU-40** | `[V1 Slice 3B] Harden multi-turn concurrency, TRANSACTION replay, and LGPD expiration job` | `PROCU-32` | `high` / `medium` | Não |
-| 4 | **PROCU-33** | `[V1 Slice 4] Evolve AI Assistant tab into guided chat UI with cards and deterministic quick replies` | `PROCU-40` *(integração real)* | `medium` / `medium` | **Sim** *(com mocks Playwright)* |
+| 1 | **PROCU-32** | `[V1 Slice 3A] Persist multi-turn conversations (V11), sub isolation, and beneficiary_team` | `PROCU-39` *(concluída)* | `medium` / `medium` | Não |
+| 2 | **PROCU-40** | `[V1 Slice 3B] Harden multi-turn concurrency, TRANSACTION replay, and LGPD expiration job` | `PROCU-32` | `high` / `medium` | Não |
+| 3 | **PROCU-33** | `[V1 Slice 4] Evolve AI Assistant tab into guided chat UI with cards and deterministic quick replies` | `PROCU-40` *(integração real)* | `medium` / `medium` | **Sim** *(com mocks Playwright)* |
 
 ### Por que esta ordem?
 - **Princípio:** `ferramentas/contratos` → `guarda de intenção e escopo` → `banco/persistência` → `concorrência/replay/TTL` → `interface`.
