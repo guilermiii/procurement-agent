@@ -340,7 +340,9 @@ public final class ProcurementAgent {
                         BigDecimal.ZERO);
             } catch (JsonProcessingException e) {
                 log.warn(
-                        "Falha ao desserializar replay idempotente para key={}", idempotencyKey, e);
+                        "Falha ao desserializar replay idempotente para key={}",
+                        sanitizeForLog(idempotencyKey),
+                        e);
             }
         }
         return new AgentOrderResponse(
