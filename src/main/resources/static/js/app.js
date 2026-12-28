@@ -1,34 +1,147 @@
 import { getToken, setToken } from "./api.js";
+import { decodeJwtSession, describeApproverRole, describeRuleTriggered } from "./domain.js";
 import { renderApprovalsView, renderAuditView, renderOrdersView, renderResourcesView } from "./views.js";
 
 const root = document.getElementById("app-root");
 const banner = document.getElementById("banner");
-const jwtInput = document.getElementById("jwt-input");
-const saveTokenBtn = document.getElementById("save-token-btn");
+const bannerContent = document.getElementById("banner-content");
+const bannerDismiss = document.getElementById("banner-dismiss");
+const sessionChip = document.getElementById("session-chip");
+const sessionChipLabel = document.getElementById("session-chip-label");
+const sessionDialog = document.getElementById("session-dialog");
+const sessionForm = document.getElementById("session-form");
+const sessionTokenInput = document.getElementById("session-token-input");
+const sessionClearBtn = document.getElementById("session-clear-btn");
+const sessionCloseBtn = document.getElementById("session-close-btn");
+const sessionPreview = document.getElementById("session-preview");
 const navButtons = Array.from(document.querySelectorAll(".nav-btn"));
 
 let bannerTimer = null;
 
-function notify(message, type = "ok") {
-  banner.textContent = message;
-  banner.className = `banner ${type}`;
-  if (bannerTimer) clearTimeout(bannerTimer);
-  bannerTimer = setTimeout(() => banner.classList.add("hidden"), 5000);
+function dismissBanner() {
+  if (bannerTimer) {
+    clearTimeout(bannerTimer);
+    bannerTimer = null;
+  }
+  banner.classList.add("hidden");
 }
 
+function notify(message, type = "ok", options = {}) {
+  bannerContent.replaceChildren();
+  const main = document.createElement("span");
+  main.textContent = message;
+  bannerContent.append(main);
+
+  if (options.ruleTriggered) {
+    const desc = describeRuleTriggered(options.ruleTriggered);
+    const ruleLine = document.createElement("span");
+    ruleLine.className = "code-hint";
+    ruleLine.textContent = `Regra: ${desc.label} (${desc.code})`;
+    bannerContent.append(ruleLine);
+  }
+
+  banner.className = `banner ${type}`;
+  banner.setAttribute("role", type === "error" ? "alert" : "status");
+
+  if (bannerTimer) {
+    clearTimeout(bannerTimer);
+    bannerTimer = null;
+  }
+  // Errors stay visible until explicitly dismissed by the user.
+  if (type !== "error") {
+    bannerTimer = setTimeout(dismissBanner, 5000);
+  }
+}
+
+function updateSessionUi() {
+  const token = getToken();
+  const session = decodeJwtSession(token);
+  sessionChip.classList.remove("session-chip--empty", "session-chip--active", "session-chip--expired");
+
+  if (!session) {
+    sessionChip.classList.add("session-chip--empty");
+    sessionChipLabel.textContent = "Conectar sessão";
+    sessionPreview.classList.add("hidden");
+    sessionPreview.replaceChildren();
+    return;
+  }
+
+  const roleLabel = session.role && session.role !== "-" ? describeApproverRole(session.role).label : "Sessão";
+  const parts = [session.sub, roleLabel];
+  if (session.departmentId && session.departmentId !== "-") {
+    parts.push(session.departmentId);
+  }
+  if (!session.validFormat) {
+    sessionChip.classList.add("session-chip--expired");
+    sessionChipLabel.textContent = "Token inválido";
+  } else if (session.isExpired) {
+    sessionChip.classList.add("session-chip--expired");
+    parts.push("Expirada");
+    sessionChipLabel.textContent = parts.join(" · ");
+  } else {
+    sessionChip.classList.add("session-chip--active");
+    parts.push("Ativa");
+    sessionChipLabel.textContent = parts.join(" · ");
+  }
+
+  sessionPreview.classList.remove("hidden");
+  sessionPreview.replaceChildren();
+  const items = [
+    ["Usuário", session.sub],
+    ["Papel", session.role !== "-" ? `${roleLabel} (${session.role})` : "-"],
+    ["Depto", session.departmentId],
+    ["Status", session.isExpired ? "Expirado" : session.validFormat ? "Ativo" : "Formato inválido"],
+  ];
+  for (const [k, v] of items) {
+    const span = document.createElement("span");
+    const strong = document.createElement("strong");
+    strong.textContent = `${k}: `;
+    span.append(strong, document.createTextNode(String(v)));
+    sessionPreview.append(span);
+  }
+}
+
+function openSessionDialog() {
+  sessionTokenInput.value = getToken();
+  updateSessionUi();
+  if (typeof sessionDialog.showModal === "function") {
+    if (!sessionDialog.open) sessionDialog.showModal();
+  } else {
+    sessionDialog.setAttribute("open", "");
+  }
+}
+
+function closeSessionDialog() {
+  if (typeof sessionDialog.close === "function") {
+    sessionDialog.close();
+  } else {
+    sessionDialog.removeAttribute("open");
+  }
+}
+
+const currentHashView = () => location.hash.replace("#", "") || "orders";
+
 const VIEWS = {
-  orders: () => renderOrdersView(root, notify),
-  approvals: () => renderApprovalsView(root, notify),
-  resources: () => renderResourcesView(root, notify),
-  audit: () => renderAuditView(root, notify),
+  orders: () => renderOrdersView(root, notify, openSessionDialog),
+  approvals: () => renderApprovalsView(root, notify, openSessionDialog),
+  resources: () => renderResourcesView(root, notify, openSessionDialog),
+  audit: () => renderAuditView(root, notify, openSessionDialog),
 };
 
-async function navigate(view) {
+async function navigate(view, updateHash = true) {
   const target = VIEWS[view] ? view : "orders";
   navButtons.forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.view === target);
+    const active = btn.dataset.view === target;
+    btn.classList.toggle("active", active);
+    if (active) {
+      btn.setAttribute("aria-current", "page");
+    } else {
+      btn.removeAttribute("aria-current");
+    }
   });
-  location.hash = target;
+  if (updateHash && currentHashView() !== target) {
+    location.hash = target;
+  }
   await VIEWS[target]();
 }
 
@@ -36,11 +149,32 @@ navButtons.forEach((btn) => {
   btn.addEventListener("click", () => navigate(btn.dataset.view));
 });
 
-jwtInput.value = getToken();
-saveTokenBtn.addEventListener("click", () => {
-  setToken(jwtInput.value);
-  notify(jwtInput.value.trim() ? "Token JWT salvo na sessão." : "Token JWT removido.", "ok");
-  navigate(location.hash.replace("#", "") || "orders");
+window.addEventListener("hashchange", () => {
+  navigate(currentHashView(), false);
 });
 
-navigate(location.hash.replace("#", "") || "orders");
+bannerDismiss.addEventListener("click", dismissBanner);
+sessionChip.addEventListener("click", openSessionDialog);
+sessionCloseBtn.addEventListener("click", closeSessionDialog);
+
+sessionForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const value = sessionTokenInput.value.trim();
+  setToken(value);
+  updateSessionUi();
+  closeSessionDialog();
+  notify(value ? "Sessão JWT salva." : "Sessão JWT removida.", "ok");
+  navigate(currentHashView(), false);
+});
+
+sessionClearBtn.addEventListener("click", () => {
+  sessionTokenInput.value = "";
+  setToken("");
+  updateSessionUi();
+  closeSessionDialog();
+  notify("Sessão JWT removida.", "ok");
+  navigate(currentHashView(), false);
+});
+
+updateSessionUi();
+navigate(currentHashView(), false);

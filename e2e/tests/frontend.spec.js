@@ -1,46 +1,85 @@
 const { test, expect } = require("@playwright/test");
 
-const SAMPLE_JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJqb2FvIn0.signature";
+function makeJwt(payload) {
+  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+  const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  return `${header}.${body}.signature`;
+}
+
+const SAMPLE_JWT = makeJwt({
+  sub: "joao",
+  role: "IT_MANAGER",
+  department_id: "TI",
+  exp: Math.floor(Date.now() / 1000) + 3600,
+});
+
+const EXPIRED_JWT = makeJwt({
+  sub: "maria",
+  role: "IT_DIRECTOR",
+  department_id: "TI",
+  exp: Math.floor(Date.now() / 1000) - 60,
+});
+
+async function connectSession(page, token) {
+  await page.click("#session-chip");
+  await page.fill("#session-token-input", token);
+  await page.click("#session-save-btn");
+}
 
 test.describe("Procurement Agent Minimalist Frontend E2E", () => {
-  test("1. JWT session flow: saves token in sessionStorage and clears it", async ({ page }) => {
+  test("1. JWT session chip: displays claims, expiry state, saves and clears token", async ({ page }) => {
     await page.route("**/api/**", (route) =>
       route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
     );
 
     await page.goto("/");
-    await page.fill("#jwt-input", SAMPLE_JWT);
-    await page.click("#save-token-btn");
+    await expect(page.locator("#session-chip")).toContainText("Conectar sessão");
 
+    await connectSession(page, SAMPLE_JWT);
     const stored = await page.evaluate(() => sessionStorage.getItem("procurement_jwt"));
     expect(stored).toBe(SAMPLE_JWT);
+    await expect(page.locator("#session-chip")).toContainText("joao");
+    await expect(page.locator("#session-chip")).toContainText("Gestor de TI");
+    await expect(page.locator("#session-chip")).toContainText("TI");
+    await expect(page.locator("#session-chip")).toContainText("Ativa");
 
-    await page.fill("#jwt-input", "");
-    await page.click("#save-token-btn");
+    await connectSession(page, "not-a-jwt");
+    await expect(page.locator("#session-chip")).toContainText("Token inválido");
+    await expect(page.locator("#session-chip")).toHaveClass(/session-chip--expired/);
+
+    await connectSession(page, EXPIRED_JWT);
+    await expect(page.locator("#session-chip")).toContainText("Expirada");
+
+    await page.click("#session-chip");
+    await page.click("#session-clear-btn");
     const cleared = await page.evaluate(() => sessionStorage.getItem("procurement_jwt"));
     expect(cleared).toBeNull();
+    await expect(page.locator("#session-chip")).toContainText("Conectar sessão");
   });
 
-  test("2. Hash navigation switches views and supports deep-link", async ({ page }) => {
+  test("2. Hash navigation supports deep-link, aria-current, and browser back/forward", async ({ page }) => {
     await page.route("**/api/**", (route) =>
       route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
     );
 
     await page.goto("/#audit");
     await expect(page).toHaveURL(/#audit$/);
-    await expect(page.locator('.nav-btn[data-view="audit"]')).toHaveClass(/active/);
+    await expect(page.locator('.nav-btn[data-view="audit"]')).toHaveAttribute("aria-current", "page");
 
     await page.click('.nav-btn[data-view="resources"]');
     await expect(page).toHaveURL(/#resources$/);
+    await expect(page.locator('.nav-btn[data-view="resources"]')).toHaveAttribute("aria-current", "page");
 
-    await page.click('.nav-btn[data-view="approvals"]');
-    await expect(page).toHaveURL(/#approvals$/);
+    await page.goBack();
+    await expect(page).toHaveURL(/#audit$/);
+    await expect(page.locator('.nav-btn[data-view="audit"]')).toHaveAttribute("aria-current", "page");
 
-    await page.click('.nav-btn[data-view="orders"]');
-    await expect(page).toHaveURL(/#orders$/);
+    await page.goForward();
+    await expect(page).toHaveURL(/#resources$/);
+    await expect(page.locator('.nav-btn[data-view="resources"]')).toHaveAttribute("aria-current", "page");
   });
 
-  test("3. Direct order form sends Idempotency-Key and renders result card", async ({ page }) => {
+  test("3. Direct order form sends Idempotency-Key and renders PT-BR status label", async ({ page }) => {
     let capturedIdempotencyKey = null;
 
     await page.route("**/api/orders", async (route) => {
@@ -62,8 +101,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     });
 
     await page.goto("/");
-    await page.fill("#jwt-input", SAMPLE_JWT);
-    await page.click("#save-token-btn");
+    await connectSession(page, SAMPLE_JWT);
 
     const directForm = page.locator("form").first();
     await directForm.locator('input[name="requester"]').fill("joao");
@@ -73,7 +111,8 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await directForm.locator('button[type="submit"]').click();
 
     expect(capturedIdempotencyKey).toBeTruthy();
-    await expect(page.locator("body")).toContainText("APPROVED");
+    await expect(page.locator("body")).toContainText("Aprovado");
+    await expect(page.locator("body")).toContainText("AUTO_APPROVAL_UP_TO_500");
   });
 
   test("4. Agent order form submits natural language request to /api/agent/orders", async ({ page }) => {
@@ -96,8 +135,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     );
 
     await page.goto("/");
-    await page.fill("#jwt-input", SAMPLE_JWT);
-    await page.click("#save-token-btn");
+    await connectSession(page, SAMPLE_JWT);
 
     const agentForm = page.locator("form").nth(1);
     await agentForm.locator('input[name="requester"]').fill("joao");
@@ -105,10 +143,11 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await agentForm.locator('button[type="submit"]').click();
 
     await expect(page.locator("body")).toContainText("Shadow IT");
+    await expect(page.locator("body")).toContainText("Rejeitado");
     await expect(page.locator("body")).toContainText("99");
   });
 
-  test("5. Unauthorized UX shows readable 401 message across all 4 views without JWT", async ({ page }) => {
+  test("5. Unauthorized UX shows guided 401 empty state across all 4 views without JWT", async ({ page }) => {
     await page.route("**/api/**", (route) =>
       route.fulfill({
         status: 401,
@@ -119,11 +158,94 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
 
     for (const view of ["orders", "approvals", "resources", "audit"]) {
       await page.goto(`/#${view}`);
-      await expect(page.locator("body")).toContainText(/401|Unauthorized|token/i);
+      await expect(page.locator("body")).toContainText("Sessão necessária (401)");
+      await expect(page.getByRole("button", { name: "Conectar sessão" }).first()).toBeVisible();
     }
   });
 
-  test("6. Resources view handles partial failure (budgets ok, inventory 500)", async ({ page }) => {
+  test("6. 422 ProblemDetail preserves ruleTriggered in a persistent dismissible error banner", async ({ page }) => {
+    await page.route("**/api/orders", async (route) => {
+      if (route.request().method() === "POST") {
+        return route.fulfill({
+          status: 422,
+          contentType: "application/problem+json",
+          body: JSON.stringify({
+            title: "Unprocessable Entity",
+            status: 422,
+            detail: "Ferramenta não homologada pela segurança.",
+            ruleTriggered: "SHADOW_IT_UNSANCTIONED_TOOL",
+          }),
+        });
+      }
+      return route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+    });
+
+    await page.goto("/");
+    await connectSession(page, SAMPLE_JWT);
+
+    const directForm = page.locator("form").first();
+    await directForm.locator('input[name="requester"]').fill("joao");
+    await directForm.locator('input[name="department"]').fill("TI");
+    await directForm.locator('input[name="itemName"]').fill("Trello");
+    await directForm.locator('input[name="quantity"]').fill("1");
+    await directForm.locator('button[type="submit"]').click();
+
+    const banner = page.locator("#banner");
+    await expect(banner).toBeVisible();
+    await expect(banner).toHaveAttribute("role", "alert");
+    await expect(banner).toHaveClass(/error/);
+    await expect(banner).toContainText("Shadow IT: ferramenta não homologada");
+    await expect(banner).toContainText("SHADOW_IT_UNSANCTIONED_TOOL");
+
+    await page.click("#banner-dismiss");
+    await expect(banner).toHaveClass(/hidden/);
+  });
+
+  test("6b. Approvals view handles 422 SOD_VIOLATION and renders untrusted text safely", async ({ page }) => {
+    const xssItem = '<img src=x onerror="window.__xss=1">Notebook';
+    await page.route("**/api/orders", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([
+          {
+            id: 77,
+            itemName: xssItem,
+            requester: "joao",
+            totalAmount: 4500,
+            requiredApproverRole: "IT_DIRECTOR",
+            status: "PENDING_APPROVAL",
+          },
+        ]),
+      }),
+    );
+    await page.route("**/api/approvals/77/decision", (route) =>
+      route.fulfill({
+        status: 422,
+        contentType: "application/problem+json",
+        body: JSON.stringify({
+          title: "Unprocessable Entity",
+          status: 422,
+          detail: "Autoaprovação não permitida.",
+          ruleTriggered: "SOD_VIOLATION",
+        }),
+      }),
+    );
+
+    page.on("dialog", (dialog) => dialog.accept("aprovando"));
+    await page.goto("/#approvals");
+    await expect(page.locator("body")).toContainText("Diretor de TI");
+    await expect(page.locator("body")).toContainText("Aguardando aprovação");
+    expect(await page.evaluate(() => Boolean(window.__xss))).toBe(false);
+
+    await page.getByRole("button", { name: "Aprovar" }).click();
+    const banner = page.locator("#banner");
+    await expect(banner).toBeVisible();
+    await expect(banner).toHaveAttribute("role", "alert");
+    await expect(banner).toContainText("SOD_VIOLATION");
+  });
+
+  test("7. Resources view handles partial failure (budgets ok, inventory 500)", async ({ page }) => {
     await page.route("**/api/budgets", (route) =>
       route.fulfill({
         status: 200,
@@ -145,11 +267,11 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     );
 
     await page.goto("/#resources");
-    await expect(page.locator("body")).toContainText("OPEX");
+    await expect(page.locator("body")).toContainText("Custeio (OPEX)");
     await expect(page.locator("body")).toContainText("DB error");
   });
 
-  test("7. Audit view filters by order ID and clears filter", async ({ page }) => {
+  test("8. Audit view filters by order ID and clears filter", async ({ page }) => {
     let filteredCalled = false;
     await page.route("**/api/audit", (route) =>
       route.fulfill({
@@ -188,6 +310,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     });
 
     await page.goto("/#audit");
+    await expect(page.locator("body")).toContainText("Aprovação automática (até R$ 500)");
     await expect(page.locator("body")).toContainText("AUTO_APPROVAL_UP_TO_500");
 
     await page.fill('input[placeholder="Filtrar por ID do pedido"]', "10");
