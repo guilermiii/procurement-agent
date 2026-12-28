@@ -155,12 +155,20 @@ function buildJustificationCell(text) {
   ]);
 }
 
-function buildOrderStepper(status) {
+function buildOrderStepper(status, approvedBy = null) {
   const code = String(status || "").toUpperCase();
   const isApproved = code === "APPROVED" || code === "AUTO_APPROVED";
   const isRejected = code === "REJECTED" || code === "DENIED" || code === "APPROVAL_DENIED";
   const isExpired = code === "EXPIRED";
   const isPending = code.includes("PENDING") || code === "NEEDS_CLARIFICATION";
+  const isDirectPolicyRejection = isRejected && !approvedBy;
+
+  let step2Label = "2. Aguardando aprovação";
+  let step2Class = isPending ? "step step--active" : "step step--done";
+  if (isDirectPolicyRejection) {
+    step2Label = "2. Análise de política";
+    step2Class = "step";
+  }
 
   let step3Label = "3. Decisão";
   let step3Class = "step";
@@ -178,10 +186,7 @@ function buildOrderStepper(status) {
   return el("div", { class: "stepper", "aria-label": "Etapas do pedido" }, [
     el("span", { class: "step step--done", text: "1. Criado" }),
     el("span", { class: "step-sep", "aria-hidden": "true", text: "→" }),
-    el("span", {
-      class: isPending ? "step step--active" : "step step--done",
-      text: "2. Aguardando aprovação",
-    }),
+    el("span", { class: step2Class, text: step2Label }),
     el("span", { class: "step-sep", "aria-hidden": "true", text: "→" }),
     el("span", { class: step3Class, text: step3Label }),
   ]);
@@ -235,12 +240,9 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
   let lastTriggerEl = null;
 
   const resultBox = el("div", { class: "card result-card hidden", "aria-live": "polite" });
-  const drawerBackdrop = el("div", { id: "order-drawer-backdrop", class: "drawer-backdrop hidden" });
-  const drawer = el("aside", {
+  const drawer = el("dialog", {
     id: "order-drawer",
-    class: "drawer hidden",
-    role: "dialog",
-    "aria-modal": "true",
+    class: "drawer",
     "aria-labelledby": "order-drawer-title",
   });
 
@@ -596,18 +598,40 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
 
   const intakeCard = el("div", { class: "card intake-card" }, [tablist, panelAgent, panelStructured]);
 
-  // Lateral Order Detail Drawer
-  function closeDrawer() {
-    detailSeq += 1;
-    drawer.classList.add("hidden");
-    drawerBackdrop.classList.add("hidden");
-    if (lastTriggerEl && typeof lastTriggerEl.focus === "function" && document.body.contains(lastTriggerEl)) {
-      lastTriggerEl.focus();
-    }
-    lastTriggerEl = null;
+  // Lateral Order Detail Drawer (native modal <dialog> with focus trap and inert background)
+  function isDrawerOpen() {
+    return Boolean(drawer.open || drawer.hasAttribute("open"));
   }
 
-  drawerBackdrop.addEventListener("click", closeDrawer);
+  function restoreTriggerFocus() {
+    const trigger = lastTriggerEl;
+    lastTriggerEl = null;
+    if (trigger && typeof trigger.focus === "function" && document.body.contains(trigger)) {
+      trigger.focus();
+    }
+  }
+
+  function closeDrawer() {
+    detailSeq += 1;
+    if (typeof drawer.close === "function" && drawer.open) {
+      drawer.close();
+    } else {
+      drawer.removeAttribute("open");
+      restoreTriggerFocus();
+    }
+  }
+
+  drawer.addEventListener("close", () => {
+    detailSeq += 1;
+    restoreTriggerFocus();
+  });
+
+  drawer.addEventListener("click", (e) => {
+    // Clicking the native ::backdrop hits the <dialog> element itself outside its content rect.
+    if (e.target === drawer) {
+      closeDrawer();
+    }
+  });
 
   function makeDrawerCloseBtn() {
     return el("button", {
@@ -623,8 +647,6 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     const seq = ++detailSeq;
     lastTriggerEl = triggerEl || document.activeElement;
     const loadingCloseBtn = makeDrawerCloseBtn();
-    drawerBackdrop.classList.remove("hidden");
-    drawer.classList.remove("hidden");
     drawer.replaceChildren(
       el("div", { class: "drawer-header" }, [
         el("h2", { id: "order-drawer-title", text: `Detalhe do pedido #${orderId}` }),
@@ -632,6 +654,13 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       ]),
       el("div", { class: "drawer-body" }, [skeletonLoader()]),
     );
+    if (!isDrawerOpen()) {
+      if (typeof drawer.showModal === "function") {
+        drawer.showModal();
+      } else {
+        drawer.setAttribute("open", "");
+      }
+    }
     loadingCloseBtn.focus();
 
     const [orderRes, auditRes] = await Promise.allSettled([api.getOrder(orderId), api.listOrderAudit(orderId)]);
@@ -728,7 +757,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
         loadedCloseBtn,
       ]),
       el("div", { class: "drawer-body" }, [
-        buildOrderStepper(order.status),
+        buildOrderStepper(order.status, order.approvedBy),
         order.rejectionReason
           ? el("div", { class: "callout callout--danger", text: `Motivo / Observação: ${order.rejectionReason}` })
           : null,
@@ -765,7 +794,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     }
     const dialog = document.getElementById("session-dialog");
     if (dialog?.open) return;
-    if (event.key === "Escape" && !drawer.classList.contains("hidden")) {
+    if (event.key === "Escape" && isDrawerOpen()) {
       event.preventDefault();
       closeDrawer();
     }
@@ -875,7 +904,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
               class: "row-clickable",
               onclick: (e) => {
                 if (e.target.closest("button, a")) return;
-                openOrderDrawer(o.id, row);
+                openOrderDrawer(o.id, row.querySelector("button") || row);
               },
             },
             [
@@ -967,7 +996,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     }
   }
 
-  root.append(intakeCard, resultBox, listContainer, drawerBackdrop, drawer);
+  root.append(intakeCard, resultBox, listContainer, drawer);
   await loadOrdersTable();
 }
 
@@ -1720,8 +1749,13 @@ export async function renderResourcesView(root, _notify, onOpenSession, options 
         "Aguardando decisão humana",
         "reserved-budget",
       ),
-      renderKpiCard("Pedidos Pendentes", pendingCount, "Aguardando aprovação", "pending-orders"),
-      renderKpiCard("Exceções / Rejeições", exceptionCount, "Rejeitados, negados ou expirados", "exception-orders"),
+      renderKpiCard("Pedidos Pendentes", pendingCount, "Aguardando aprovação (global)", "pending-orders"),
+      renderKpiCard(
+        "Exceções / Rejeições",
+        exceptionCount,
+        "Rejeitados, negados ou expirados (global)",
+        "exception-orders",
+      ),
     );
 
     if (invRes.status === "fulfilled") {
@@ -1998,6 +2032,7 @@ export async function renderAuditView(root, notify, onOpenSession, options = {})
     } catch (err) {
       if (!isActive() || seq !== auditSeq) return;
       loadedLogs = [];
+      populateRuleOptions([]);
       renderAuditKpis([]);
       if (err?.status !== 401) {
         notify(err.message, "error", { ruleTriggered: err.ruleTriggered });

@@ -192,14 +192,15 @@ export function computeBudgetSegments(budget) {
   const spentPct = Math.min(100, (spent / total) * 100);
   const reservedPct = Math.min(100 - spentPct, (reserved / total) * 100);
   const availablePct = Math.max(0, Math.min(100 - spentPct - reservedPct, (available / total) * 100));
-  const usedPct = Math.min(100, Math.round(((spent + reserved) / total) * 100));
+  const rawUsedPct = Math.min(100, ((spent + reserved) / total) * 100);
+  const usedPct = Math.round(rawUsedPct);
 
   let healthLabel = "Saudável";
   let healthTone = "ok";
-  if (usedPct > 90) {
+  if (rawUsedPct > 90) {
     healthLabel = "Crítico";
     healthTone = "danger";
-  } else if (usedPct >= 75) {
+  } else if (rawUsedPct >= 75) {
     healthLabel = "Atenção";
     healthTone = "warn";
   }

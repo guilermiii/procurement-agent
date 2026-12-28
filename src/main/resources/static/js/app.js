@@ -190,7 +190,7 @@ async function navigate(view, updateHash = true) {
       btn.removeAttribute("aria-current");
     }
   });
-  if (updateHash && currentHashView() !== target) {
+  if (updateHash && location.hash !== `#${target}`) {
     location.hash = target;
   }
   const query = currentHashQuery();

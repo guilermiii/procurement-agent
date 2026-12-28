@@ -112,6 +112,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await page.route("**/api/orders", async (route) => {
       if (route.request().method() === "POST") {
         capturedIdempotencyKey = route.request().headers()["idempotency-key"];
+        await new Promise((resolve) => setTimeout(resolve, 150));
         return route.fulfill({
           status: 201,
           contentType: "application/json",
@@ -125,7 +126,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
             totalAmount: 350.0,
             expenseType: "OPEX",
             budgetState: "DEBITED",
-            requiredApproverRole: null,
+            requiredApproverRole: "IT_MANAGER",
             status: "APPROVED",
             ruleTriggered: "AUTO_APPROVAL_UP_TO_500",
             rejectionReason: null,
@@ -176,7 +177,9 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     const directForm = page.locator("#structured-order-form");
     await directForm.locator('input[name="itemName"]').fill("Mouse Ergonomico");
     await directForm.locator('input[name="quantity"]').fill("1");
-    await directForm.locator('button[type="submit"]').click();
+    const submitBtn = directForm.locator('button[type="submit"]');
+    await submitBtn.click();
+    await expect(submitBtn).toBeDisabled();
 
     expect(capturedIdempotencyKey).toBeTruthy();
     const resultCard = page.locator(".result-card");
@@ -184,6 +187,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(resultCard).toContainText("Aprovado");
     await expect(resultCard).toContainText("Custeio (OPEX)");
     await expect(resultCard).toContainText("Debitado");
+    await expect(resultCard).toContainText("Gestor de TI");
     await expect(resultCard).toContainText("AUTO_APPROVAL_UP_TO_500");
     await expect(resultCard.getByRole("link", { name: "Ver trilha de auditoria" })).toHaveAttribute(
       "href",
@@ -313,6 +317,10 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator("table")).toContainText("maria");
     await expect(page.locator("table")).toContainText("CAPEX");
     await expect(page.locator("table")).toContainText("Reservado");
+    await expect(page.locator("table")).toContainText("12.000,00");
+    await expect(page.locator("table")).toContainText("Diretor de TI");
+    await expect(page.locator("table")).toContainText("diretor");
+    await expect(page.locator("table")).toContainText("2026");
     await page.selectOption("#orders-expense-filter", "CAPEX");
     await expect(page.locator("table tbody tr")).toHaveCount(1);
     await expect(page.locator("table")).toContainText("MacBook Pro");
@@ -338,13 +346,15 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator(".result-card")).toContainText("Use Jira Software.");
     await expect(directForm.locator('input[name="itemName"]')).toHaveValue("Trello");
 
-    // Clicking the table row opens the lateral detail drawer with inline audit trail
+    // Clicking the table row opens the native modal lateral detail drawer with inline audit trail
+    const rowTriggerBtn = page.locator("table tbody tr").first().getByRole("button", { name: "Ver detalhe" });
     await page.locator("table tbody tr").first().click();
     expect(detailCalled).toBe(true);
     expect(drawerAuditCalled).toBe(true);
     const drawer = page.locator("#order-drawer");
     await expect(drawer).toBeVisible();
     await expect(drawer).toContainText("Detalhe do pedido #55");
+    await expect(drawer).toContainText("2. Análise de política");
     await expect(drawer).toContainText("Sem reserva");
     await expect(drawer).toContainText("Use Jira Software.");
     await expect(drawer).toContainText("Alternativa homologada disponível: Jira Software.");
@@ -355,9 +365,10 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     expect(await page.evaluate(() => Boolean(window.__xssDrawer))).toBe(false);
     await expect(drawer.getByRole("button", { name: "Fechar detalhe do pedido" })).toBeFocused();
 
-    // Pressing Esc closes the drawer
+    // Pressing Esc closes the drawer and restores focus to the row trigger button
     await page.keyboard.press("Escape");
     await expect(drawer).toBeHidden();
+    await expect(rowTriggerBtn).toBeFocused();
   });
 
   test("4. Agent order form sends Idempotency-Key to /api/agent/orders and shows unified result card with cost/audit link", async ({
@@ -736,10 +747,18 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
           },
           {
             department: "TI",
+            expenseType: "SOFTWARE",
+            totalBudget: 100000,
+            availableBudget: 20000,
+            reservedBudget: 10000,
+            spentBudget: 70000,
+          },
+          {
+            department: "TI",
             expenseType: "CAPEX",
             totalBudget: 100000,
-            availableBudget: 8000,
-            reservedBudget: 12000,
+            availableBudget: 9600,
+            reservedBudget: 10400,
             spentBudget: 80000,
           },
         ]),
@@ -765,18 +784,22 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     expect(budgetsUrl).toContain("department=TI");
 
     // Hero KPIs above the fold
-    await expect(page.locator('[data-kpi="available-budget"]')).toContainText("68.000,00");
-    await expect(page.locator('[data-kpi="reserved-budget"]')).toContainText("22.000,00");
+    await expect(page.locator('[data-kpi="available-budget"]')).toContainText("89.600,00");
+    await expect(page.locator('[data-kpi="reserved-budget"]')).toContainText("30.400,00");
     await expect(page.locator('[data-kpi="pending-orders"]')).toHaveText("2");
     await expect(page.locator('[data-kpi="exception-orders"]')).toHaveText("1");
 
-    // Separate CAPEX vs OPEX cards with semantic segmented bars
+    // Separate budget cards covering green (<75%), amber (75-90%), and raw red (>90%, incl. 90.4%)
     const opexCard = page.locator('.budget-card[data-expense-type="OPEX"]');
+    const softwareCard = page.locator('.budget-card[data-expense-type="SOFTWARE"]');
     const capexCard = page.locator('.budget-card[data-expense-type="CAPEX"]');
     await expect(opexCard).toContainText("40%");
     await expect(opexCard).toContainText("Saudável");
     await expect(opexCard.locator(".seg-spent")).toHaveClass(/util--ok/);
-    await expect(capexCard).toContainText("92%");
+    await expect(softwareCard).toContainText("80%");
+    await expect(softwareCard).toContainText("Atenção");
+    await expect(softwareCard.locator(".seg-spent")).toHaveClass(/util--warn/);
+    await expect(capexCard).toContainText("90%");
     await expect(capexCard).toContainText("Crítico");
     await expect(capexCard.locator(".seg-spent")).toHaveClass(/util--danger/);
 
@@ -837,6 +860,19 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
         estimatedCostUsd: 0.00005,
         createdAt: "2026-12-28T13:00:00Z",
       },
+      {
+        id: 4,
+        purchaseOrderId: 13,
+        requester: "joao",
+        supplierId: null,
+        decision: "APPROVAL_DENIED",
+        ruleTriggered: "SOD_VIOLATION",
+        agentJustification: "Autoaprovação bloqueada.",
+        promptTokens: 0,
+        completionTokens: 0,
+        estimatedCostUsd: 0,
+        createdAt: "2026-12-28T14:00:00Z",
+      },
     ];
 
     await page.route("**/api/audit", (route) =>
@@ -863,12 +899,13 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     });
 
     await page.goto("/#audit");
-    await expect(page.locator('[data-kpi="audit-count"]')).toHaveText("3");
+    await expect(page.locator('[data-kpi="audit-count"]')).toHaveText("4");
     await expect(page.locator('[data-kpi="audit-tokens"]')).toHaveText("100");
     await expect(page.locator('[data-kpi="audit-cost"]')).toContainText("$0.000173");
     await expect(page.locator("table")).toContainText("Automático");
     await expect(page.locator("table")).toContainText("Humano");
     await expect(page.locator("table")).toContainText("Expirado");
+    await expect(page.locator("table")).toContainText("Negado");
     await expect(page.locator("table")).toContainText("#7");
 
     // Expandable justification safely renders without executing XSS
@@ -876,14 +913,17 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator("details.justification-details").first()).toContainText("Dentro da alçada automática.");
     expect(await page.evaluate(() => Boolean(window.__xssAudit))).toBe(false);
 
-    // Combined decision + rule filters update aggregated KPIs
+    // Combined decision + rule filters active simultaneously update aggregated KPIs
     await page.selectOption("#audit-decision-filter", "HUMAN");
+    await page.selectOption("#audit-rule-filter", "HUMAN_REJECTED");
     await expect(page.locator('[data-kpi="audit-count"]')).toHaveText("1");
     await expect(page.locator('[data-kpi="audit-tokens"]')).toHaveText("0");
     await expect(page.locator("table")).toContainText("HUMAN_REJECTED");
 
-    await page.selectOption("#audit-decision-filter", "");
     await page.selectOption("#audit-rule-filter", "BUDGET_HOLD_EXPIRED");
+    await expect(page.locator('[data-kpi="audit-count"]')).toHaveText("0");
+
+    await page.selectOption("#audit-decision-filter", "");
     await expect(page.locator('[data-kpi="audit-count"]')).toHaveText("1");
     await expect(page.locator("table")).toContainText("#12");
     await page.selectOption("#audit-rule-filter", "");
@@ -916,6 +956,11 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect.poll(() => filteredCalled).toBe(true);
     await expect(page.locator('input[placeholder="Filtrar por ID do pedido"]')).toHaveValue("10");
     await expect(page.locator('[data-kpi="audit-count"]')).toHaveText("1");
+
+    // Clicking active Auditoria tab clears ?orderId query parameter
+    await page.click('.nav-btn[data-view="audit"]');
+    await expect(page).toHaveURL(/#audit$/);
+    await expect(page.locator('input[placeholder="Filtrar por ID do pedido"]')).toHaveValue("");
   });
 
   test("9. Domain dictionary maps all real BudgetState and backend ruleTriggered codes to PT-BR", async ({ page }) => {
