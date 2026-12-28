@@ -1,0 +1,230 @@
+package com.portfolio.procurement.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.when;
+
+import com.portfolio.procurement.dto.CatalogLookupResponse;
+import com.portfolio.procurement.dto.SupplierLookupResponse;
+import com.portfolio.procurement.model.BillingCycle;
+import com.portfolio.procurement.model.CatalogItem;
+import com.portfolio.procurement.model.DataClassification;
+import com.portfolio.procurement.model.ExpenseType;
+import com.portfolio.procurement.model.InternalInventory;
+import com.portfolio.procurement.model.InventoryType;
+import com.portfolio.procurement.model.ItemCategory;
+import com.portfolio.procurement.model.Quote;
+import com.portfolio.procurement.model.Supplier;
+import com.portfolio.procurement.model.SupplierStatus;
+import com.portfolio.procurement.repository.CatalogItemRepository;
+import com.portfolio.procurement.repository.InternalInventoryRepository;
+import com.portfolio.procurement.repository.QuoteRepository;
+import com.portfolio.procurement.repository.SupplierRepository;
+import java.lang.reflect.Field;
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.List;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+@ExtendWith(MockitoExtension.class)
+class CatalogLookupServiceTest {
+
+    @Mock private CatalogItemRepository catalogItemRepository;
+    @Mock private SupplierRepository supplierRepository;
+    @Mock private QuoteRepository quoteRepository;
+    @Mock private InternalInventoryRepository inventoryRepository;
+
+    private CatalogLookupService service;
+
+    @BeforeEach
+    void setUp() {
+        Clock fixedClock = Clock.fixed(Instant.parse("2026-12-28T12:00:00Z"), ZoneOffset.UTC);
+        service =
+                new CatalogLookupService(
+                        catalogItemRepository,
+                        supplierRepository,
+                        quoteRepository,
+                        inventoryRepository,
+                        new PolicyService(),
+                        fixedClock);
+    }
+
+    @Test
+    void listsCatalogItemsWithReferencePriceExpenseTypeStockAndSorting() throws Exception {
+        CatalogItem notebook =
+                withId(
+                        new CatalogItem(
+                                "Notebook Dell",
+                                ItemCategory.HARDWARE,
+                                "laptop",
+                                BillingCycle.ONE_TIME,
+                                DataClassification.INTERNAL,
+                                true),
+                        10L);
+        CatalogItem mouse =
+                withId(
+                        new CatalogItem(
+                                "Mouse Sem Fio",
+                                ItemCategory.PERIPHERAL,
+                                "mouse",
+                                BillingCycle.ONE_TIME,
+                                DataClassification.PUBLIC,
+                                true),
+                        2L);
+        CatalogItem trello =
+                withId(
+                        new CatalogItem(
+                                "Trello",
+                                ItemCategory.SAAS,
+                                "task-management",
+                                BillingCycle.MONTHLY,
+                                DataClassification.CONFIDENTIAL,
+                                false),
+                        3L);
+
+        Supplier active1 = withId(new Supplier("Dell", SupplierStatus.ACTIVE), 1L);
+        Supplier active2 = withId(new Supplier("Kalunga", SupplierStatus.ACTIVE), 2L);
+        Supplier blocked = withId(new Supplier("Blocked Corp", SupplierStatus.BLOCKED), 3L);
+
+        Quote qExpensive =
+                new Quote(active2, notebook, "Notebook Dell", new BigDecimal("4500.00"), 5);
+        Quote qCheap = new Quote(active1, notebook, "Notebook Dell", new BigDecimal("3900.00"), 7);
+        Quote qBlocked =
+                new Quote(blocked, notebook, "Notebook Dell", new BigDecimal("1000.00"), 1);
+
+        InternalInventory inv1 =
+                new InternalInventory(10L, "laptop", InventoryType.HARDWARE_STOCK, 3, "almox-a");
+        InternalInventory inv2 =
+                new InternalInventory(10L, "laptop", InventoryType.HARDWARE_STOCK, 2, "almox-b");
+
+        when(catalogItemRepository.findAll()).thenReturn(List.of(trello, notebook, mouse));
+        when(quoteRepository.findAllBySupplierStatus(SupplierStatus.ACTIVE))
+                .thenReturn(List.of(qExpensive, qCheap));
+        when(inventoryRepository.findAll()).thenReturn(List.of(inv1, inv2));
+
+        List<CatalogLookupResponse> result = service.listCatalog(null);
+
+        assertThat(result).hasSize(3);
+        assertThat(result)
+                .extracting(CatalogLookupResponse::itemName)
+                .containsExactly("Mouse Sem Fio", "Notebook Dell", "Trello");
+
+        CatalogLookupResponse mouseDto = result.get(0);
+        assertThat(mouseDto.referenceUnitPrice()).isNull();
+        assertThat(mouseDto.expenseType()).isEqualTo(ExpenseType.OPEX);
+        assertThat(mouseDto.availableInternalQuantity()).isZero();
+        assertThat(mouseDto.activeQuotesCount()).isZero();
+
+        CatalogLookupResponse notebookDto = result.get(1);
+        assertThat(notebookDto.referenceUnitPrice()).isEqualByComparingTo("3900.00");
+        assertThat(notebookDto.expenseType()).isEqualTo(ExpenseType.CAPEX);
+        assertThat(notebookDto.availableInternalQuantity()).isEqualTo(5);
+        assertThat(notebookDto.activeQuotesCount()).isEqualTo(2);
+
+        CatalogLookupResponse trelloDto = result.get(2);
+        assertThat(trelloDto.sanctioned()).isFalse();
+        assertThat(trelloDto.expenseType()).isEqualTo(ExpenseType.OPEX);
+        assertThat(qBlocked.getSupplier().getStatus()).isEqualTo(SupplierStatus.BLOCKED);
+    }
+
+    @Test
+    void filtersCatalogBySearchQueryAcrossItemNameAndCapabilityKey() throws Exception {
+        CatalogItem notebook =
+                withId(
+                        new CatalogItem(
+                                "Notebook Dell",
+                                ItemCategory.HARDWARE,
+                                "corporate-laptop",
+                                BillingCycle.ONE_TIME,
+                                DataClassification.INTERNAL,
+                                true),
+                        1L);
+        CatalogItem jira =
+                withId(
+                        new CatalogItem(
+                                "Jira Software",
+                                ItemCategory.SAAS,
+                                "project-tracking",
+                                BillingCycle.MONTHLY,
+                                DataClassification.CONFIDENTIAL,
+                                true),
+                        2L);
+
+        when(catalogItemRepository.findAll()).thenReturn(List.of(notebook, jira));
+        when(quoteRepository.findAllBySupplierStatus(SupplierStatus.ACTIVE)).thenReturn(List.of());
+        when(inventoryRepository.findAll()).thenReturn(List.of());
+
+        List<CatalogLookupResponse> byName = service.listCatalog("  DELL ");
+        assertThat(byName)
+                .extracting(CatalogLookupResponse::itemName)
+                .containsExactly("Notebook Dell");
+
+        List<CatalogLookupResponse> byCap = service.listCatalog("tracking");
+        assertThat(byCap)
+                .extracting(CatalogLookupResponse::itemName)
+                .containsExactly("Jira Software");
+    }
+
+    @Test
+    void listsSuppliersWithInfosecValidityQuoteCountAndStatusFilter() throws Exception {
+        Supplier validActive =
+                withId(
+                        new Supplier(
+                                "Zebra Tech",
+                                SupplierStatus.ACTIVE,
+                                true,
+                                LocalDate.of(2026, 12, 28),
+                                true),
+                        1L);
+        Supplier expiredActive =
+                withId(
+                        new Supplier(
+                                "Alpha Cloud",
+                                SupplierStatus.ACTIVE,
+                                true,
+                                LocalDate.of(2026, 12, 27),
+                                false),
+                        2L);
+        Supplier blocked =
+                withId(
+                        new Supplier("Beta Blocked", SupplierStatus.BLOCKED, false, null, false),
+                        3L);
+
+        when(supplierRepository.findAll()).thenReturn(List.of(validActive, blocked, expiredActive));
+        when(quoteRepository.countQuotesGroupedBySupplier())
+                .thenReturn(List.of(new Object[] {1L, 4L}, new Object[] {2L, 1L}));
+
+        List<SupplierLookupResponse> all = service.listSuppliers(null, null);
+        assertThat(all)
+                .extracting(SupplierLookupResponse::name)
+                .containsExactly("Alpha Cloud", "Beta Blocked", "Zebra Tech");
+        assertThat(all.get(0).infosecValid()).isFalse();
+        assertThat(all.get(0).quotesCount()).isEqualTo(1L);
+        assertThat(all.get(1).infosecValid()).isFalse();
+        assertThat(all.get(1).quotesCount()).isZero();
+        assertThat(all.get(2).infosecValid()).isTrue();
+        assertThat(all.get(2).quotesCount()).isEqualTo(4L);
+
+        List<SupplierLookupResponse> onlyActive =
+                service.listSuppliers(null, SupplierStatus.ACTIVE);
+        assertThat(onlyActive)
+                .extracting(SupplierLookupResponse::name)
+                .containsExactly("Alpha Cloud", "Zebra Tech");
+
+        List<SupplierLookupResponse> searched = service.listSuppliers("zebra", null);
+        assertThat(searched).extracting(SupplierLookupResponse::name).containsExactly("Zebra Tech");
+    }
+
+    private static <T> T withId(T entity, Long id) throws Exception {
+        Field idField = entity.getClass().getDeclaredField("id");
+        idField.setAccessible(true);
+        idField.set(entity, id);
+        return entity;
+    }
+}

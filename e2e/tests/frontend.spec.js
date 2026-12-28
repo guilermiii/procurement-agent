@@ -371,6 +371,133 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(rowTriggerBtn).toBeFocused();
   });
 
+  test("3c. Guided intake uses catalog autocomplete with stock/price hints and supplier dropdown with InfoSec badges", async ({
+    page,
+  }) => {
+    let submittedPayload = null;
+    await page.route("**/api/catalog*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([
+          {
+            id: 1,
+            itemName: "Notebook Dell",
+            category: "HARDWARE",
+            capabilityKey: "laptop",
+            billingCycle: "ONE_TIME",
+            dataClassification: "INTERNAL",
+            sanctioned: true,
+            referenceUnitPrice: 4500.0,
+            expenseType: "CAPEX",
+            availableInternalQuantity: 3,
+            activeQuotesCount: 3,
+          },
+          {
+            id: 2,
+            itemName: "Trello",
+            category: "SAAS",
+            capabilityKey: "task-management",
+            billingCycle: "MONTHLY",
+            dataClassification: "CONFIDENTIAL",
+            sanctioned: false,
+            referenceUnitPrice: null,
+            expenseType: "OPEX",
+            availableInternalQuantity: 0,
+            activeQuotesCount: 0,
+          },
+        ]),
+      }),
+    );
+    await page.route("**/api/suppliers*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([
+          {
+            id: 7,
+            name: "Dell Oficial",
+            status: "ACTIVE",
+            infosecCertified: true,
+            infosecExpiresAt: "2028-12-31",
+            dpaSigned: true,
+            infosecValid: true,
+            quotesCount: 2,
+          },
+          {
+            id: 9,
+            name: "Fornecedor Bloqueado",
+            status: "BLOCKED",
+            infosecCertified: false,
+            infosecExpiresAt: null,
+            dpaSigned: false,
+            infosecValid: false,
+            quotesCount: 1,
+          },
+        ]),
+      }),
+    );
+    await page.route("**/api/orders", (route) => {
+      if (route.request().method() === "POST") {
+        submittedPayload = route.request().postDataJSON();
+        return route.fulfill({
+          status: 201,
+          contentType: "application/json",
+          body: JSON.stringify({
+            id: 88,
+            requester: "joao",
+            department: "TI",
+            itemName: "Notebook Dell",
+            quantity: 1,
+            unitPrice: 4500,
+            totalAmount: 4500,
+            expenseType: "CAPEX",
+            budgetState: "RESERVED",
+            requiredApproverRole: "IT_MANAGER",
+            status: "PENDING_APPROVAL",
+            ruleTriggered: "MANAGER_APPROVAL_UP_TO_5000",
+          }),
+        });
+      }
+      return route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+    });
+
+    await page.goto("/");
+    await connectSession(page, SAMPLE_JWT);
+    await page.getByRole("tab", { name: "Pedido Estruturado" }).click();
+
+    await expect(page.locator("#direct-item-list option")).toHaveCount(2);
+    await page.fill("#direct-item", "Notebook Dell");
+    const itemHint = page.locator("#direct-item-hint");
+    await expect(itemHint).toBeVisible();
+    await expect(itemHint).toContainText("CAPEX");
+    await expect(itemHint).toContainText("Estoque interno: 3");
+    await expect(itemHint).toContainText("4.500,00");
+    await expect(itemHint).toContainText("servidor");
+
+    await page.fill("#direct-item", "Trello");
+    await expect(itemHint).toContainText("Não homologado (Shadow IT)");
+    await page.fill("#direct-item", "Notebook Dell");
+
+    await page.locator("#panel-structured summary").click();
+    const supplierSelect = page.locator("#direct-supplier");
+    await expect(supplierSelect).toContainText("Dell Oficial — Homologado · InfoSec OK · DPA OK");
+    await expect(supplierSelect).toContainText("Fornecedor Bloqueado — Bloqueado · Sem InfoSec · Sem DPA");
+
+    await supplierSelect.selectOption("7");
+    const supplierHint = page.locator("#direct-supplier-hint");
+    await expect(supplierHint).toBeVisible();
+    await expect(supplierHint).toContainText("Homologado");
+    await expect(supplierHint).toContainText("InfoSec válido");
+    await expect(supplierHint).toContainText("DPA assinado");
+
+    await page.locator('#structured-order-form button[type="submit"]').click();
+    await expect.poll(() => submittedPayload?.supplierId).toBe(7);
+    expect(submittedPayload.itemName).toBe("Notebook Dell");
+    await expect(itemHint).toHaveClass(/hidden/);
+    await expect(supplierHint).toHaveClass(/hidden/);
+  });
+
   test("4. Agent order form sends Idempotency-Key to /api/agent/orders and shows unified result card with cost/audit link", async ({
     page,
   }) => {
