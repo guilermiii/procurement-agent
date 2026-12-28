@@ -16,18 +16,22 @@ import com.portfolio.procurement.model.PurchaseOrder;
 import com.portfolio.procurement.model.Quote;
 import com.portfolio.procurement.model.Supplier;
 import com.portfolio.procurement.model.SupplierStatus;
+import com.portfolio.procurement.observability.ProcurementMetrics;
 import com.portfolio.procurement.repository.BudgetRepository;
 import com.portfolio.procurement.repository.CatalogItemRepository;
 import com.portfolio.procurement.repository.InternalInventoryRepository;
 import com.portfolio.procurement.repository.PurchaseOrderRepository;
 import com.portfolio.procurement.repository.QuoteRepository;
 import com.portfolio.procurement.repository.SupplierRepository;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -36,6 +40,8 @@ import java.util.stream.Collectors;
 
 @Service
 public class OrderService {
+
+    public static final String RULE_BUDGET_HOLD_EXPIRED = "BUDGET_HOLD_EXPIRED";
 
     private final PurchaseOrderRepository orderRepository;
     private final SupplierRepository supplierRepository;
@@ -47,6 +53,8 @@ public class OrderService {
     private final IdempotencyService idempotencyService;
     private final AuditService auditService;
     private final Clock clock;
+    private final Duration holdTtl;
+    private final ProcurementMetrics metrics;
 
     public OrderService(
             PurchaseOrderRepository orderRepository,
@@ -59,6 +67,42 @@ public class OrderService {
             IdempotencyService idempotencyService,
             AuditService auditService,
             Clock clock) {
+        this(orderRepository, supplierRepository, budgetRepository, quoteRepository,
+                catalogItemRepository, inventoryRepository, policyService,
+                idempotencyService, auditService, clock, Duration.ofHours(24), ProcurementMetrics.noop());
+    }
+
+    public OrderService(
+            PurchaseOrderRepository orderRepository,
+            SupplierRepository supplierRepository,
+            BudgetRepository budgetRepository,
+            QuoteRepository quoteRepository,
+            CatalogItemRepository catalogItemRepository,
+            InternalInventoryRepository inventoryRepository,
+            PolicyService policyService,
+            IdempotencyService idempotencyService,
+            AuditService auditService,
+            Clock clock,
+            Duration holdTtl) {
+        this(orderRepository, supplierRepository, budgetRepository, quoteRepository,
+                catalogItemRepository, inventoryRepository, policyService,
+                idempotencyService, auditService, clock, holdTtl, ProcurementMetrics.noop());
+    }
+
+    @Autowired
+    public OrderService(
+            PurchaseOrderRepository orderRepository,
+            SupplierRepository supplierRepository,
+            BudgetRepository budgetRepository,
+            QuoteRepository quoteRepository,
+            CatalogItemRepository catalogItemRepository,
+            InternalInventoryRepository inventoryRepository,
+            PolicyService policyService,
+            IdempotencyService idempotencyService,
+            AuditService auditService,
+            Clock clock,
+            @Value("${procurement.budget-hold.ttl:PT24H}") Duration holdTtl,
+            ProcurementMetrics metrics) {
         this.orderRepository = orderRepository;
         this.supplierRepository = supplierRepository;
         this.budgetRepository = budgetRepository;
@@ -69,6 +113,8 @@ public class OrderService {
         this.idempotencyService = idempotencyService;
         this.auditService = auditService;
         this.clock = clock;
+        this.holdTtl = holdTtl != null ? holdTtl : Duration.ofHours(24);
+        this.metrics = metrics != null ? metrics : ProcurementMetrics.noop();
     }
 
     public record CreateOrderResult(PurchaseOrder order, boolean created) {
@@ -239,6 +285,7 @@ public class OrderService {
             budget.reserve(totalAmount);
             budgetRepository.save(budget);
             order.markBudgetState(BudgetState.RESERVED);
+            order.setHoldExpiresAt(now.plus(holdTtl));
         }
 
         PurchaseOrder saved = orderRepository.save(order);
@@ -265,6 +312,7 @@ public class OrderService {
                 request.completionTokens() != null ? request.completionTokens() : 0,
                 request.estimatedCostUsd() != null ? request.estimatedCostUsd() : BigDecimal.ZERO);
 
+        metrics.recordOrderCreated(saved.getStatus(), saved.getExpenseType());
         return new CreateOrderResult(saved, true);
     }
 
@@ -344,6 +392,7 @@ public class OrderService {
                 request.completionTokens() != null ? request.completionTokens() : 0,
                 request.estimatedCostUsd() != null ? request.estimatedCostUsd() : BigDecimal.ZERO);
 
+        metrics.recordOrderCreated(saved.getStatus(), saved.getExpenseType());
         return new CreateOrderResult(saved, true);
     }
 
@@ -353,6 +402,10 @@ public class OrderService {
         PurchaseOrder order = orderRepository.findByIdForNoKeyUpdate(orderId)
                 .orElseThrow(() -> new ResourceNotFoundException("Pedido nao encontrado: " + orderId));
 
+        if (order.getStatus() == OrderStatus.REJECTED
+                && RULE_BUDGET_HOLD_EXPIRED.equals(order.getRuleTriggered())) {
+            throw new ConflictException("Pedido expirado por TTL de reserva de orcamento");
+        }
         if (request.approved() && order.getStatus() == OrderStatus.APPROVED) {
             return order;
         }
@@ -361,6 +414,10 @@ public class OrderService {
         }
         if (order.getStatus() != OrderStatus.PENDING_APPROVAL) {
             throw new ConflictException("Pedido nao esta aguardando aprovacao humana: " + order.getStatus());
+        }
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        if (order.getHoldExpiresAt() != null && !order.getHoldExpiresAt().isAfter(now)) {
+            throw new ConflictException("Reserva de orcamento expirada; pedido aguardando liberacao automatica");
         }
 
         String approver = request.approver().trim();
@@ -422,6 +479,7 @@ public class OrderService {
                     0,
                     0,
                     BigDecimal.ZERO);
+            metrics.recordApprovalDecision("APPROVED", request.approverRole());
             return saved;
         }
 
@@ -445,6 +503,7 @@ public class OrderService {
                 0,
                 0,
                 BigDecimal.ZERO);
+        metrics.recordApprovalDecision("REJECTED", request.approverRole());
         return saved;
     }
 

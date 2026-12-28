@@ -1,5 +1,7 @@
 package com.portfolio.procurement.agent;
 
+import com.portfolio.procurement.observability.ProcurementMetrics;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
@@ -13,6 +15,17 @@ public class CostTracker {
     private static final BigDecimal OUTPUT_PRICE_PER_MILLION = new BigDecimal("1.10");
     private static final BigDecimal ONE_MILLION = new BigDecimal("1000000");
 
+    private final ProcurementMetrics metrics;
+
+    public CostTracker() {
+        this(ProcurementMetrics.noop());
+    }
+
+    @Autowired
+    public CostTracker(ProcurementMetrics metrics) {
+        this.metrics = metrics != null ? metrics : ProcurementMetrics.noop();
+    }
+
     public BigDecimal estimateCostUsd(int promptTokens, int completionTokens) {
         if (promptTokens < 0 || completionTokens < 0) {
             throw new IllegalArgumentException("Tokens nao podem ser negativos");
@@ -23,6 +36,9 @@ public class CostTracker {
         BigDecimal outputCost = BigDecimal.valueOf(completionTokens)
                 .multiply(OUTPUT_PRICE_PER_MILLION)
                 .divide(ONE_MILLION, 6, RoundingMode.HALF_UP);
-        return inputCost.add(outputCost);
+        BigDecimal totalCost = inputCost.add(outputCost);
+        metrics.recordLlmTokens(promptTokens, completionTokens);
+        metrics.recordLlmCostUsd(totalCost);
+        return totalCost;
     }
 }
