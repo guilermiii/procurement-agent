@@ -1,0 +1,20 @@
+# Fluxo de Entrega `PROCU-*` e Auditoria de PR
+
+Sempre que o usuário pedir para puxar ou implementar uma issue `PROCU-*` do Plane, siga este fluxo:
+
+1. **Ler a issue no Plane:** buscar `PROCU-XX` via MCP `plane` (`get_issue_using_readable_identifier`) e extrair escopo, fora de escopo e critérios de aceite.
+2. **Branch:** criar `feature/procu-<id>-<escopo-curto>` a partir de `develop` atualizado (`git checkout develop && git pull origin develop && git checkout -b ...`). Nunca commitar direto em `develop` ou `main`.
+3. **Implementação (TDD):** seguir *Red → Green → Refactor* e as regras aplicáveis (`.agents/rules/code-standards.md`, `.agents/rules/frontend-standards.md`, `.agents/rules/testing-strategy.md`).
+4. **Validações locais:**
+   - Front-end: `cd e2e && npm run format && npm run lint` (Biome).
+   - Back-end: `mvn verify -DexcludedGroups=eval`.
+   - **Playwright é apenas local** (`cd e2e && npx playwright test`) — **não** faz parte do CI.
+5. **Commit e push:** Conventional Commits agrupados por domínio lógico + `git push -u origin <branch>`.
+6. **Auditoria obrigatória (`pr-auditor`):** antes de aprovar/mergear o PR `feature/* -> develop`, subir um subagente verificador (`pr-auditor`) para auditar os arquivos alterados contra:
+   - `AGENTS.md` e regras do repositório;
+   - segurança (anti-XSS, `textContent`, JWT apenas para UX, regras determinísticas no backend);
+   - critérios de aceite da issue `PROCU-XX`;
+   - qualidade, acessibilidade e cobertura de testes.
+   - Se o veredito for **`RECUSADO`**: corrigir os achados `CRITICAL`, `HIGH` e `MEDIUM`, commitar/pushar na mesma branch e reenviar ao `pr-auditor` até obter **`APROVADO`**.
+7. **Merge `feature/* -> develop`:** somente com veredito **`APROVADO`** do `pr-auditor` e checks obrigatórios do CI (`frontend-lint` e `verify`) verdes.
+8. **Promoção `develop -> main`:** somente após o merge em `develop` e com todos os checks obrigatórios do GitHub Actions verdes.
