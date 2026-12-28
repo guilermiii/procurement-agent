@@ -2,7 +2,9 @@ package com.portfolio.procurement.dto;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.portfolio.procurement.model.ExpenseType;
 import com.portfolio.procurement.model.OrderStatus;
@@ -15,7 +17,9 @@ import org.junit.jupiter.api.Test;
 class OrderResponseTest {
 
     private final ObjectMapper objectMapper =
-            new ObjectMapper().registerModule(new JavaTimeModule());
+            new ObjectMapper()
+                    .registerModule(new JavaTimeModule())
+                    .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
 
     @Test
     void shouldSerializeHoldExpiresAtWhenPresent() throws Exception {
@@ -43,9 +47,12 @@ class OrderResponseTest {
 
         OrderResponse response = OrderResponse.from(order);
         String json = objectMapper.writeValueAsString(response);
+        JsonNode root = objectMapper.readTree(json);
 
         assertThat(response.holdExpiresAt()).isEqualTo(expiresAt);
-        assertThat(json).contains("\"holdExpiresAt\"");
+        assertThat(root.has("holdExpiresAt")).isTrue();
+        assertThat(root.get("holdExpiresAt").isTextual()).isTrue();
+        assertThat(OffsetDateTime.parse(root.get("holdExpiresAt").asText())).isEqualTo(expiresAt);
     }
 
     @Test
@@ -72,8 +79,10 @@ class OrderResponseTest {
 
         OrderResponse response = OrderResponse.from(order);
         String json = objectMapper.writeValueAsString(response);
+        JsonNode root = objectMapper.readTree(json);
 
         assertThat(response.holdExpiresAt()).isNull();
-        assertThat(json).contains("\"holdExpiresAt\":null");
+        assertThat(root.has("holdExpiresAt")).isTrue();
+        assertThat(root.get("holdExpiresAt").isNull()).isTrue();
     }
 }
