@@ -28,6 +28,9 @@ public class PurchaseOrder {
     @Column(nullable = false, length = 50)
     private String department;
 
+    @Column(name = "beneficiary_team", length = 100)
+    private String beneficiaryTeam;
+
     @Column(name = "catalog_item_id")
     private Long catalogItemId;
 
@@ -166,6 +169,19 @@ public class PurchaseOrder {
 
     public String getDepartment() {
         return department;
+    }
+
+    public String getBeneficiaryTeam() {
+        return beneficiaryTeam;
+    }
+
+    public void setBeneficiaryTeam(String beneficiaryTeam) {
+        if (beneficiaryTeam == null || beneficiaryTeam.isBlank()) {
+            this.beneficiaryTeam = null;
+            return;
+        }
+        String sanitized = beneficiaryTeam.replace('\r', ' ').replace('\n', ' ').trim();
+        this.beneficiaryTeam = sanitized.length() > 100 ? sanitized.substring(0, 100) : sanitized;
     }
 
     public Long getCatalogItemId() {

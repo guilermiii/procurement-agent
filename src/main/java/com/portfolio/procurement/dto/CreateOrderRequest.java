@@ -17,4 +17,31 @@ public record CreateOrderRequest(
         String agentJustification,
         @PositiveOrZero Integer promptTokens,
         @PositiveOrZero Integer completionTokens,
-        @PositiveOrZero BigDecimal estimatedCostUsd) {}
+        @PositiveOrZero BigDecimal estimatedCostUsd,
+        String beneficiaryTeam) {
+
+    public CreateOrderRequest(
+            String requester,
+            String department,
+            String itemName,
+            Integer quantity,
+            Long supplierId,
+            Integer maxDeliveryDays,
+            String agentJustification,
+            Integer promptTokens,
+            Integer completionTokens,
+            BigDecimal estimatedCostUsd) {
+        this(
+                requester,
+                department,
+                itemName,
+                quantity,
+                supplierId,
+                maxDeliveryDays,
+                agentJustification,
+                promptTokens,
+                completionTokens,
+                estimatedCostUsd,
+                null);
+    }
+}
