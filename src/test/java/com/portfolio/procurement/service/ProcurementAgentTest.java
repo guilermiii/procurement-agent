@@ -15,7 +15,10 @@ import com.portfolio.procurement.agent.CostTracker;
 import com.portfolio.procurement.agent.ProcurementAgent;
 import com.portfolio.procurement.agent.tools.ProcurementTools;
 import com.portfolio.procurement.dto.AgentOrderResponse;
+import com.portfolio.procurement.dto.CatalogLookupResponse;
 import com.portfolio.procurement.dto.CreateOrderRequest;
+import com.portfolio.procurement.dto.QuickReplyOption;
+import com.portfolio.procurement.model.AgentResponseMode;
 import com.portfolio.procurement.model.BillingCycle;
 import com.portfolio.procurement.model.CatalogItem;
 import com.portfolio.procurement.model.DataClassification;
@@ -30,13 +33,17 @@ import com.portfolio.procurement.repository.CatalogItemRepository;
 import com.portfolio.procurement.repository.InternalInventoryRepository;
 import com.portfolio.procurement.repository.PurchaseOrderRepository;
 import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.tool.ToolCallback;
 
 class ProcurementAgentTest {
 
@@ -496,5 +503,194 @@ class ProcurementAgentTest {
         assertThat(r1.status()).isEqualTo(OrderStatus.NEEDS_CLARIFICATION);
         assertThat(r2.status()).isEqualTo(OrderStatus.NEEDS_CLARIFICATION);
         verify(orderService, never()).createOrder(anyString(), any(), any());
+    }
+
+    @Test
+    void shouldHandleQueryModeWithReadOnlyToolsZeroPoZeroFallbacksAndAuditReadOnlyQuery() {
+        ChatClient.Builder builder = mock(ChatClient.Builder.class);
+        ChatClient chatClient = mock(ChatClient.class);
+        ChatClient.ChatClientRequestSpec reqSpec = mock(ChatClient.ChatClientRequestSpec.class);
+        ChatClient.CallResponseSpec callSpec = mock(ChatClient.CallResponseSpec.class);
+        when(builder.build()).thenReturn(chatClient);
+        when(chatClient.prompt()).thenReturn(reqSpec);
+        when(reqSpec.system(anyString())).thenReturn(reqSpec);
+        when(reqSpec.user(anyString())).thenReturn(reqSpec);
+        when(reqSpec.toolCallbacks(any(ToolCallback[].class))).thenReturn(reqSpec);
+        when(reqSpec.toolContext(any())).thenReturn(reqSpec);
+        when(reqSpec.call()).thenReturn(callSpec);
+        when(callSpec.chatResponse()).thenReturn(null);
+
+        PurchaseOrderRepository orderRepo = mock(PurchaseOrderRepository.class);
+        IdempotencyService idempotencyService = mock(IdempotencyService.class);
+        CatalogItemRepository catalogRepo = mock(CatalogItemRepository.class);
+        InternalInventoryRepository inventoryRepo = mock(InternalInventoryRepository.class);
+        OrderService orderService = mock(OrderService.class);
+        AuditService auditService = mock(AuditService.class);
+
+        ProcurementTools realTools =
+                new ProcurementTools(
+                        mock(com.portfolio.procurement.repository.QuoteRepository.class),
+                        mock(com.portfolio.procurement.repository.BudgetRepository.class),
+                        catalogRepo,
+                        inventoryRepo,
+                        orderRepo,
+                        mock(CatalogLookupService.class),
+                        orderService,
+                        new PolicyService(),
+                        Clock.fixed(Instant.parse("2026-12-28T12:00:00Z"), ZoneOffset.UTC));
+
+        ProcurementAgent agent =
+                new ProcurementAgent(
+                        builder,
+                        realTools,
+                        new CostTracker(),
+                        auditService,
+                        orderRepo,
+                        idempotencyService,
+                        catalogRepo,
+                        inventoryRepo,
+                        orderService,
+                        new ObjectMapper());
+
+        List<String> queries =
+                List.of(
+                        "por que o trello gratuito é bloqueado?",
+                        "se eu pedir 1 cabo HDMI, vai ser bloqueado?",
+                        "quanto custa assinar 1 conta de trello gratuito?",
+                        "posso comprar 1 mouse sem fio?");
+
+        int idx = 0;
+        for (String query : queries) {
+            idx++;
+            String key = "key-q-" + idx;
+            String hash = "hash-q-" + idx;
+            when(idempotencyService.computeAgentHash("gui", "TI", query)).thenReturn(hash);
+            when(idempotencyService.findAndValidate(key, hash)).thenReturn(Optional.empty());
+
+            AgentOrderResponse resp = agent.handleRequest(key, "gui", "TI", query);
+
+            assertThat(resp.responseMode()).isEqualTo(AgentResponseMode.QUERY);
+            assertThat(resp.status()).isNull();
+            assertThat(resp.purchaseOrderId()).isNull();
+            assertThat(resp.ruleTriggered()).isEqualTo("READ_ONLY_QUERY");
+            assertThat(resp.quickReplies()).isNotEmpty().hasSizeLessThanOrEqualTo(4);
+            assertThat(resp.quickReplies())
+                    .allSatisfy(
+                            qr -> {
+                                assertThat(qr.label()).isNotBlank();
+                                assertThat(qr.label().length()).isLessThanOrEqualTo(60);
+                                assertThat(qr.message()).isNotBlank();
+                                assertThat(qr.message().length()).isLessThanOrEqualTo(500);
+                            });
+        }
+
+        ArgumentCaptor<ToolCallback[]> callbacksCaptor =
+                ArgumentCaptor.forClass(ToolCallback[].class);
+        verify(reqSpec, org.mockito.Mockito.times(queries.size()))
+                .toolCallbacks(callbacksCaptor.capture());
+        List<String> registeredToolNames =
+                Arrays.stream(callbacksCaptor.getValue())
+                        .map(cb -> cb.getToolDefinition().name())
+                        .toList();
+        assertThat(registeredToolNames)
+                .containsExactlyInAnyOrder(
+                        "searchCatalog",
+                        "checkInternalInventoryAndCatalog",
+                        "listQuotesForItem",
+                        "getDepartmentBudgets",
+                        "listMyOrders")
+                .doesNotContain("submitPurchaseOrder");
+
+        verify(reqSpec, never()).tools(any(Object.class));
+        verify(orderService, never()).createOrder(anyString(), any(), any());
+        verify(orderService, never()).createOrderForAgent(anyString(), any(), any());
+        verify(orderRepo, never()).findByIdempotencyKey(anyString());
+        verify(auditService, org.mockito.Mockito.times(queries.size()))
+                .record(
+                        eq(null),
+                        eq("gui"),
+                        eq(null),
+                        eq("QUERY"),
+                        eq("READ_ONLY_QUERY"),
+                        anyString(),
+                        anyInt(),
+                        anyInt(),
+                        any(BigDecimal.class));
+    }
+
+    @Test
+    void shouldReplayQueryResponsePreservingNullStatusAndZeroTokensAndEnforceQuickReplyCaps()
+            throws Exception {
+        ObjectMapper objectMapper = new ObjectMapper();
+        String overlongLabel = "L".repeat(120);
+        String overlongMsg = "M".repeat(800);
+        List<QuickReplyOption> excessiveChips =
+                List.of(
+                        new QuickReplyOption(overlongLabel, overlongMsg),
+                        new QuickReplyOption("Chip 2", "Mensagem 2"),
+                        new QuickReplyOption("Chip 3", "Mensagem 3"),
+                        new QuickReplyOption("Chip 4", "Mensagem 4"),
+                        new QuickReplyOption("Chip 5 excedente", "Mensagem 5"));
+
+        AgentOrderResponse raw =
+                new AgentOrderResponse(
+                        "key-q-replay",
+                        AgentResponseMode.QUERY,
+                        null,
+                        null,
+                        null,
+                        BigDecimal.ZERO,
+                        null,
+                        "READ_ONLY_QUERY",
+                        "Trello gratuito nao e homologado; utilize jira software.",
+                        excessiveChips,
+                        List.<CatalogLookupResponse>of(),
+                        List.of(),
+                        List.of(),
+                        200,
+                        80,
+                        new BigDecimal("0.000120"));
+
+        assertThat(raw.quickReplies()).hasSize(4);
+        assertThat(raw.quickReplies().getFirst().label()).hasSize(60);
+        assertThat(raw.quickReplies().getFirst().message()).hasSize(500);
+
+        ChatClient.Builder builder = mock(ChatClient.Builder.class);
+        ChatClient chatClient = mock(ChatClient.class);
+        when(builder.build()).thenReturn(chatClient);
+
+        IdempotencyService idempotencyService = mock(IdempotencyService.class);
+        String q = "por que o trello gratuito é bloqueado?";
+        when(idempotencyService.computeAgentHash("gui", "TI", q)).thenReturn("hash-q-rep");
+        when(idempotencyService.findAndValidate("key-q-replay", "hash-q-rep"))
+                .thenReturn(
+                        Optional.of(
+                                new IdempotencyKeyRecord(
+                                        "key-q-replay",
+                                        "hash-q-rep",
+                                        null,
+                                        200,
+                                        objectMapper.writeValueAsString(raw))));
+
+        ProcurementAgent agent =
+                new ProcurementAgent(
+                        builder,
+                        mock(ProcurementTools.class),
+                        new CostTracker(),
+                        mock(AuditService.class),
+                        mock(PurchaseOrderRepository.class),
+                        idempotencyService,
+                        objectMapper);
+
+        AgentOrderResponse replay = agent.handleRequest("key-q-replay", "gui", "TI", q);
+        assertThat(replay.responseMode()).isEqualTo(AgentResponseMode.QUERY);
+        assertThat(replay.status()).isNull();
+        assertThat(replay.purchaseOrderId()).isNull();
+        assertThat(replay.ruleTriggered()).isEqualTo("READ_ONLY_QUERY");
+        assertThat(replay.promptTokens()).isZero();
+        assertThat(replay.completionTokens()).isZero();
+        assertThat(replay.estimatedCostUsd()).isEqualByComparingTo(BigDecimal.ZERO);
+        assertThat(replay.quickReplies()).hasSize(4);
+        verify(chatClient, never()).prompt();
     }
 }
