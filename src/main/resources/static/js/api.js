@@ -99,6 +99,14 @@ export const api = {
   listBudgets: (department) =>
     request(department ? `/api/budgets?department=${encodeURIComponent(department)}` : "/api/budgets"),
   listInventory: () => request("/api/inventory"),
+  listCatalog: (q) => request(q ? `/api/catalog?q=${encodeURIComponent(q)}` : "/api/catalog"),
+  listSuppliers: (params = {}) => {
+    const qs = new URLSearchParams();
+    if (params.q) qs.set("q", params.q);
+    if (params.status) qs.set("status", params.status);
+    const suffix = qs.toString();
+    return request(suffix ? `/api/suppliers?${suffix}` : "/api/suppliers");
+  },
   listAudit: () => request("/api/audit"),
   listOrderAudit: (orderId) => request(`/api/audit/orders/${encodeURIComponent(orderId)}`),
 };
