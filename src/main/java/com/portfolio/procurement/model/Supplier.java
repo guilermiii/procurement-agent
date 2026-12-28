@@ -90,6 +90,13 @@ public class Supplier {
         this.status = status;
     }
 
+    public void updateCompliance(
+            boolean infosecCertified, LocalDate infosecExpiresAt, boolean dpaSigned) {
+        this.infosecCertified = infosecCertified;
+        this.infosecExpiresAt = infosecExpiresAt;
+        this.dpaSigned = dpaSigned;
+    }
+
     public OffsetDateTime getCreatedAt() {
         return createdAt;
     }

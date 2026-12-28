@@ -80,6 +80,11 @@ public class Quote {
         return deliveryDays;
     }
 
+    public void updatePricing(BigDecimal unitPrice, Integer deliveryDays) {
+        this.unitPrice = unitPrice;
+        this.deliveryDays = deliveryDays;
+    }
+
     public OffsetDateTime getCreatedAt() {
         return createdAt;
     }

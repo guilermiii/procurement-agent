@@ -14,6 +14,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.convert.converter.Converter;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
@@ -73,6 +74,16 @@ public class SecurityConfig {
                                         .hasAnyRole("OPS", "ADMIN")
                                         .requestMatchers("/api/approvals/**")
                                         .hasAnyRole("IT_MANAGER", "IT_DIRECTOR")
+                                        .requestMatchers(
+                                                HttpMethod.POST,
+                                                "/api/suppliers/**",
+                                                "/api/catalog/**")
+                                        .hasAnyRole("IT_DIRECTOR", "ADMIN")
+                                        .requestMatchers(
+                                                HttpMethod.PATCH,
+                                                "/api/suppliers/**",
+                                                "/api/catalog/**")
+                                        .hasAnyRole("IT_DIRECTOR", "ADMIN")
                                         .requestMatchers("/api/**")
                                         .authenticated()
                                         .anyRequest()
