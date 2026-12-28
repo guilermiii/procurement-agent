@@ -25,7 +25,9 @@ const VIEWS = {
 
 async function navigate(view) {
   const target = VIEWS[view] ? view : "orders";
-  navButtons.forEach((btn) => btn.classList.toggle("active", btn.dataset.view === target));
+  navButtons.forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.view === target);
+  });
   location.hash = target;
   await VIEWS[target]();
 }

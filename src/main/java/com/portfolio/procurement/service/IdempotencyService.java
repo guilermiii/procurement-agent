@@ -3,14 +3,13 @@ package com.portfolio.procurement.service;
 import com.portfolio.procurement.dto.CreateOrderRequest;
 import com.portfolio.procurement.model.IdempotencyKeyRecord;
 import com.portfolio.procurement.repository.IdempotencyKeyRepository;
-import org.springframework.stereotype.Service;
-
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.Objects;
 import java.util.Optional;
+import org.springframework.stereotype.Service;
 
 @Service
 public class IdempotencyService {
@@ -23,13 +22,21 @@ public class IdempotencyService {
 
     public Optional<IdempotencyKeyRecord> findAndValidate(String key, String requestHash) {
         Optional<IdempotencyKeyRecord> existing = idempotencyKeyRepository.findById(key);
-        if (existing.isPresent() && !existing.get().getRequestHash().equals(requestHash)) {
-            throw new ConflictException("Idempotency-Key ja utilizada com payload diferente");
+        if (existing.isPresent()) {
+            String storedHash = existing.get().getRequestHash();
+            if (storedHash == null
+                    || requestHash == null
+                    || !MessageDigest.isEqual(
+                            storedHash.getBytes(StandardCharsets.UTF_8),
+                            requestHash.getBytes(StandardCharsets.UTF_8))) {
+                throw new ConflictException("Idempotency-Key ja utilizada com payload diferente");
+            }
         }
         return existing;
     }
 
-    public IdempotencyKeyRecord save(String key, String requestHash, Long purchaseOrderId, int responseStatus) {
+    public IdempotencyKeyRecord save(
+            String key, String requestHash, Long purchaseOrderId, int responseStatus) {
         return save(key, requestHash, purchaseOrderId, responseStatus, null);
     }
 
@@ -40,26 +47,27 @@ public class IdempotencyService {
             int responseStatus,
             String responsePayload) {
         return idempotencyKeyRepository.save(
-                new IdempotencyKeyRecord(key, requestHash, purchaseOrderId, responseStatus, responsePayload));
+                new IdempotencyKeyRecord(
+                        key, requestHash, purchaseOrderId, responseStatus, responsePayload));
     }
 
     public String computeHash(CreateOrderRequest request) {
-        String canonical = String.join("|",
-                "ORDER",
-                request.requester().trim().toLowerCase(),
-                request.department().trim().toUpperCase(),
-                request.itemName().trim().toLowerCase(),
-                String.valueOf(request.quantity()),
-                Objects.toString(request.supplierId(), "AUTO"),
-                Objects.toString(request.maxDeliveryDays(), "NONE"));
+        String canonical =
+                String.join(
+                        "|",
+                        "ORDER",
+                        request.requester().trim().toLowerCase(),
+                        request.department().trim().toUpperCase(),
+                        request.itemName().trim().toLowerCase(),
+                        String.valueOf(request.quantity()),
+                        Objects.toString(request.supplierId(), "AUTO"),
+                        Objects.toString(request.maxDeliveryDays(), "NONE"));
         return sha256(canonical);
     }
 
     public String computeAgentHash(String requester, String message) {
-        String canonical = String.join("|",
-                "AGENT",
-                requester.trim().toLowerCase(),
-                message.trim());
+        String canonical =
+                String.join("|", "AGENT", requester.trim().toLowerCase(), message.trim());
         return sha256(canonical);
     }
 

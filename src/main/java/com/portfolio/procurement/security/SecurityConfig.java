@@ -2,6 +2,11 @@ package com.portfolio.procurement.security;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import javax.crypto.spec.SecretKeySpec;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -28,18 +33,13 @@ import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.AccessDeniedHandler;
 
-import javax.crypto.spec.SecretKeySpec;
-import java.io.IOException;
-import java.net.URI;
-import java.nio.charset.StandardCharsets;
-import java.security.SecureRandom;
-
 @Configuration
 @EnableWebSecurity
 @EnableMethodSecurity
 public class SecurityConfig {
 
     private static final Logger log = LoggerFactory.getLogger(SecurityConfig.class);
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     private final JwtClaimExtractor jwtClaimExtractor;
     private final ObjectMapper objectMapper;
@@ -53,34 +53,42 @@ public class SecurityConfig {
     public SecurityFilterChain securityFilterChain(
             HttpSecurity http,
             AuthenticationEntryPoint authenticationEntryPoint,
-            AccessDeniedHandler accessDeniedHandler) throws Exception {
-        http
-                .csrf(AbstractHttpConfigurer::disable)
-                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-                .authorizeHttpRequests(auth -> auth
-                        .requestMatchers(
-                                "/",
-                                "/index.html",
-                                "/styles.css",
-                                "/js/**",
-                                "/actuator/health",
-                                "/actuator/health/liveness",
-                                "/actuator/health/readiness"
-                        ).permitAll()
-                        .requestMatchers("/actuator/prometheus", "/actuator/info").hasAnyRole("OPS", "ADMIN")
-                        .requestMatchers("/api/approvals/**").hasAnyRole("IT_MANAGER", "IT_DIRECTOR")
-                        .requestMatchers("/api/**").authenticated()
-                        .anyRequest().authenticated()
-                )
-                .oauth2ResourceServer(oauth2 -> oauth2
-                        .jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter()))
-                        .authenticationEntryPoint(authenticationEntryPoint)
-                        .accessDeniedHandler(accessDeniedHandler)
-                )
-                .exceptionHandling(ex -> ex
-                        .authenticationEntryPoint(authenticationEntryPoint)
-                        .accessDeniedHandler(accessDeniedHandler)
-                );
+            AccessDeniedHandler accessDeniedHandler)
+            throws Exception {
+        http.csrf(AbstractHttpConfigurer::disable)
+                .sessionManagement(
+                        session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .authorizeHttpRequests(
+                        auth ->
+                                auth.requestMatchers(
+                                                "/",
+                                                "/index.html",
+                                                "/styles.css",
+                                                "/js/**",
+                                                "/actuator/health",
+                                                "/actuator/health/liveness",
+                                                "/actuator/health/readiness")
+                                        .permitAll()
+                                        .requestMatchers("/actuator/prometheus", "/actuator/info")
+                                        .hasAnyRole("OPS", "ADMIN")
+                                        .requestMatchers("/api/approvals/**")
+                                        .hasAnyRole("IT_MANAGER", "IT_DIRECTOR")
+                                        .requestMatchers("/api/**")
+                                        .authenticated()
+                                        .anyRequest()
+                                        .authenticated())
+                .oauth2ResourceServer(
+                        oauth2 ->
+                                oauth2.jwt(
+                                                jwt ->
+                                                        jwt.jwtAuthenticationConverter(
+                                                                jwtAuthenticationConverter()))
+                                        .authenticationEntryPoint(authenticationEntryPoint)
+                                        .accessDeniedHandler(accessDeniedHandler))
+                .exceptionHandling(
+                        ex ->
+                                ex.authenticationEntryPoint(authenticationEntryPoint)
+                                        .accessDeniedHandler(accessDeniedHandler));
         return http.build();
     }
 
@@ -89,34 +97,35 @@ public class SecurityConfig {
             @Override
             public AbstractAuthenticationToken convert(Jwt jwt) {
                 return new JwtAuthenticationToken(
-                        jwt,
-                        jwtClaimExtractor.extractAuthorities(jwt),
-                        jwt.getSubject()
-                );
+                        jwt, jwtClaimExtractor.extractAuthorities(jwt), jwt.getSubject());
             }
         };
     }
 
     @Bean
     public AuthenticationEntryPoint authenticationEntryPoint() {
-        return (request, response, authException) -> writeProblemDetail(
-                response,
-                HttpStatus.UNAUTHORIZED,
-                "Unauthorized",
-                authException.getMessage() != null ? authException.getMessage() : "Autenticacao JWT obrigatoria",
-                request.getRequestURI()
-        );
+        return (request, response, authException) ->
+                writeProblemDetail(
+                        response,
+                        HttpStatus.UNAUTHORIZED,
+                        "Unauthorized",
+                        authException.getMessage() != null
+                                ? authException.getMessage()
+                                : "Autenticacao JWT obrigatoria",
+                        request.getRequestURI());
     }
 
     @Bean
     public AccessDeniedHandler accessDeniedHandler() {
-        return (request, response, accessDeniedException) -> writeProblemDetail(
-                response,
-                HttpStatus.FORBIDDEN,
-                "Forbidden",
-                accessDeniedException.getMessage() != null ? accessDeniedException.getMessage() : "Permissao insuficiente",
-                request.getRequestURI()
-        );
+        return (request, response, accessDeniedException) ->
+                writeProblemDetail(
+                        response,
+                        HttpStatus.FORBIDDEN,
+                        "Forbidden",
+                        accessDeniedException.getMessage() != null
+                                ? accessDeniedException.getMessage()
+                                : "Permissao insuficiente",
+                        request.getRequestURI());
     }
 
     @Bean
@@ -135,12 +144,14 @@ public class SecurityConfig {
         }
         if (secret != null && !secret.isBlank()) {
             log.info("Configurando JwtDecoder via HS256 secret");
-            SecretKeySpec key = new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
+            SecretKeySpec key =
+                    new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
             return NimbusJwtDecoder.withSecretKey(key).macAlgorithm(MacAlgorithm.HS256).build();
         }
-        log.warn("Nenhuma configuracao JWT (jwk-set-uri, issuer-uri, secret) definida; gerando chave HS256 efemera para este processo");
+        log.warn(
+                "Nenhuma configuracao JWT (jwk-set-uri, issuer-uri, secret) definida; gerando chave HS256 efemera para este processo");
         byte[] randomKey = new byte[32];
-        new SecureRandom().nextBytes(randomKey);
+        SECURE_RANDOM.nextBytes(randomKey);
         return NimbusJwtDecoder.withSecretKey(new SecretKeySpec(randomKey, "HmacSHA256"))
                 .macAlgorithm(MacAlgorithm.HS256)
                 .build();
@@ -151,7 +162,8 @@ public class SecurityConfig {
             HttpStatus status,
             String title,
             String detail,
-            String instance) throws IOException {
+            String instance)
+            throws IOException {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, detail);
         problem.setTitle(title);
         problem.setInstance(URI.create(instance));
