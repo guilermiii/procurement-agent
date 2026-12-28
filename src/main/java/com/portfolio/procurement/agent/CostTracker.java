@@ -1,11 +1,10 @@
 package com.portfolio.procurement.agent;
 
 import com.portfolio.procurement.observability.ProcurementMetrics;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.stereotype.Component;
-
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Component;
 
 @Component
 public class CostTracker {
@@ -30,12 +29,14 @@ public class CostTracker {
         if (promptTokens < 0 || completionTokens < 0) {
             throw new IllegalArgumentException("Tokens nao podem ser negativos");
         }
-        BigDecimal inputCost = BigDecimal.valueOf(promptTokens)
-                .multiply(INPUT_PRICE_PER_MILLION)
-                .divide(ONE_MILLION, 6, RoundingMode.HALF_UP);
-        BigDecimal outputCost = BigDecimal.valueOf(completionTokens)
-                .multiply(OUTPUT_PRICE_PER_MILLION)
-                .divide(ONE_MILLION, 6, RoundingMode.HALF_UP);
+        BigDecimal inputCost =
+                BigDecimal.valueOf(promptTokens)
+                        .multiply(INPUT_PRICE_PER_MILLION)
+                        .divide(ONE_MILLION, 6, RoundingMode.HALF_UP);
+        BigDecimal outputCost =
+                BigDecimal.valueOf(completionTokens)
+                        .multiply(OUTPUT_PRICE_PER_MILLION)
+                        .divide(ONE_MILLION, 6, RoundingMode.HALF_UP);
         BigDecimal totalCost = inputCost.add(outputCost);
         metrics.recordLlmTokens(promptTokens, completionTokens);
         metrics.recordLlmCostUsd(totalCost);

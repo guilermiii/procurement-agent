@@ -8,7 +8,6 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
-
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 
@@ -88,8 +87,7 @@ public class PurchaseOrder {
     @Column(name = "updated_at", nullable = false)
     private OffsetDateTime updatedAt = OffsetDateTime.now();
 
-    protected PurchaseOrder() {
-    }
+    protected PurchaseOrder() {}
 
     public PurchaseOrder(
             String idempotencyKey,
@@ -101,8 +99,22 @@ public class PurchaseOrder {
             BigDecimal totalAmount,
             OrderStatus status,
             String rejectionReason) {
-        this(idempotencyKey, requester, department, null, itemName, quantity, null,
-                supplierId, BigDecimal.ZERO, totalAmount, null, status, null, rejectionReason, OffsetDateTime.now());
+        this(
+                idempotencyKey,
+                requester,
+                department,
+                null,
+                itemName,
+                quantity,
+                null,
+                supplierId,
+                BigDecimal.ZERO,
+                totalAmount,
+                null,
+                status,
+                null,
+                rejectionReason,
+                OffsetDateTime.now());
     }
 
     public PurchaseOrder(

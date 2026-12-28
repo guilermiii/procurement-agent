@@ -31,7 +31,13 @@ function statusBadge(status) {
 }
 
 function buildTable(headers, rows) {
-  const thead = el("thead", {}, [el("tr", {}, headers.map((h) => el("th", { text: h })))]);
+  const thead = el("thead", {}, [
+    el(
+      "tr",
+      {},
+      headers.map((h) => el("th", { text: h })),
+    ),
+  ]);
   const tbody = el("tbody", {}, rows);
   return el("div", { class: "table-wrap" }, [el("table", {}, [thead, tbody])]);
 }
@@ -46,14 +52,32 @@ export async function renderOrdersView(root, notify) {
 
   // Direct order form
   const directForm = el("form", {}, [
-    el("div", { class: "field" }, [el("label", { text: "Solicitante" }), el("input", { name: "requester", required: true, placeholder: "ex: ana.silva" })]),
-    el("div", { class: "field" }, [el("label", { text: "Departamento" }), el("input", { name: "department", required: true, placeholder: "ex: TI" })]),
-    el("div", { class: "field" }, [el("label", { text: "Item" }), el("input", { name: "itemName", required: true, placeholder: "ex: Notebook Dell" })]),
-    el("div", { class: "grid-2" }, [
-      el("div", { class: "field" }, [el("label", { text: "Quantidade" }), el("input", { name: "quantity", type: "number", min: 1, max: 10000, value: 1, required: true })]),
-      el("div", { class: "field" }, [el("label", { text: "ID Fornecedor (opcional)" }), el("input", { name: "supplierId", type: "number", min: 1 })]),
+    el("div", { class: "field" }, [
+      el("label", { text: "Solicitante" }),
+      el("input", { name: "requester", required: true, placeholder: "ex: ana.silva" }),
     ]),
-    el("div", { class: "field" }, [el("label", { text: "Prazo máx. entrega (dias, opcional)" }), el("input", { name: "maxDeliveryDays", type: "number", min: 1 })]),
+    el("div", { class: "field" }, [
+      el("label", { text: "Departamento" }),
+      el("input", { name: "department", required: true, placeholder: "ex: TI" }),
+    ]),
+    el("div", { class: "field" }, [
+      el("label", { text: "Item" }),
+      el("input", { name: "itemName", required: true, placeholder: "ex: Notebook Dell" }),
+    ]),
+    el("div", { class: "grid-2" }, [
+      el("div", { class: "field" }, [
+        el("label", { text: "Quantidade" }),
+        el("input", { name: "quantity", type: "number", min: 1, max: 10000, value: 1, required: true }),
+      ]),
+      el("div", { class: "field" }, [
+        el("label", { text: "ID Fornecedor (opcional)" }),
+        el("input", { name: "supplierId", type: "number", min: 1 }),
+      ]),
+    ]),
+    el("div", { class: "field" }, [
+      el("label", { text: "Prazo máx. entrega (dias, opcional)" }),
+      el("input", { name: "maxDeliveryDays", type: "number", min: 1 }),
+    ]),
     el("button", { type: "submit", class: "btn btn-primary", text: "Criar pedido direto" }),
   ]);
 
@@ -77,7 +101,11 @@ export async function renderOrdersView(root, notify) {
       resultBox.classList.remove("hidden");
       resultBox.replaceChildren(
         el("h2", { text: `Resultado do pedido #${order.id}` }),
-        el("p", {}, ["Status: ", statusBadge(order.status), ` · Total: ${formatMoney(order.totalAmount)} · Regra: ${order.ruleTriggered || "-"}`]),
+        el("p", {}, [
+          "Status: ",
+          statusBadge(order.status),
+          ` · Total: ${formatMoney(order.totalAmount)} · Regra: ${order.ruleTriggered || "-"}`,
+        ]),
       );
       directForm.reset();
       directKey = newIdempotencyKey();
@@ -91,8 +119,18 @@ export async function renderOrdersView(root, notify) {
 
   // Agent order form
   const agentForm = el("form", {}, [
-    el("div", { class: "field" }, [el("label", { text: "Solicitante" }), el("input", { name: "requester", required: true, placeholder: "ex: ana.silva" })]),
-    el("div", { class: "field" }, [el("label", { text: "Pedido em linguagem natural" }), el("textarea", { name: "message", required: true, placeholder: "Ex: Preciso comprar 2 monitores 27 polegadas para o time de engenharia." })]),
+    el("div", { class: "field" }, [
+      el("label", { text: "Solicitante" }),
+      el("input", { name: "requester", required: true, placeholder: "ex: ana.silva" }),
+    ]),
+    el("div", { class: "field" }, [
+      el("label", { text: "Pedido em linguagem natural" }),
+      el("textarea", {
+        name: "message",
+        required: true,
+        placeholder: "Ex: Preciso comprar 2 monitores 27 polegadas para o time de engenharia.",
+      }),
+    ]),
     el("button", { type: "submit", class: "btn btn-primary", text: "Enviar ao agente IA" }),
   ]);
 
@@ -103,15 +141,22 @@ export async function renderOrdersView(root, notify) {
     btn.disabled = true;
     try {
       const fd = new FormData(agentForm);
-      const resp = await api.createAgentOrder({
-        requester: String(fd.get("requester") || "").trim(),
-        message: String(fd.get("message") || "").trim(),
-      }, agentKey);
+      const resp = await api.createAgentOrder(
+        {
+          requester: String(fd.get("requester") || "").trim(),
+          message: String(fd.get("message") || "").trim(),
+        },
+        agentKey,
+      );
       notify(`Agente respondeu: ${resp.status}.`, "ok");
       resultBox.classList.remove("hidden");
       resultBox.replaceChildren(
         el("h2", { text: `Resposta do agente (Pedido #${resp.purchaseOrderId ?? "-"})` }),
-        el("p", {}, ["Status: ", statusBadge(resp.status), ` · Total: ${formatMoney(resp.totalAmount)} · Tokens: ${resp.promptTokens + resp.completionTokens}`]),
+        el("p", {}, [
+          "Status: ",
+          statusBadge(resp.status),
+          ` · Total: ${formatMoney(resp.totalAmount)} · Tokens: ${resp.promptTokens + resp.completionTokens}`,
+        ]),
         el("p", { class: "muted", text: resp.justification || "" }),
       );
       agentForm.reset();
@@ -191,7 +236,10 @@ export async function renderApprovalsView(root, notify) {
   }
 
   async function load() {
-    card.replaceChildren(el("h2", { text: "Aprovações pendentes" }), el("p", { class: "muted", text: "Carregando..." }));
+    card.replaceChildren(
+      el("h2", { text: "Aprovações pendentes" }),
+      el("p", { class: "muted", text: "Carregando..." }),
+    );
     try {
       const orders = await api.listOrders();
       const pending = orders.filter((o) => String(o.status || "").includes("PENDING"));
@@ -221,7 +269,10 @@ export async function renderApprovalsView(root, notify) {
         buildTable(["ID", "Item", "Solicitante", "Total", "Alçada", "Status", "Ações"], rows),
       );
     } catch (err) {
-      card.replaceChildren(el("h2", { text: "Aprovações pendentes" }), el("p", { class: "muted", text: `Erro: ${err.message}` }));
+      card.replaceChildren(
+        el("h2", { text: "Aprovações pendentes" }),
+        el("p", { class: "muted", text: `Erro: ${err.message}` }),
+      );
     }
   }
 
@@ -230,8 +281,14 @@ export async function renderApprovalsView(root, notify) {
 
 export async function renderResourcesView(root) {
   root.replaceChildren();
-  const budgetsCard = el("div", { class: "card" }, [el("h2", { text: "Orçamento" }), el("p", { class: "muted", text: "Carregando..." })]);
-  const inventoryCard = el("div", { class: "card" }, [el("h2", { text: "Estoque interno" }), el("p", { class: "muted", text: "Carregando..." })]);
+  const budgetsCard = el("div", { class: "card" }, [
+    el("h2", { text: "Orçamento" }),
+    el("p", { class: "muted", text: "Carregando..." }),
+  ]);
+  const inventoryCard = el("div", { class: "card" }, [
+    el("h2", { text: "Estoque interno" }),
+    el("p", { class: "muted", text: "Carregando..." }),
+  ]);
   root.append(budgetsCard, inventoryCard);
 
   const [budgetsRes, invRes] = await Promise.allSettled([api.listBudgets(), api.listInventory()]);
@@ -255,7 +312,10 @@ export async function renderResourcesView(root) {
       buildTable(["Departamento", "Tipo", "Total", "Reservado", "Gasto", "Disponível"], rows),
     );
   } else {
-    budgetsCard.replaceChildren(el("h2", { text: "Orçamento" }), el("p", { class: "muted", text: `Erro: ${budgetsRes.reason.message}` }));
+    budgetsCard.replaceChildren(
+      el("h2", { text: "Orçamento" }),
+      el("p", { class: "muted", text: `Erro: ${budgetsRes.reason.message}` }),
+    );
   }
 
   if (invRes.status === "fulfilled") {
@@ -276,7 +336,10 @@ export async function renderResourcesView(root) {
       buildTable(["ID", "Chave", "Tipo", "Qtd disponível", "Origem"], rows),
     );
   } else {
-    inventoryCard.replaceChildren(el("h2", { text: "Estoque interno" }), el("p", { class: "muted", text: `Erro: ${invRes.reason.message}` }));
+    inventoryCard.replaceChildren(
+      el("h2", { text: "Estoque interno" }),
+      el("p", { class: "muted", text: `Erro: ${invRes.reason.message}` }),
+    );
   }
 }
 
@@ -300,22 +363,38 @@ export async function renderAuditView(root, notify) {
               el("td", { text: l.decision || "-" }),
               el("td", { class: "muted", text: l.ruleTriggered || "-" }),
               el("td", { text: `${(l.promptTokens || 0) + (l.completionTokens || 0)}` }),
-              el("td", { class: "mono", text: l.estimatedCostUsd != null ? `$${Number(l.estimatedCostUsd).toFixed(5)}` : "-" }),
+              el("td", {
+                class: "mono",
+                text: l.estimatedCostUsd != null ? `$${Number(l.estimatedCostUsd).toFixed(5)}` : "-",
+              }),
             ]),
           )
         : [emptyRow(7, "Nenhum registro de auditoria encontrado.")];
       const headerActions = el("div", { class: "actions" }, [
         filterInput,
         el("button", { class: "btn btn-secondary", text: "Filtrar", onclick: () => load(filterInput.value.trim()) }),
-        el("button", { class: "btn btn-secondary", text: "Limpar", onclick: () => { filterInput.value = ""; load(""); } }),
+        el("button", {
+          class: "btn btn-secondary",
+          text: "Limpar",
+          onclick: () => {
+            filterInput.value = "";
+            load("");
+          },
+        }),
       ]);
       card.replaceChildren(
-        el("div", { class: "card-header" }, [el("h2", { text: `Trilha de auditoria (${logs.length})` }), headerActions]),
+        el("div", { class: "card-header" }, [
+          el("h2", { text: `Trilha de auditoria (${logs.length})` }),
+          headerActions,
+        ]),
         buildTable(["ID", "Pedido", "Solicitante", "Decisão", "Regra", "Tokens", "Custo (USD)"], rows),
       );
     } catch (err) {
       notify(err.message, "error");
-      card.replaceChildren(el("h2", { text: "Trilha de auditoria" }), el("p", { class: "muted", text: `Erro: ${err.message}` }));
+      card.replaceChildren(
+        el("h2", { text: "Trilha de auditoria" }),
+        el("p", { class: "muted", text: `Erro: ${err.message}` }),
+      );
     }
   }
 

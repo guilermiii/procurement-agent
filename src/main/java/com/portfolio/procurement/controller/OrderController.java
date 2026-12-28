@@ -6,6 +6,7 @@ import com.portfolio.procurement.security.JwtClaimExtractor;
 import com.portfolio.procurement.service.OrderService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import java.util.List;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -18,8 +19,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
-
-import java.util.List;
 
 @RestController
 @RequestMapping("/api/orders")
@@ -41,23 +40,26 @@ public class OrderController {
             JwtAuthenticationToken authentication) {
         String requester = jwtClaimExtractor.extractSubject(authentication.getToken());
         String department = jwtClaimExtractor.extractDepartment(authentication.getToken());
-        CreateOrderRequest boundRequest = new CreateOrderRequest(
-                requester,
-                department,
-                request.itemName(),
-                request.quantity(),
-                request.supplierId(),
-                request.maxDeliveryDays(),
-                request.agentJustification(),
-                request.promptTokens(),
-                request.completionTokens(),
-                request.estimatedCostUsd());
+        CreateOrderRequest boundRequest =
+                new CreateOrderRequest(
+                        requester,
+                        department,
+                        request.itemName(),
+                        request.quantity(),
+                        request.supplierId(),
+                        request.maxDeliveryDays(),
+                        request.agentJustification(),
+                        request.promptTokens(),
+                        request.completionTokens(),
+                        request.estimatedCostUsd());
         try {
-            OrderService.CreateOrderResult result = orderService.createOrder(idempotencyKey, boundRequest);
+            OrderService.CreateOrderResult result =
+                    orderService.createOrder(idempotencyKey, boundRequest);
             HttpStatus status = result.created() ? HttpStatus.CREATED : HttpStatus.OK;
             return ResponseEntity.status(status).body(OrderResponse.from(result.order()));
         } catch (DataIntegrityViolationException ex) {
-            OrderService.CreateOrderResult replay = orderService.createOrder(idempotencyKey, boundRequest);
+            OrderService.CreateOrderResult replay =
+                    orderService.createOrder(idempotencyKey, boundRequest);
             return ResponseEntity.status(HttpStatus.OK).body(OrderResponse.from(replay.order()));
         }
     }

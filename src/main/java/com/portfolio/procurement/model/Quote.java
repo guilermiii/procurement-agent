@@ -9,7 +9,6 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
-
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 
@@ -41,10 +40,14 @@ public class Quote {
     @Column(name = "created_at", nullable = false, updatable = false)
     private OffsetDateTime createdAt = OffsetDateTime.now();
 
-    protected Quote() {
-    }
+    protected Quote() {}
 
-    public Quote(Supplier supplier, CatalogItem catalogItem, String itemName, BigDecimal unitPrice, Integer deliveryDays) {
+    public Quote(
+            Supplier supplier,
+            CatalogItem catalogItem,
+            String itemName,
+            BigDecimal unitPrice,
+            Integer deliveryDays) {
         this.supplier = supplier;
         this.catalogItem = catalogItem;
         this.itemName = itemName;

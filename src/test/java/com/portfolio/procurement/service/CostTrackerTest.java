@@ -1,12 +1,11 @@
 package com.portfolio.procurement.service;
 
-import com.portfolio.procurement.agent.CostTracker;
-import org.junit.jupiter.api.Test;
-
-import java.math.BigDecimal;
-
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.portfolio.procurement.agent.CostTracker;
+import java.math.BigDecimal;
+import org.junit.jupiter.api.Test;
 
 class CostTrackerTest {
 
