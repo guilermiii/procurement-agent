@@ -13,6 +13,10 @@ permissions:
 env:
   REGISTRY: ghcr.io
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-scan-publish:
     runs-on: ubuntu-latest
@@ -20,6 +24,15 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Scan Dockerfile for misconfigurations (Trivy)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: Dockerfile
+          format: table
+          exit-code: '1'
+          severity: CRITICAL,HIGH
 
       - name: Normalize image name to lowercase
         id: image
@@ -51,12 +64,13 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      # Note: pin trivy-action to a verified commit SHA when upgrading actions.
       # Local scan covers linux/amd64; multi-arch arm64 scan requires an arm64 runner or pushed temp digest.
       - name: Run Trivy vulnerability scanner
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          scan-type: image
           image-ref: procurement-agent:scan
+          scanners: vuln
           format: table
           exit-code: '1'
           ignore-unfixed: true

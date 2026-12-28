@@ -6,6 +6,9 @@
 .env.*
 target/
 docs/
+e2e/
+config/
+biome.json
 *.md
 docker-compose*.yml
 Dockerfile
