@@ -41,6 +41,7 @@ async function request(path, options = {}) {
     const err = new Error(detail);
     err.status = res.status;
     err.payload = payload;
+    err.ruleTriggered = payload?.ruleTriggered || null;
     throw err;
   }
   return payload;

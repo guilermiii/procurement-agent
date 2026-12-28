@@ -1,4 +1,11 @@
 import { api, newIdempotencyKey } from "./api.js";
+import {
+  describeApproverRole,
+  describeExpenseType,
+  describeInventoryType,
+  describeOrderStatus,
+  describeRuleTriggered,
+} from "./domain.js";
 
 function el(tag, attrs = {}, children = []) {
   const node = document.createElement(tag);
@@ -22,12 +29,59 @@ function formatMoney(val) {
 }
 
 function statusBadge(status) {
-  const s = String(status || "-");
+  const desc = describeOrderStatus(status);
   let cls = "badge";
-  if (s.includes("APPROVED")) cls += " badge-ok";
-  else if (s.includes("PENDING")) cls += " badge-warn";
-  else if (s.includes("REJECTED") || s.includes("DENIED")) cls += " badge-danger";
-  return el("span", { class: cls, text: s });
+  if (desc.tone === "ok") cls += " badge-ok";
+  else if (desc.tone === "warn") cls += " badge-warn";
+  else if (desc.tone === "danger") cls += " badge-danger";
+  return el("span", { class: cls, title: desc.code || undefined, text: desc.label });
+}
+
+function ruleCell(code) {
+  if (!code) return el("td", { class: "muted", text: "-" });
+  const desc = describeRuleTriggered(code);
+  return el("td", { title: desc.code }, [
+    el("span", { text: desc.label }),
+    el("span", { class: "code-hint", text: desc.code }),
+  ]);
+}
+
+function labelWithCode(desc) {
+  if (!desc.code) return el("span", { class: "muted", text: "-" });
+  return el("span", { title: desc.code }, [
+    el("span", { text: desc.label }),
+    el("span", { class: "code-hint", text: desc.code }),
+  ]);
+}
+
+function skeletonLoader() {
+  return el("div", { class: "skeleton-list", "aria-busy": "true" }, [
+    el("div", { class: "skeleton" }),
+    el("div", { class: "skeleton skeleton--short" }),
+    el("div", { class: "skeleton" }),
+  ]);
+}
+
+function unauthorizedEmptyState(err, onOpenSession) {
+  const nodes = [
+    el("h3", { text: "Sessão necessária (401)" }),
+    el("p", {
+      text: err?.message || "Conecte um token Bearer JWT válido para visualizar e operar estes dados.",
+    }),
+  ];
+  if (typeof onOpenSession === "function") {
+    nodes.push(
+      el("button", { type: "button", class: "btn btn-primary", text: "Conectar sessão", onclick: onOpenSession }),
+    );
+  }
+  return el("div", { class: "empty-state" }, nodes);
+}
+
+function errorOrAuthBlock(err, onOpenSession) {
+  if (err?.status === 401) {
+    return unauthorizedEmptyState(err, onOpenSession);
+  }
+  return el("p", { class: "muted", text: `Erro ao carregar: ${err.message}` });
 }
 
 function buildTable(headers, rows) {
@@ -46,7 +100,7 @@ function emptyRow(colspan, text) {
   return el("tr", {}, [el("td", { colspan, class: "muted", text })]);
 }
 
-export async function renderOrdersView(root, notify) {
+export async function renderOrdersView(root, notify, onOpenSession) {
   root.replaceChildren();
   const resultBox = el("div", { class: "card hidden" });
 
@@ -97,21 +151,25 @@ export async function renderOrdersView(root, notify) {
         maxDeliveryDays: fd.get("maxDeliveryDays") ? Number(fd.get("maxDeliveryDays")) : null,
       };
       const order = await api.createOrder(body, directKey);
-      notify(`Pedido #${order.id} processado (${order.status}).`, "ok");
+      const statusDesc = describeOrderStatus(order.status);
+      const ruleDesc = describeRuleTriggered(order.ruleTriggered);
+      notify(`Pedido #${order.id} processado (${statusDesc.label}).`, "ok");
       resultBox.classList.remove("hidden");
       resultBox.replaceChildren(
         el("h2", { text: `Resultado do pedido #${order.id}` }),
         el("p", {}, [
           "Status: ",
           statusBadge(order.status),
-          ` · Total: ${formatMoney(order.totalAmount)} · Regra: ${order.ruleTriggered || "-"}`,
+          el("span", { class: "num", text: ` · Total: ${formatMoney(order.totalAmount)}` }),
+          ` · Regra: ${ruleDesc.label}`,
         ]),
+        ruleDesc.code ? el("p", { class: "code-hint", text: `Código: ${ruleDesc.code}` }) : null,
       );
       directForm.reset();
       directKey = newIdempotencyKey();
       await loadOrdersTable();
     } catch (err) {
-      notify(err.message, "error");
+      notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
     } finally {
       btn.disabled = false;
     }
@@ -148,14 +206,18 @@ export async function renderOrdersView(root, notify) {
         },
         agentKey,
       );
-      notify(`Agente respondeu: ${resp.status}.`, "ok");
+      const statusDesc = describeOrderStatus(resp.status);
+      notify(`Agente respondeu: ${statusDesc.label}.`, "ok");
       resultBox.classList.remove("hidden");
       resultBox.replaceChildren(
         el("h2", { text: `Resposta do agente (Pedido #${resp.purchaseOrderId ?? "-"})` }),
         el("p", {}, [
           "Status: ",
           statusBadge(resp.status),
-          ` · Total: ${formatMoney(resp.totalAmount)} · Tokens: ${resp.promptTokens + resp.completionTokens}`,
+          el("span", {
+            class: "num",
+            text: ` · Total: ${formatMoney(resp.totalAmount)} · Tokens: ${(resp.promptTokens || 0) + (resp.completionTokens || 0)}`,
+          }),
         ]),
         el("p", { class: "muted", text: resp.justification || "" }),
       );
@@ -163,7 +225,7 @@ export async function renderOrdersView(root, notify) {
       agentKey = newIdempotencyKey();
       await loadOrdersTable();
     } catch (err) {
-      notify(err.message, "error");
+      notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
     } finally {
       btn.disabled = false;
     }
@@ -182,20 +244,20 @@ export async function renderOrdersView(root, notify) {
         el("h2", { text: "Pedidos" }),
         el("button", { class: "btn btn-secondary", text: "Atualizar", onclick: loadOrdersTable }),
       ]),
-      el("p", { class: "muted", text: "Carregando..." }),
+      skeletonLoader(),
     );
     try {
       const orders = await api.listOrders();
       const rows = orders.length
         ? orders.map((o) =>
             el("tr", {}, [
-              el("td", { class: "mono", text: `#${o.id}` }),
+              el("td", { class: "mono num", text: `#${o.id}` }),
               el("td", { text: o.itemName || "-" }),
-              el("td", { text: `${o.quantity ?? "-"}` }),
-              el("td", { text: formatMoney(o.totalAmount) }),
+              el("td", { class: "num", text: `${o.quantity ?? "-"}` }),
+              el("td", { class: "num", text: formatMoney(o.totalAmount) }),
               el("td", { text: o.department || "-" }),
               el("td", {}, [statusBadge(o.status)]),
-              el("td", { class: "muted", text: o.ruleTriggered || "-" }),
+              ruleCell(o.ruleTriggered),
             ]),
           )
         : [emptyRow(7, "Nenhum pedido encontrado.")];
@@ -207,10 +269,7 @@ export async function renderOrdersView(root, notify) {
         buildTable(["ID", "Item", "Qtd", "Total", "Depto", "Status", "Regra"], rows),
       );
     } catch (err) {
-      listContainer.replaceChildren(
-        el("h2", { text: "Pedidos" }),
-        el("p", { class: "muted", text: `Erro ao carregar: ${err.message}` }),
-      );
+      listContainer.replaceChildren(el("h2", { text: "Pedidos" }), errorOrAuthBlock(err, onOpenSession));
     }
   }
 
@@ -218,7 +277,7 @@ export async function renderOrdersView(root, notify) {
   await loadOrdersTable();
 }
 
-export async function renderApprovalsView(root, notify) {
+export async function renderApprovalsView(root, notify, onOpenSession) {
   root.replaceChildren();
   const card = el("div", { class: "card" });
   root.append(card);
@@ -228,29 +287,27 @@ export async function renderApprovalsView(root, notify) {
     if (reason === null) return;
     try {
       const updated = await api.decideApproval(orderId, { approved, reason: reason.trim() });
-      notify(`Pedido #${orderId} atualizado para ${updated.status}.`, "ok");
+      const statusDesc = describeOrderStatus(updated.status);
+      notify(`Pedido #${orderId} atualizado para ${statusDesc.label}.`, "ok");
       await load();
     } catch (err) {
-      notify(err.message, "error");
+      notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
     }
   }
 
   async function load() {
-    card.replaceChildren(
-      el("h2", { text: "Aprovações pendentes" }),
-      el("p", { class: "muted", text: "Carregando..." }),
-    );
+    card.replaceChildren(el("h2", { text: "Aprovações pendentes" }), skeletonLoader());
     try {
       const orders = await api.listOrders();
       const pending = orders.filter((o) => String(o.status || "").includes("PENDING"));
       const rows = pending.length
         ? pending.map((o) =>
             el("tr", {}, [
-              el("td", { class: "mono", text: `#${o.id}` }),
+              el("td", { class: "mono num", text: `#${o.id}` }),
               el("td", { text: o.itemName || "-" }),
               el("td", { text: o.requester || "-" }),
-              el("td", { text: formatMoney(o.totalAmount) }),
-              el("td", { text: o.requiredApproverRole || "-" }),
+              el("td", { class: "num", text: formatMoney(o.totalAmount) }),
+              el("td", {}, [labelWithCode(describeApproverRole(o.requiredApproverRole))]),
               el("td", {}, [statusBadge(o.status)]),
               el("td", {}, [
                 el("div", { class: "actions" }, [
@@ -269,26 +326,17 @@ export async function renderApprovalsView(root, notify) {
         buildTable(["ID", "Item", "Solicitante", "Total", "Alçada", "Status", "Ações"], rows),
       );
     } catch (err) {
-      card.replaceChildren(
-        el("h2", { text: "Aprovações pendentes" }),
-        el("p", { class: "muted", text: `Erro: ${err.message}` }),
-      );
+      card.replaceChildren(el("h2", { text: "Aprovações pendentes" }), errorOrAuthBlock(err, onOpenSession));
     }
   }
 
   await load();
 }
 
-export async function renderResourcesView(root) {
+export async function renderResourcesView(root, _notify, onOpenSession) {
   root.replaceChildren();
-  const budgetsCard = el("div", { class: "card" }, [
-    el("h2", { text: "Orçamento" }),
-    el("p", { class: "muted", text: "Carregando..." }),
-  ]);
-  const inventoryCard = el("div", { class: "card" }, [
-    el("h2", { text: "Estoque interno" }),
-    el("p", { class: "muted", text: "Carregando..." }),
-  ]);
+  const budgetsCard = el("div", { class: "card" }, [el("h2", { text: "Orçamento" }), skeletonLoader()]);
+  const inventoryCard = el("div", { class: "card" }, [el("h2", { text: "Estoque interno" }), skeletonLoader()]);
   root.append(budgetsCard, inventoryCard);
 
   const [budgetsRes, invRes] = await Promise.allSettled([api.listBudgets(), api.listInventory()]);
@@ -299,11 +347,11 @@ export async function renderResourcesView(root) {
       ? items.map((b) =>
           el("tr", {}, [
             el("td", { text: b.department }),
-            el("td", { text: b.expenseType }),
-            el("td", { text: formatMoney(b.totalBudget) }),
-            el("td", { text: formatMoney(b.reservedBudget) }),
-            el("td", { text: formatMoney(b.spentBudget) }),
-            el("td", { text: formatMoney(b.availableBudget) }),
+            el("td", {}, [labelWithCode(describeExpenseType(b.expenseType))]),
+            el("td", { class: "num", text: formatMoney(b.totalBudget) }),
+            el("td", { class: "num", text: formatMoney(b.reservedBudget) }),
+            el("td", { class: "num", text: formatMoney(b.spentBudget) }),
+            el("td", { class: "num", text: formatMoney(b.availableBudget) }),
           ]),
         )
       : [emptyRow(6, "Nenhum orçamento cadastrado.")];
@@ -312,10 +360,7 @@ export async function renderResourcesView(root) {
       buildTable(["Departamento", "Tipo", "Total", "Reservado", "Gasto", "Disponível"], rows),
     );
   } else {
-    budgetsCard.replaceChildren(
-      el("h2", { text: "Orçamento" }),
-      el("p", { class: "muted", text: `Erro: ${budgetsRes.reason.message}` }),
-    );
+    budgetsCard.replaceChildren(el("h2", { text: "Orçamento" }), errorOrAuthBlock(budgetsRes.reason, onOpenSession));
   }
 
   if (invRes.status === "fulfilled") {
@@ -323,10 +368,10 @@ export async function renderResourcesView(root) {
     const rows = items.length
       ? items.map((i) =>
           el("tr", {}, [
-            el("td", { class: "mono", text: `#${i.id}` }),
+            el("td", { class: "mono num", text: `#${i.id}` }),
             el("td", { text: i.capabilityKey || "-" }),
-            el("td", { text: i.inventoryType || "-" }),
-            el("td", { text: `${i.availableQuantity ?? 0}` }),
+            el("td", {}, [labelWithCode(describeInventoryType(i.inventoryType))]),
+            el("td", { class: "num", text: `${i.availableQuantity ?? 0}` }),
             el("td", { class: "muted", text: i.sourceReference || "-" }),
           ]),
         )
@@ -338,12 +383,12 @@ export async function renderResourcesView(root) {
   } else {
     inventoryCard.replaceChildren(
       el("h2", { text: "Estoque interno" }),
-      el("p", { class: "muted", text: `Erro: ${invRes.reason.message}` }),
+      errorOrAuthBlock(invRes.reason, onOpenSession),
     );
   }
 }
 
-export async function renderAuditView(root, notify) {
+export async function renderAuditView(root, notify, onOpenSession) {
   root.replaceChildren();
   const filterInput = el("input", { type: "number", min: 1, placeholder: "Filtrar por ID do pedido" });
   filterInput.style.width = "210px";
@@ -351,20 +396,20 @@ export async function renderAuditView(root, notify) {
   root.append(card);
 
   async function load(orderId = "") {
-    card.replaceChildren(el("h2", { text: "Trilha de auditoria" }), el("p", { class: "muted", text: "Carregando..." }));
+    card.replaceChildren(el("h2", { text: "Trilha de auditoria" }), skeletonLoader());
     try {
       const logs = orderId ? await api.listOrderAudit(orderId) : await api.listAudit();
       const rows = logs.length
         ? logs.map((l) =>
             el("tr", {}, [
-              el("td", { class: "mono", text: `#${l.id}` }),
-              el("td", { class: "mono", text: l.purchaseOrderId ? `#${l.purchaseOrderId}` : "-" }),
+              el("td", { class: "mono num", text: `#${l.id}` }),
+              el("td", { class: "mono num", text: l.purchaseOrderId ? `#${l.purchaseOrderId}` : "-" }),
               el("td", { text: l.requester || "-" }),
-              el("td", { text: l.decision || "-" }),
-              el("td", { class: "muted", text: l.ruleTriggered || "-" }),
-              el("td", { text: `${(l.promptTokens || 0) + (l.completionTokens || 0)}` }),
+              el("td", {}, [statusBadge(l.decision)]),
+              ruleCell(l.ruleTriggered),
+              el("td", { class: "num", text: `${(l.promptTokens || 0) + (l.completionTokens || 0)}` }),
               el("td", {
-                class: "mono",
+                class: "mono num",
                 text: l.estimatedCostUsd != null ? `$${Number(l.estimatedCostUsd).toFixed(5)}` : "-",
               }),
             ]),
@@ -390,11 +435,10 @@ export async function renderAuditView(root, notify) {
         buildTable(["ID", "Pedido", "Solicitante", "Decisão", "Regra", "Tokens", "Custo (USD)"], rows),
       );
     } catch (err) {
-      notify(err.message, "error");
-      card.replaceChildren(
-        el("h2", { text: "Trilha de auditoria" }),
-        el("p", { class: "muted", text: `Erro: ${err.message}` }),
-      );
+      if (err?.status !== 401) {
+        notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
+      }
+      card.replaceChildren(el("h2", { text: "Trilha de auditoria" }), errorOrAuthBlock(err, onOpenSession));
     }
   }
 
