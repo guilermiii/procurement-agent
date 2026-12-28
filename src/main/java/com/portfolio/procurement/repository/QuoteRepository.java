@@ -28,4 +28,12 @@ public interface QuoteRepository extends JpaRepository<Quote, Long> {
     long countByCatalogItemIdAndSupplierStatus(Long catalogItemId, SupplierStatus status);
 
     long countByItemNameIgnoreCaseAndSupplierStatus(String itemName, SupplierStatus status);
+
+    @Query(
+            "SELECT q FROM Quote q JOIN FETCH q.supplier JOIN FETCH q.catalogItem "
+                    + "WHERE q.supplier.status = :status")
+    List<Quote> findAllBySupplierStatus(@Param("status") SupplierStatus status);
+
+    @Query("SELECT q.supplier.id, COUNT(q) FROM Quote q GROUP BY q.supplier.id")
+    List<Object[]> countQuotesGroupedBySupplier();
 }
