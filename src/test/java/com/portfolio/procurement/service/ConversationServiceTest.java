@@ -31,6 +31,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Pageable;
 
 @ExtendWith(MockitoExtension.class)
@@ -54,9 +55,10 @@ class ConversationServiceTest {
 
     @Test
     void shouldCreateNewConversationAndPersistTurnWhenConversationIdIsNull() {
-        when(conversationRepository.save(any(AgentConversation.class)))
+        when(conversationRepository.saveAndFlush(any(AgentConversation.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
-        when(messageRepository.save(any(AgentMessage.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(messageRepository.saveAndFlush(any(AgentMessage.class)))
+                .thenAnswer(inv -> inv.getArgument(0));
 
         UUID createdId =
                 conversationService.recordTurn(
@@ -77,7 +79,7 @@ class ConversationServiceTest {
 
         ArgumentCaptor<AgentConversation> convCaptor =
                 ArgumentCaptor.forClass(AgentConversation.class);
-        verify(conversationRepository).save(convCaptor.capture());
+        verify(conversationRepository).saveAndFlush(convCaptor.capture());
         AgentConversation savedConv = convCaptor.getValue();
         assertThat(savedConv.getOwnerSub()).isEqualTo("alice");
         assertThat(savedConv.getDepartment()).isEqualTo("TI");
@@ -85,7 +87,7 @@ class ConversationServiceTest {
         assertThat(savedConv.getExpiresAt()).isEqualTo(FIXED_NOW.plusDays(30));
 
         ArgumentCaptor<AgentMessage> msgCaptor = ArgumentCaptor.forClass(AgentMessage.class);
-        verify(messageRepository, org.mockito.Mockito.times(2)).save(msgCaptor.capture());
+        verify(messageRepository, org.mockito.Mockito.times(2)).saveAndFlush(msgCaptor.capture());
         List<AgentMessage> savedMsgs = msgCaptor.getAllValues();
         assertThat(savedMsgs.get(0).getRole()).isEqualTo(AgentMessageRole.USER);
         assertThat(savedMsgs.get(0).getContent()).isEqualTo("preciso de monitores");
@@ -212,5 +214,107 @@ class ConversationServiceTest {
         assertThat(detail.conversationId()).isEqualTo(convId);
         assertThat(detail.messages()).hasSize(1);
         assertThat(detail.messages().getFirst().content()).isEqualTo("oi");
+    }
+
+    @Test
+    void shouldRejectDistinctConcurrentTurnLockAndAllowRelease() {
+        UUID convId = UUID.randomUUID();
+
+        boolean firstAcquired = conversationService.tryAcquireTurnLock(convId, "key-1");
+        assertThat(firstAcquired).isTrue();
+
+        boolean duplicateInFlight = conversationService.tryAcquireTurnLock(convId, "key-1");
+        assertThat(duplicateInFlight).isFalse();
+
+        assertThatThrownBy(() -> conversationService.tryAcquireTurnLock(convId, "key-2"))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("CONVERSATION_TURN_IN_PROGRESS");
+
+        conversationService.releaseTurnLock(convId, "key-1");
+        assertThat(conversationService.tryAcquireTurnLock(convId, "key-2")).isTrue();
+        conversationService.releaseTurnLock(convId, "key-2");
+    }
+
+    @Test
+    void shouldRejectExpiredConversationWhenLoadingHistoryOrRecordingTurn() {
+        UUID convId = UUID.randomUUID();
+        AgentConversation expired =
+                new AgentConversation(
+                        convId,
+                        "alice",
+                        "TI",
+                        AgentConversationStatus.EXPIRED,
+                        FIXED_NOW.minusDays(1),
+                        FIXED_NOW.minusDays(31));
+
+        when(conversationRepository.findByIdAndOwnerSubNormalized(convId, "alice"))
+                .thenReturn(Optional.of(expired));
+        when(conversationRepository.findByIdAndOwnerSubNormalizedForUpdate(convId, "alice"))
+                .thenReturn(Optional.of(expired));
+
+        assertThatThrownBy(() -> conversationService.loadRecentHistory(convId, "alice"))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("CONVERSATION_EXPIRED");
+
+        assertThatThrownBy(
+                        () ->
+                                conversationService.recordTurn(
+                                        convId,
+                                        "alice",
+                                        "TI",
+                                        "key-exp",
+                                        "oi",
+                                        "resp",
+                                        AgentResponseMode.CLARIFICATION,
+                                        null,
+                                        null,
+                                        0,
+                                        0,
+                                        BigDecimal.ZERO))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("CONVERSATION_EXPIRED");
+    }
+
+    @Test
+    void shouldReturnWinningConversationIdOnUniqueMessageCollision() {
+        UUID winnerConvId = UUID.randomUUID();
+        AgentMessage winnerMsg =
+                new AgentMessage(
+                        winnerConvId,
+                        "key-race",
+                        AgentMessageRole.USER,
+                        "oi",
+                        null,
+                        null,
+                        null,
+                        0,
+                        0,
+                        BigDecimal.ZERO,
+                        FIXED_NOW);
+
+        when(conversationRepository.saveAndFlush(any(AgentConversation.class)))
+                .thenAnswer(inv -> inv.getArgument(0));
+        when(messageRepository.saveAndFlush(any(AgentMessage.class)))
+                .thenThrow(
+                        new DataIntegrityViolationException("uk_agent_messages_idempotency_role"));
+        when(messageRepository.findFirstByIdempotencyKeyAndRole("key-race", AgentMessageRole.USER))
+                .thenReturn(Optional.of(winnerMsg));
+
+        UUID resolved =
+                conversationService.recordTurn(
+                        null,
+                        "alice",
+                        "TI",
+                        "key-race",
+                        "oi",
+                        "resp",
+                        AgentResponseMode.CLARIFICATION,
+                        null,
+                        null,
+                        0,
+                        0,
+                        BigDecimal.ZERO);
+
+        assertThat(resolved).isEqualTo(winnerConvId);
     }
 }
