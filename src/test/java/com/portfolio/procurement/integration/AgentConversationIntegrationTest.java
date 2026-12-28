@@ -557,4 +557,113 @@ class AgentConversationIntegrationTest extends AbstractPostgresIntegrationTest {
         assertThat(expiredTurnResp.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
         assertThat(expiredTurnResp.getBody()).contains("CONVERSATION_EXPIRED");
     }
+
+    @Test
+    void shouldReplayPersistedPurchaseOrderTransactionPreservingPayloadAndConversationId() {
+        String alice = "alice-po-replay-" + UUID.randomUUID();
+        String key = "po-replay-" + UUID.randomUUID();
+        String message = "comprar 1 mouse sem fio para o departamento de RH";
+
+        ResponseEntity<AgentOrderResponse> firstResp =
+                restTemplate.exchange(
+                        "/api/agent/orders",
+                        HttpMethod.POST,
+                        new HttpEntity<>(
+                                new AgentOrderRequest(alice, message),
+                                authHeaders(alice, "TI", key)),
+                        AgentOrderResponse.class);
+
+        assertThat(firstResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        AgentOrderResponse first = firstResp.getBody();
+        assertThat(first).isNotNull();
+        assertThat(first.purchaseOrderId()).isNotNull();
+        assertThat(first.conversationId()).isNotNull();
+        assertThat(first.responseMode()).isEqualTo(AgentResponseMode.TRANSACTION);
+        assertThat(first.quickReplies()).isNotEmpty();
+
+        IdempotencyKeyRecord savedIdempotency =
+                idempotencyKeyRepository.findById(key).orElseThrow();
+        assertThat(savedIdempotency.getPurchaseOrderId()).isEqualTo(first.purchaseOrderId());
+        assertThat(savedIdempotency.getResponsePayload())
+                .isNotNull()
+                .contains(first.conversationId().toString());
+
+        ResponseEntity<AgentOrderResponse> replayResp =
+                restTemplate.exchange(
+                        "/api/agent/orders",
+                        HttpMethod.POST,
+                        new HttpEntity<>(
+                                new AgentOrderRequest(alice, message),
+                                authHeaders(alice, "TI", key)),
+                        AgentOrderResponse.class);
+
+        assertThat(replayResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        AgentOrderResponse replay = replayResp.getBody();
+        assertThat(replay).isNotNull();
+        assertThat(replay.purchaseOrderId()).isEqualTo(first.purchaseOrderId());
+        assertThat(replay.conversationId()).isEqualTo(first.conversationId());
+        assertThat(replay.responseMode()).isEqualTo(AgentResponseMode.TRANSACTION);
+        assertThat(replay.quickReplies()).isEqualTo(first.quickReplies());
+        assertThat(replay.promptTokens()).isZero();
+        assertThat(replay.completionTokens()).isZero();
+        assertThat(replay.estimatedCostUsd()).isEqualByComparingTo(BigDecimal.ZERO);
+    }
+
+    @Test
+    void shouldReturn409ConversationExpiredWhenConversationExpiresMidTurn() throws Exception {
+        String alice = "alice-exp-mid-" + UUID.randomUUID();
+        UUID convId = UUID.randomUUID();
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        conversationRepository.saveAndFlush(
+                new AgentConversation(
+                        convId,
+                        alice,
+                        "TI",
+                        AgentConversationStatus.ACTIVE,
+                        now.plusMinutes(5),
+                        now));
+
+        CountDownLatch enteredLlm = new CountDownLatch(1);
+        CountDownLatch expiredInDb = new CountDownLatch(1);
+        when(chatModel.call(any(Prompt.class)))
+                .thenAnswer(
+                        inv -> {
+                            enteredLlm.countDown();
+                            expiredInDb.await(5, TimeUnit.SECONDS);
+                            return new ChatResponse(
+                                    List.of(
+                                            new Generation(
+                                                    new AssistantMessage("Resposta tardia"))));
+                        });
+
+        try (ExecutorService pool = Executors.newSingleThreadExecutor()) {
+            Future<ResponseEntity<String>> turnFuture =
+                    pool.submit(
+                            () ->
+                                    restTemplate.exchange(
+                                            "/api/agent/orders",
+                                            HttpMethod.POST,
+                                            new HttpEntity<>(
+                                                    new AgentOrderRequest(
+                                                            alice, "turno em andamento", convId),
+                                                    authHeaders(
+                                                            alice,
+                                                            "TI",
+                                                            "mid-exp-" + UUID.randomUUID())),
+                                            String.class));
+
+            assertThat(enteredLlm.await(5, TimeUnit.SECONDS)).isTrue();
+
+            AgentConversation conv = conversationRepository.findById(convId).orElseThrow();
+            conv.markStatus(AgentConversationStatus.EXPIRED, OffsetDateTime.now(ZoneOffset.UTC));
+            conversationRepository.saveAndFlush(conv);
+            expiredInDb.countDown();
+
+            ResponseEntity<String> result = turnFuture.get(15, TimeUnit.SECONDS);
+            assertThat(result.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+            assertThat(result.getBody()).contains("CONVERSATION_EXPIRED");
+            assertThat(messageRepository.findByConversationIdOrderByCreatedAtAscIdAsc(convId))
+                    .isEmpty();
+        }
+    }
 }
