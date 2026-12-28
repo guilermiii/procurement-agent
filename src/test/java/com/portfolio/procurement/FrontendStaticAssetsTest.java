@@ -36,5 +36,8 @@ class FrontendStaticAssetsTest {
 
         mockMvc.perform(get("/js/app.js"))
                 .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/orders"))
+                .andExpect(status().isUnauthorized());
     }
 }

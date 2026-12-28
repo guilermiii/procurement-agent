@@ -1,4 +1,4 @@
-import { api } from "./api.js";
+import { api, newIdempotencyKey } from "./api.js";
 
 function el(tag, attrs = {}, children = []) {
   const node = document.createElement(tag);
@@ -57,6 +57,7 @@ export async function renderOrdersView(root, notify) {
     el("button", { type: "submit", class: "btn btn-primary", text: "Criar pedido direto" }),
   ]);
 
+  let directKey = newIdempotencyKey();
   directForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     const btn = directForm.querySelector("button[type=submit]");
@@ -71,7 +72,7 @@ export async function renderOrdersView(root, notify) {
         supplierId: fd.get("supplierId") ? Number(fd.get("supplierId")) : null,
         maxDeliveryDays: fd.get("maxDeliveryDays") ? Number(fd.get("maxDeliveryDays")) : null,
       };
-      const order = await api.createOrder(body);
+      const order = await api.createOrder(body, directKey);
       notify(`Pedido #${order.id} processado (${order.status}).`, "ok");
       resultBox.classList.remove("hidden");
       resultBox.replaceChildren(
@@ -79,6 +80,7 @@ export async function renderOrdersView(root, notify) {
         el("p", {}, ["Status: ", statusBadge(order.status), ` · Total: ${formatMoney(order.totalAmount)} · Regra: ${order.ruleTriggered || "-"}`]),
       );
       directForm.reset();
+      directKey = newIdempotencyKey();
       await loadOrdersTable();
     } catch (err) {
       notify(err.message, "error");
@@ -94,6 +96,7 @@ export async function renderOrdersView(root, notify) {
     el("button", { type: "submit", class: "btn btn-primary", text: "Enviar ao agente IA" }),
   ]);
 
+  let agentKey = newIdempotencyKey();
   agentForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     const btn = agentForm.querySelector("button[type=submit]");
@@ -103,7 +106,7 @@ export async function renderOrdersView(root, notify) {
       const resp = await api.createAgentOrder({
         requester: String(fd.get("requester") || "").trim(),
         message: String(fd.get("message") || "").trim(),
-      });
+      }, agentKey);
       notify(`Agente respondeu: ${resp.status}.`, "ok");
       resultBox.classList.remove("hidden");
       resultBox.replaceChildren(
@@ -112,6 +115,7 @@ export async function renderOrdersView(root, notify) {
         el("p", { class: "muted", text: resp.justification || "" }),
       );
       agentForm.reset();
+      agentKey = newIdempotencyKey();
       await loadOrdersTable();
     } catch (err) {
       notify(err.message, "error");
