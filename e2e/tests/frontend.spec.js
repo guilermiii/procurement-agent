@@ -371,6 +371,141 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(rowTriggerBtn).toBeFocused();
   });
 
+  test("3c. Guided intake uses catalog autocomplete with stock/price hints and supplier dropdown with InfoSec badges", async ({
+    page,
+  }) => {
+    let submittedPayload = null;
+    await page.route("**/api/catalog*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([
+          {
+            id: 1,
+            itemName: "Notebook Dell",
+            category: "HARDWARE",
+            capabilityKey: "laptop",
+            billingCycle: "ONE_TIME",
+            dataClassification: "INTERNAL",
+            sanctioned: true,
+            referenceUnitPrice: 4500.0,
+            expenseType: "CAPEX",
+            availableInternalQuantity: 3,
+            activeQuotesCount: 3,
+          },
+          {
+            id: 2,
+            itemName: "Trello",
+            category: "SAAS",
+            capabilityKey: "task-management",
+            billingCycle: "MONTHLY",
+            dataClassification: "CONFIDENTIAL",
+            sanctioned: false,
+            referenceUnitPrice: null,
+            expenseType: "OPEX",
+            availableInternalQuantity: 0,
+            activeQuotesCount: 0,
+          },
+        ]),
+      }),
+    );
+    await page.route("**/api/suppliers*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([
+          {
+            id: 7,
+            name: "Dell Oficial",
+            status: "ACTIVE",
+            infosecCertified: true,
+            infosecExpiresAt: "2028-12-31",
+            dpaSigned: true,
+            infosecValid: true,
+            quotesCount: 2,
+          },
+          {
+            id: 9,
+            name: "Fornecedor Bloqueado",
+            status: "BLOCKED",
+            infosecCertified: false,
+            infosecExpiresAt: null,
+            dpaSigned: false,
+            infosecValid: false,
+            quotesCount: 1,
+          },
+        ]),
+      }),
+    );
+    await page.route("**/api/orders", (route) => {
+      if (route.request().method() === "POST") {
+        submittedPayload = route.request().postDataJSON();
+        return route.fulfill({
+          status: 201,
+          contentType: "application/json",
+          body: JSON.stringify({
+            id: 88,
+            requester: "joao",
+            department: "TI",
+            itemName: "Notebook Dell",
+            quantity: 1,
+            unitPrice: 4500,
+            totalAmount: 4500,
+            expenseType: "CAPEX",
+            budgetState: "RESERVED",
+            requiredApproverRole: "IT_MANAGER",
+            status: "PENDING_APPROVAL",
+            ruleTriggered: "MANAGER_APPROVAL_UP_TO_5000",
+          }),
+        });
+      }
+      return route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+    });
+
+    await page.goto("/");
+    await connectSession(page, SAMPLE_JWT);
+    await page.getByRole("tab", { name: "Pedido Estruturado" }).click();
+
+    await expect(page.locator("#direct-item-list option")).toHaveCount(2);
+    const itemHint = page.locator("#direct-item-hint");
+    await expect(itemHint).toBeHidden();
+    await page.fill("#direct-item", "Notebook Dell");
+    await expect(itemHint).toBeVisible();
+    await expect(itemHint).toContainText("CAPEX");
+    await expect(itemHint).toContainText("Estoque interno: 3");
+    await expect(itemHint).toContainText("4.500,00");
+    await expect(itemHint).toContainText("servidor");
+
+    await page.fill("#direct-item", "Trello");
+    await expect(itemHint).toContainText("Não homologado (Shadow IT)");
+    await expect(itemHint).toHaveClass(/lookup-hint--danger/);
+    await page.fill("#direct-item", "Notebook Dell");
+
+    await page.locator("#panel-structured summary").click();
+    const supplierSelect = page.locator("#direct-supplier");
+    const supplierHint = page.locator("#direct-supplier-hint");
+    await expect(supplierHint).toBeHidden();
+    await expect(supplierSelect).toContainText("Dell Oficial — Homologado · InfoSec OK · DPA OK");
+    await expect(supplierSelect).toContainText("Fornecedor Bloqueado — Bloqueado · Sem InfoSec · Sem DPA");
+
+    await supplierSelect.selectOption("9");
+    await expect(supplierHint).toBeVisible();
+    await expect(supplierHint).toHaveClass(/lookup-hint--danger/);
+
+    await supplierSelect.selectOption("7");
+    await expect(supplierHint).toBeVisible();
+    await expect(supplierHint).not.toHaveClass(/lookup-hint--danger/);
+    await expect(supplierHint).toContainText("Homologado");
+    await expect(supplierHint).toContainText("InfoSec válido");
+    await expect(supplierHint).toContainText("DPA assinado");
+
+    await page.locator('#structured-order-form button[type="submit"]').click();
+    await expect.poll(() => submittedPayload?.supplierId).toBe(7);
+    expect(submittedPayload.itemName).toBe("Notebook Dell");
+    await expect(itemHint).toBeHidden();
+    await expect(supplierHint).toBeHidden();
+  });
+
   test("4. Agent order form sends Idempotency-Key to /api/agent/orders and shows unified result card with cost/audit link", async ({
     page,
   }) => {
@@ -421,7 +556,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     );
   });
 
-  test("5. Unauthorized UX shows guided 401 empty state across all 4 views without JWT", async ({ page }) => {
+  test("5. Unauthorized UX shows guided 401 empty state across all 5 views without JWT", async ({ page }) => {
     await page.route("**/api/**", (route) =>
       route.fulfill({
         status: 401,
@@ -430,7 +565,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       }),
     );
 
-    for (const view of ["orders", "approvals", "resources", "audit"]) {
+    for (const view of ["orders", "approvals", "resources", "suppliers", "audit"]) {
       await page.goto(`/#${view}`);
       await expect(page.locator("body")).toContainText("Sessão necessária (401)");
       await expect(page.getByRole("button", { name: "Conectar sessão" }).first()).toBeVisible();
@@ -1068,5 +1203,279 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     expect(budgetStates.RESERVED.label).toBe("Reservado");
     expect(budgetStates.DEBITED.label).toBe("Debitado");
     expect(budgetStates.RELEASED.label).toBe("Liberado");
+  });
+
+  test("10. Suppliers & Catalog master-detail UI lets IT_DIRECTOR manage suppliers, catalog, compliance, and quotes safely", async ({
+    page,
+  }) => {
+    const DIRECTOR_JWT = makeJwt({
+      sub: "diretor",
+      roles: ["ROLE_IT_DIRECTOR"],
+      department_id: "TI",
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const xssSupplier = '<img src=x onerror="window.__xssSup=1">Acme Cloud';
+    let suppliers = [
+      {
+        id: 1,
+        name: xssSupplier,
+        status: "ACTIVE",
+        infosecCertified: true,
+        infosecExpiresAt: "2028-12-31",
+        dpaSigned: false,
+        infosecValid: true,
+        quotesCount: 1,
+      },
+    ];
+    let catalog = [
+      {
+        id: 10,
+        itemName: "CRM PII",
+        category: "SAAS",
+        billingCycle: "MONTHLY",
+        dataClassification: "RESTRICTED_PII",
+        sanctioned: true,
+      },
+      {
+        id: 11,
+        itemName: "Monitor 27",
+        category: "PERIPHERAL",
+        billingCycle: "ONE_TIME",
+        dataClassification: "PUBLIC",
+        sanctioned: true,
+      },
+    ];
+    const quotesBySupplier = {
+      1: [
+        {
+          id: 100,
+          supplierId: 1,
+          catalogItemId: 10,
+          itemName: "CRM PII",
+          category: "SAAS",
+          billingCycle: "MONTHLY",
+          dataClassification: "RESTRICTED_PII",
+          sanctioned: true,
+          unitPrice: 250.0,
+          annualTcv: 3000.0,
+          deliveryDays: 5,
+          infosecEligible: false,
+        },
+      ],
+    };
+
+    await page.route("**/api/suppliers", async (route) => {
+      if (route.request().method() === "POST") {
+        const body = route.request().postDataJSON();
+        if (String(body.name || "").toLowerCase() === "duplicado") {
+          return route.fulfill({
+            status: 409,
+            contentType: "application/problem+json",
+            body: JSON.stringify({ status: 409, detail: "Ja existe fornecedor cadastrado com o nome: Duplicado" }),
+          });
+        }
+        const created = {
+          id: 2,
+          name: body.name,
+          status: body.status,
+          infosecCertified: body.infosecCertified,
+          infosecExpiresAt: body.infosecExpiresAt,
+          dpaSigned: body.dpaSigned,
+          infosecValid: Boolean(body.infosecCertified && body.infosecExpiresAt),
+          quotesCount: 0,
+        };
+        suppliers = [...suppliers, created];
+        quotesBySupplier[2] = [];
+        return route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify(created) });
+      }
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(suppliers) });
+    });
+
+    await page.route("**/api/suppliers/*/quotes/*", async (route) => {
+      const parts = route.request().url().split("/suppliers/")[1].split("/quotes/");
+      const supId = Number(parts[0]);
+      const qId = Number(parts[1]);
+      const body = route.request().postDataJSON();
+      quotesBySupplier[supId] = quotesBySupplier[supId].map((q) =>
+        q.id === qId
+          ? { ...q, unitPrice: body.unitPrice, deliveryDays: body.deliveryDays, annualTcv: body.unitPrice * 12 }
+          : q,
+      );
+      const updated = quotesBySupplier[supId].find((q) => q.id === qId);
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(updated) });
+    });
+
+    await page.route("**/api/suppliers/*/quotes", async (route) => {
+      const supId = Number(route.request().url().split("/suppliers/")[1].split("/quotes")[0]);
+      if (route.request().method() === "POST") {
+        const body = route.request().postDataJSON();
+        const item = catalog.find((c) => c.id === body.catalogItemId);
+        const created = {
+          id: 101,
+          supplierId: supId,
+          catalogItemId: item.id,
+          itemName: item.itemName,
+          category: item.category,
+          billingCycle: item.billingCycle,
+          dataClassification: item.dataClassification,
+          sanctioned: item.sanctioned,
+          unitPrice: body.unitPrice,
+          annualTcv: body.unitPrice,
+          deliveryDays: body.deliveryDays,
+          infosecEligible: true,
+        };
+        quotesBySupplier[supId] = [...(quotesBySupplier[supId] || []), created];
+        suppliers = suppliers.map((s) => (s.id === supId ? { ...s, quotesCount: quotesBySupplier[supId].length } : s));
+        return route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify(created) });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(quotesBySupplier[supId] || []),
+      });
+    });
+
+    await page.route("**/api/suppliers/1", async (route) => {
+      const body = route.request().postDataJSON();
+      suppliers = suppliers.map((s) => (s.id === 1 ? { ...s, ...body } : s));
+      quotesBySupplier[1] = quotesBySupplier[1].map((q) => ({ ...q, infosecEligible: Boolean(body.dpaSigned) }));
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(suppliers[0]) });
+    });
+
+    await page.route("**/api/catalog", async (route) => {
+      if (route.request().method() === "POST") {
+        const body = route.request().postDataJSON();
+        const created = { id: 12, ...body };
+        catalog = [...catalog, created];
+        return route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify(created) });
+      }
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(catalog) });
+    });
+
+    await page.goto("/#suppliers");
+    await connectSession(page, DIRECTOR_JWT);
+
+    await expect(page.locator("#suppliers-view")).toContainText("Acme Cloud");
+    await expect(page.locator("#suppliers-view")).toContainText("3.000,00");
+    await expect(page.locator("#suppliers-view")).toContainText("Inelegível InfoSec");
+    expect(await page.evaluate(() => Boolean(window.__xssSup))).toBe(false);
+
+    // Update compliance DPA -> signed
+    await page.locator("#edit-supplier-dpa").check();
+    await page.getByRole("button", { name: "Atualizar conformidade" }).click();
+    await expect(page.locator("#suppliers-view")).toContainText("Elegível");
+
+    // Link a new quote
+    await page.selectOption("#new-quote-item", "11");
+    await page.fill("#new-quote-price", "1200");
+    await page.fill("#new-quote-days", "3");
+    await page.getByRole("button", { name: "Vincular cotação" }).click();
+    await expect(page.locator("#suppliers-view")).toContainText("Monitor 27");
+
+    // Create new catalog item
+    await page.getByRole("button", { name: "Novo item de catálogo" }).click();
+    await page.fill("#new-catalog-name", "Figma Pro");
+    await page.fill("#new-catalog-capability", "ui-design");
+    await page.getByRole("button", { name: "Salvar item de catálogo" }).click();
+    await expect(page.locator("#banner")).toContainText("Figma Pro");
+
+    // Inline quote edit validates blank values and persists valid update
+    await page.getByRole("button", { name: "Editar" }).first().click();
+    const editDaysInput = page.getByLabel("Prazo em dias de CRM PII");
+    await editDaysInput.fill("");
+    await page.getByRole("button", { name: "Salvar" }).click();
+    await expect(page.locator("#banner")).toHaveClass(/error/);
+    await expect(page.locator("#banner")).toContainText("prazo de entrega inteiro");
+    await page.click("#banner-dismiss");
+
+    await page.getByLabel("Preço unitário de CRM PII").fill("300");
+    await editDaysInput.fill("2");
+    await page.getByRole("button", { name: "Salvar" }).click();
+    await expect(page.locator("#suppliers-view")).toContainText("3.600,00");
+    await expect(page.locator("#suppliers-view")).toContainText("2 dia(s)");
+
+    // Create new supplier -> test 409 persistent error banner first, then succeed
+    await page.getByRole("button", { name: "Novo fornecedor" }).click();
+    await page.fill("#new-supplier-name", "Duplicado");
+    await page.getByRole("button", { name: "Salvar fornecedor" }).click();
+    await expect(page.locator("#banner")).toHaveAttribute("role", "alert");
+    await expect(page.locator("#banner")).toContainText("Ja existe fornecedor cadastrado");
+    await page.click("#banner-dismiss");
+
+    await page.fill("#new-supplier-name", "Dell Brasil");
+    await page.fill("#new-supplier-expires", "2028-12-31");
+    await page.getByRole("button", { name: "Salvar fornecedor" }).click();
+    await expect(page.locator(".detail-title")).toContainText("Dell Brasil");
+    await expect(page.locator("#suppliers-view")).toContainText("Nenhuma cotação vinculada");
+
+    // Switch back to Acme Cloud and confirm listbox option role + quotes load
+    await page.getByRole("option", { name: /Acme Cloud/ }).click();
+    await expect(page.locator(".detail-title")).toContainText("Acme Cloud");
+    await expect(page.locator("#suppliers-view")).toContainText("CRM PII");
+  });
+
+  test("10b. Suppliers & Catalog hides mutation controls for ROLE_EMPLOYEE (UX) with read-only guidance", async ({
+    page,
+  }) => {
+    const EMP_JWT = makeJwt({
+      sub: "alice",
+      roles: ["ROLE_EMPLOYEE"],
+      department_id: "TI",
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    });
+    await page.route("**/api/suppliers", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([
+          {
+            id: 1,
+            name: "Dell Oficial",
+            status: "ACTIVE",
+            infosecCertified: true,
+            infosecExpiresAt: "2028-12-31",
+            dpaSigned: true,
+            infosecValid: true,
+            quotesCount: 1,
+          },
+        ]),
+      }),
+    );
+    await page.route("**/api/catalog", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers/1/quotes", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([
+          {
+            id: 50,
+            supplierId: 1,
+            catalogItemId: 1,
+            itemName: "Notebook Dell",
+            category: "HARDWARE",
+            billingCycle: "ONE_TIME",
+            dataClassification: "INTERNAL",
+            sanctioned: true,
+            unitPrice: 4500,
+            annualTcv: 4500,
+            deliveryDays: 5,
+            infosecEligible: true,
+          },
+        ]),
+      }),
+    );
+
+    await page.goto("/#suppliers");
+    await connectSession(page, EMP_JWT);
+
+    await expect(page.locator("#suppliers-view")).toContainText("Modo consulta");
+    await expect(page.locator("#suppliers-view")).toContainText("Notebook Dell");
+    await expect(page.getByRole("button", { name: "Novo fornecedor" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Novo item de catálogo" })).toHaveCount(0);
+    await expect(page.locator("#supplier-compliance-form")).toHaveCount(0);
+    await expect(page.locator("#new-quote-form")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Editar" })).toHaveCount(0);
   });
 });

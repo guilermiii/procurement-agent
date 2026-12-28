@@ -99,6 +99,40 @@ export const api = {
   listBudgets: (department) =>
     request(department ? `/api/budgets?department=${encodeURIComponent(department)}` : "/api/budgets"),
   listInventory: () => request("/api/inventory"),
+  listCatalog: (q) => request(q ? `/api/catalog?q=${encodeURIComponent(q)}` : "/api/catalog"),
+  listSuppliers: (params = {}) => {
+    const qs = new URLSearchParams();
+    if (params.q) qs.set("q", params.q);
+    if (params.status) qs.set("status", params.status);
+    const suffix = qs.toString();
+    return request(suffix ? `/api/suppliers?${suffix}` : "/api/suppliers");
+  },
+  createSupplier: (body) =>
+    request("/api/suppliers", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updateSupplier: (id, body) =>
+    request(`/api/suppliers/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  createCatalogItem: (body) =>
+    request("/api/catalog", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  listSupplierQuotes: (supplierId) => request(`/api/suppliers/${encodeURIComponent(supplierId)}/quotes`),
+  createSupplierQuote: (supplierId, body) =>
+    request(`/api/suppliers/${encodeURIComponent(supplierId)}/quotes`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updateSupplierQuote: (supplierId, quoteId, body) =>
+    request(`/api/suppliers/${encodeURIComponent(supplierId)}/quotes/${encodeURIComponent(quoteId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
   listAudit: () => request("/api/audit"),
   listOrderAudit: (orderId) => request(`/api/audit/orders/${encodeURIComponent(orderId)}`),
 };
