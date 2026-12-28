@@ -144,6 +144,35 @@ function decodeBase64Url(segment) {
   return new TextDecoder("utf-8").decode(bytes);
 }
 
+function addNormalizedRoles(raw, target) {
+  if (!raw) return;
+  const values = Array.isArray(raw) ? raw : String(raw).split(/[\s,]+/);
+  for (const item of values) {
+    if (item === null || item === undefined) continue;
+    let role = String(item).trim().toUpperCase();
+    if (!role) continue;
+    if (role.startsWith("ROLE_")) {
+      role = role.slice(5);
+    }
+    if (role) target.add(role);
+  }
+}
+
+function extractRoles(payload) {
+  const roles = new Set();
+  addNormalizedRoles(payload?.roles, roles);
+  addNormalizedRoles(payload?.scope, roles);
+  addNormalizedRoles(payload?.scp, roles);
+  addNormalizedRoles(payload?.role, roles);
+  return Array.from(roles);
+}
+
+function resolvePrimaryRole(roles) {
+  if (roles.includes("IT_DIRECTOR")) return "IT_DIRECTOR";
+  if (roles.includes("IT_MANAGER")) return "IT_MANAGER";
+  return roles[0] || "-";
+}
+
 /**
  * Decodes JWT payload strictly for UX display (session chip, role label, expiry hint).
  * Never used for authorization or security decisions — the backend enforces all checks.
@@ -153,21 +182,24 @@ export function decodeJwtSession(token) {
   if (!clean) return null;
   const parts = clean.split(".");
   if (parts.length < 2) {
-    return { validFormat: false, sub: "-", role: "-", departmentId: "-", exp: null, isExpired: false };
+    return { validFormat: false, sub: "-", role: "-", roles: [], departmentId: "-", exp: null, isExpired: false };
   }
   try {
     const payload = JSON.parse(decodeBase64Url(parts[1]));
     const expSeconds = typeof payload.exp === "number" ? payload.exp : null;
     const isExpired = expSeconds !== null ? expSeconds * 1000 <= Date.now() : false;
+    const roles = extractRoles(payload);
+    const sub = typeof payload.sub === "string" && payload.sub.trim() ? payload.sub.trim() : "-";
     return {
       validFormat: true,
-      sub: payload.sub || "-",
-      role: payload.role || "-",
+      sub,
+      role: resolvePrimaryRole(roles),
+      roles,
       departmentId: payload.department_id || payload.department || "-",
       exp: expSeconds,
       isExpired,
     };
   } catch {
-    return { validFormat: false, sub: "-", role: "-", departmentId: "-", exp: null, isExpired: false };
+    return { validFormat: false, sub: "-", role: "-", roles: [], departmentId: "-", exp: null, isExpired: false };
   }
 }
