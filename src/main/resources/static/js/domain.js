@@ -142,6 +142,83 @@ export function describeRuleTriggered(code) {
   return { label: readable, code: clean };
 }
 
+export function describeAuditActor(log) {
+  const decision = String(log?.decision || "").toUpperCase();
+  const rule = String(log?.ruleTriggered || "").toUpperCase();
+
+  if (decision === "EXPIRED" || rule === "BUDGET_HOLD_EXPIRED") {
+    return { key: "EXPIRED", label: "Expirado", tone: "expired" };
+  }
+  if (rule === "HUMAN_APPROVED" || rule === "HUMAN_REJECTED") {
+    return { key: "HUMAN", label: "Humano", tone: "human" };
+  }
+  if (decision === "NEEDS_CLARIFICATION" || rule === "NEEDS_CLARIFICATION") {
+    return { key: "CLARIFY", label: "Esclarecimento", tone: "clarify" };
+  }
+  if (
+    decision === "APPROVAL_DENIED" ||
+    decision === "DENIED" ||
+    decision === "REJECTED" ||
+    rule === "APPROVAL_DENIED" ||
+    rule === "SOD_VIOLATION" ||
+    rule === "SELF_APPROVAL_FORBIDDEN"
+  ) {
+    return { key: "DENIED", label: "Negado", tone: "denied" };
+  }
+  return { key: "AUTO", label: "Automático", tone: "auto" };
+}
+
+export function computeBudgetSegments(budget) {
+  const total = Math.max(0, Number(budget?.totalBudget) || 0);
+  const spent = Math.max(0, Number(budget?.spentBudget) || 0);
+  const reserved = Math.max(0, Number(budget?.reservedBudget) || 0);
+  const available = Math.max(0, Number(budget?.availableBudget) || 0);
+
+  if (total <= 0) {
+    return {
+      total,
+      spent,
+      reserved,
+      available,
+      spentPct: 0,
+      reservedPct: 0,
+      availablePct: 0,
+      usedPct: 0,
+      healthLabel: "Sem orçamento",
+      healthTone: "ok",
+    };
+  }
+
+  const spentPct = Math.min(100, (spent / total) * 100);
+  const reservedPct = Math.min(100 - spentPct, (reserved / total) * 100);
+  const availablePct = Math.max(0, Math.min(100 - spentPct - reservedPct, (available / total) * 100));
+  const rawUsedPct = Math.min(100, ((spent + reserved) / total) * 100);
+  const usedPct = Math.round(rawUsedPct);
+
+  let healthLabel = "Saudável";
+  let healthTone = "ok";
+  if (rawUsedPct > 90) {
+    healthLabel = "Crítico";
+    healthTone = "danger";
+  } else if (rawUsedPct >= 75) {
+    healthLabel = "Atenção";
+    healthTone = "warn";
+  }
+
+  return {
+    total,
+    spent,
+    reserved,
+    available,
+    spentPct,
+    reservedPct,
+    availablePct,
+    usedPct,
+    healthLabel,
+    healthTone,
+  };
+}
+
 function decodeBase64Url(segment) {
   const padded = segment
     .replaceAll("-", "+")
