@@ -18,30 +18,13 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.http.MediaType;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
-import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 
 @SpringBootTest
 @AutoConfigureMockMvc
-@Testcontainers
-@ActiveProfiles("test")
-@TestPropertySource(
-        properties = {
-            "procurement.security.jwt.secret=" + TestJwtHelper.TEST_SECRET,
-            "management.otlp.tracing.enabled=false",
-            "management.prometheus.metrics.export.enabled=true"
-        })
-class ObservabilityIntegrationTest {
-
-    @Container @ServiceConnection
-    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
+class ObservabilityIntegrationTest extends AbstractPostgresIntegrationTest {
 
     @Autowired private MockMvc mockMvc;
 
