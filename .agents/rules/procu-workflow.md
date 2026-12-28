@@ -18,3 +18,4 @@ Sempre que o usuário pedir para puxar ou implementar uma issue `PROCU-*` do Pla
    - Se o veredito for **`RECUSADO`**: corrigir os achados `CRITICAL`, `HIGH` e `MEDIUM`, commitar/pushar na mesma branch e reenviar ao `pr-auditor` até obter **`APROVADO`**.
 7. **Merge `feature/* -> develop`:** somente com veredito **`APROVADO`** do `pr-auditor` e checks obrigatórios do CI (`frontend-lint` e `verify`) verdes.
 8. **Promoção `develop -> main`:** somente após o merge em `develop` e com todos os checks obrigatórios do GitHub Actions verdes.
+9. **Fechar a issue no Plane:** após o merge concluído, atualizar o status da `PROCU-XX` no Plane para concluída (*Done*).
