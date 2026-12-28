@@ -29,6 +29,8 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      TESTCONTAINERS_RYUK_DISABLED: "true"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -40,8 +42,8 @@ jobs:
           java-version: '25'
           cache: maven
 
-      - name: Verify (tests, ArchUnit, Spotless, SpotBugs+FindSecBugs, JaCoCo — no LLM cost)
-        run: mvn -B verify -DexcludedGroups=eval
+      - name: Verify (Spotless fail-fast, tests, ArchUnit, SpotBugs+FindSecBugs, JaCoCo — no LLM cost)
+        run: mvn -B --no-transfer-progress verify -DexcludedGroups=eval
 
       - name: Fail if any test was skipped
         run: |
@@ -78,16 +80,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - name: Set up Biome CLI
+        uses: biomejs/setup-biome@77af1e9ce0cc32955e83b0c3e30c28ae3b81cab7 # v2.8.0
         with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: e2e/package-lock.json
-
-      - name: Install Biome tooling
-        working-directory: e2e
-        run: npm ci
+          working-dir: e2e
 
       - name: Run Biome lint and format check (HTML, CSS, JS)
-        run: e2e/node_modules/.bin/biome check --config-path=.
+        run: biome check --config-path=.
