@@ -9,7 +9,7 @@ Sempre que o usuário pedir para puxar ou implementar uma issue `PROCU-*` do Pla
    - Front-end: `cd e2e && npm run format && npm run lint` (Biome).
    - Back-end: `mvn verify -DexcludedGroups=eval`.
    - **Playwright é apenas local** (`cd e2e && npx playwright test`) — **não** faz parte do CI.
-5. **Commit e push:** Conventional Commits agrupados por domínio lógico + `git push -u origin <branch>`.
+5. **Commit, push e PR via `gh` CLI:** Conventional Commits agrupados por domínio lógico + `git push -u origin <branch>`. **Sempre** usar `gh pr create`, `gh pr checks` e `gh pr merge` (com `gh` autenticado) para abrir, monitorar e mergear PRs — **não** usar o MCP GitHub `create_pull_request` (pois renderiza formulário interativo em vez de criar o PR diretamente).
 6. **Auditoria obrigatória (`pr-auditor`):** antes de aprovar/mergear o PR `feature/* -> develop`, subir um subagente verificador (`pr-auditor`) para auditar os arquivos alterados contra:
    - `AGENTS.md` e regras do repositório;
    - segurança (anti-XSS, `textContent`, JWT apenas para UX, regras determinísticas no backend);
