@@ -46,7 +46,7 @@ O requisito de produto é explícito: **um front-end simples, leve, enxuto, mini
 
 Adotar a **Opção A: HTML5 semântico + CSS moderno (variáveis CSS, Grid/Flexbox) + JavaScript ES Modules (vanilla)** servido diretamente pelo Spring Boot em `src/main/resources/static/`.
 
-### Estrutura mínima prevista
+### Estrutura mínima prevista (MVP)
 ```text
 src/main/resources/static/
 ├── index.html
@@ -56,6 +56,8 @@ src/main/resources/static/
     ├── app.js       # Navegação por abas/hash e estado local mínimo
     └── views.js     # Renderização de Pedidos, Aprovações, Orçamento/Estoque e Auditoria
 ```
+
+> **Nota de evolução (as-built):** após `PROCU-22`..`PROCU-27`, a estrutura permanece 100% vanilla e sem build Node, tendo recebido o módulo `js/domain.js` (dicionário PT-BR, decodificação local de sessão JWT apenas para UX e helpers de segmentos orçamentários) e uma 5ª view (`Fornecedores & Catálogo`, *master-detail* com mutações protegidas por RBAC no backend).
 
 ### Por que esta opção vence para este MVP
 - Aproveita 100% da API REST já existente sem criar camada extra de controllers HTML.

@@ -63,7 +63,7 @@ Este ADR registra **retrospectivamente** as decisões já implementadas no backe
 
 ### 4.4 Segurança e Observabilidade
 - **Spring Security OAuth2 Resource Server** *stateless* (JWT via `JWK Set URI`, `Issuer URI` ou `HS256` em dev/testes), retornando `ProblemDetail` (RFC 7807) em erros `401`, `403`, `404`, `409`, `422` e `400`.
-- **RBAC por role do token:** mutações de aprovação exigem `IT_MANAGER` ou `IT_DIRECTOR`; `/actuator/prometheus` e `/actuator/info` exigem `OPS` ou `ADMIN`; apenas probes `/actuator/health/**` e assets estáticos do front-end são públicos.
+- **RBAC por role do token:** mutações de aprovação (`/api/approvals/**`) exigem `IT_MANAGER` ou `IT_DIRECTOR`; mutações administrativas de cadastros mestres (`POST`/`PATCH` em `/api/suppliers/**` e `/api/catalog/**`) exigem `IT_DIRECTOR` ou `ADMIN` (leituras `GET` abertas a qualquer usuário autenticado); `/actuator/prometheus` e `/actuator/info` exigem `OPS` ou `ADMIN`; apenas probes `/actuator/health/**` e assets estáticos do front-end são públicos.
 - **Observabilidade:** Spring Boot Actuator + Micrometer Prometheus + OpenTelemetry OTLP (desativável por env em testes/dev).
 
 ### 4.5 Estratégia de Testes e CI
