@@ -53,6 +53,27 @@ const SUPPLIER_STATUS_LABELS = {
   BLOCKED: { label: "Bloqueado", tone: "danger" },
 };
 
+const ITEM_CATEGORY_LABELS = {
+  HARDWARE: { label: "Hardware", tone: "neutral" },
+  PERIPHERAL: { label: "Periférico", tone: "neutral" },
+  SAAS: { label: "SaaS", tone: "neutral" },
+  CLOUD: { label: "Cloud", tone: "neutral" },
+  SERVICE: { label: "Serviço", tone: "neutral" },
+};
+
+const BILLING_CYCLE_LABELS = {
+  ONE_TIME: { label: "Único", tone: "neutral" },
+  MONTHLY: { label: "Mensal", tone: "neutral" },
+  ANNUAL: { label: "Anual", tone: "neutral" },
+};
+
+const DATA_CLASSIFICATION_LABELS = {
+  PUBLIC: { label: "Público", tone: "ok" },
+  INTERNAL: { label: "Interno", tone: "neutral" },
+  CONFIDENTIAL: { label: "Confidencial", tone: "warn" },
+  RESTRICTED_PII: { label: "Restrito (PII)", tone: "danger" },
+};
+
 const RULE_TRIGGERED_LABELS = {
   AUTO_APPROVAL_UP_TO_500: "Aprovação automática (até R$ 500)",
   AUTO_APPROVE_LOW_VALUE: "Aprovação automática por baixo valor",
@@ -137,6 +158,27 @@ export function describeInventoryType(type) {
 
 export function describeSupplierStatus(status) {
   return lookup(SUPPLIER_STATUS_LABELS, status);
+}
+
+export function describeItemCategory(category) {
+  return lookup(ITEM_CATEGORY_LABELS, category);
+}
+
+export function describeBillingCycle(cycle) {
+  return lookup(BILLING_CYCLE_LABELS, cycle);
+}
+
+export function describeDataClassification(classification) {
+  return lookup(DATA_CLASSIFICATION_LABELS, classification);
+}
+
+/**
+ * UX-only hint to show/hide admin buttons; backend enforces RBAC strictly.
+ */
+export function isMasterDataAdminSession(session) {
+  if (!session?.validFormat || session.isExpired) return false;
+  const roles = Array.isArray(session.roles) ? session.roles : [];
+  return roles.includes("IT_DIRECTOR") || roles.includes("ADMIN");
 }
 
 export function describeRuleTriggered(code) {
