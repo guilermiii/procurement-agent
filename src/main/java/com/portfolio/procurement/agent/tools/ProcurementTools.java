@@ -52,6 +52,7 @@ public class ProcurementTools {
     public static final String CTX_SUBMITTED_GUARD = "submittedGuard";
     public static final String CTX_TURN_COLLECTOR = "turnCollector";
     public static final String CTX_RESPONSE_MODE = "responseMode";
+    public static final String CTX_BENEFICIARY_TEAM = "beneficiaryTeam";
     public static final String SUBMIT_TOOL_NAME = "submitPurchaseOrder";
 
     private static final int DEFAULT_MY_ORDERS_LIMIT = 5;
@@ -452,6 +453,10 @@ public class ProcurementTools {
             throw new IllegalStateException("submitPurchaseOrder ja foi chamada nesta requisicao");
         }
 
+        Object beneficiaryObj = ctx.get(CTX_BENEFICIARY_TEAM);
+        String beneficiaryTeam =
+                beneficiaryObj instanceof String s && !s.isBlank() ? s.trim() : null;
+
         CreateOrderRequest request =
                 new CreateOrderRequest(
                         requester,
@@ -463,7 +468,8 @@ public class ProcurementTools {
                         justification,
                         0,
                         0,
-                        BigDecimal.ZERO);
+                        BigDecimal.ZERO,
+                        beneficiaryTeam);
         OrderService.CreateOrderResult result =
                 orderService.createOrderForAgent(idempotencyKey, request, requestHash);
         return OrderResponse.from(result.order());

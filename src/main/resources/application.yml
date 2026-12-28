@@ -43,6 +43,13 @@ procurement:
     ttl: ${BUDGET_HOLD_TTL:PT24H}
     sweep-interval: ${BUDGET_HOLD_SWEEP_INTERVAL:PT5M}
     batch-size: ${BUDGET_HOLD_BATCH_SIZE:50}
+  conversation:
+    enabled: ${CONVERSATION_CLEANUP_ENABLED:true}
+    ttl: ${CONVERSATION_TTL:P30D}
+    purge-grace-period: ${CONVERSATION_PURGE_GRACE_PERIOD:P7D}
+    max-history-messages: ${CONVERSATION_MAX_HISTORY:10}
+    sweep-interval: ${CONVERSATION_SWEEP_INTERVAL:PT1H}
+    batch-size: ${CONVERSATION_CLEANUP_BATCH_SIZE:100}
 
 management:
   endpoints:

@@ -35,6 +35,6 @@ public class AgentController {
         String requester = jwtClaimExtractor.extractSubject(authentication.getToken());
         String department = jwtClaimExtractor.extractDepartment(authentication.getToken());
         return procurementAgent.handleRequest(
-                idempotencyKey, requester, department, request.message());
+                idempotencyKey, requester, department, request.message(), request.conversationId());
     }
 }

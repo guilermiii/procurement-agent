@@ -8,6 +8,8 @@ import com.portfolio.procurement.dto.AgentOrderResponse;
 import com.portfolio.procurement.dto.CatalogLookupResponse;
 import com.portfolio.procurement.dto.CreateOrderRequest;
 import com.portfolio.procurement.dto.QuickReplyOption;
+import com.portfolio.procurement.model.AgentMessage;
+import com.portfolio.procurement.model.AgentMessageRole;
 import com.portfolio.procurement.model.AgentResponseMode;
 import com.portfolio.procurement.model.CatalogItem;
 import com.portfolio.procurement.model.IdempotencyKeyRecord;
@@ -21,6 +23,7 @@ import com.portfolio.procurement.repository.InternalInventoryRepository;
 import com.portfolio.procurement.repository.PurchaseOrderRepository;
 import com.portfolio.procurement.service.AgentIntentClassifier;
 import com.portfolio.procurement.service.AuditService;
+import com.portfolio.procurement.service.ConversationService;
 import com.portfolio.procurement.service.DepartmentScopeGuard;
 import com.portfolio.procurement.service.IdempotencyService;
 import com.portfolio.procurement.service.OrderService;
@@ -29,9 +32,12 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -72,6 +78,7 @@ public final class ProcurementAgent {
     private final ObjectMapper objectMapper;
     private final AgentIntentClassifier intentClassifier;
     private final DepartmentScopeGuard departmentScopeGuard;
+    private final ConversationService conversationService;
     private final String systemPrompt;
 
     public ProcurementAgent(
@@ -175,7 +182,6 @@ public final class ProcurementAgent {
                 new DepartmentScopeGuard());
     }
 
-    @Autowired
     public ProcurementAgent(
             ChatClient.Builder chatClientBuilder,
             ProcurementTools procurementTools,
@@ -189,6 +195,37 @@ public final class ProcurementAgent {
             ObjectMapper objectMapper,
             AgentIntentClassifier intentClassifier,
             DepartmentScopeGuard departmentScopeGuard) {
+        this(
+                chatClientBuilder,
+                procurementTools,
+                costTracker,
+                auditService,
+                orderRepository,
+                idempotencyService,
+                catalogItemRepository,
+                inventoryRepository,
+                orderService,
+                objectMapper,
+                intentClassifier,
+                departmentScopeGuard,
+                null);
+    }
+
+    @Autowired
+    public ProcurementAgent(
+            ChatClient.Builder chatClientBuilder,
+            ProcurementTools procurementTools,
+            CostTracker costTracker,
+            AuditService auditService,
+            PurchaseOrderRepository orderRepository,
+            IdempotencyService idempotencyService,
+            CatalogItemRepository catalogItemRepository,
+            InternalInventoryRepository inventoryRepository,
+            OrderService orderService,
+            ObjectMapper objectMapper,
+            AgentIntentClassifier intentClassifier,
+            DepartmentScopeGuard departmentScopeGuard,
+            ConversationService conversationService) {
         this.chatClient = chatClientBuilder.build();
         this.procurementTools = procurementTools;
         this.costTracker = costTracker;
@@ -203,6 +240,7 @@ public final class ProcurementAgent {
                 intentClassifier != null ? intentClassifier : new AgentIntentClassifier();
         this.departmentScopeGuard =
                 departmentScopeGuard != null ? departmentScopeGuard : new DepartmentScopeGuard();
+        this.conversationService = conversationService;
         this.systemPrompt = loadSystemPrompt();
     }
 
@@ -213,6 +251,15 @@ public final class ProcurementAgent {
 
     public AgentOrderResponse handleRequest(
             String idempotencyKey, String requester, String department, String message) {
+        return handleRequest(idempotencyKey, requester, department, message, null);
+    }
+
+    public AgentOrderResponse handleRequest(
+            String idempotencyKey,
+            String requester,
+            String department,
+            String message,
+            UUID conversationId) {
         String effectiveDepartment =
                 department != null && !department.isBlank() ? department.trim() : "TI";
         String requestHash =
@@ -225,14 +272,32 @@ public final class ProcurementAgent {
             return replayExistingResponse(idempotencyKey, existing.get());
         }
 
+        List<AgentMessage> history = List.of();
+        if (conversationId != null && conversationService != null) {
+            history = conversationService.loadRecentHistory(conversationId, requester);
+        }
+
         AgentResponseMode intentMode = intentClassifier.classify(message);
         if (intentMode == AgentResponseMode.QUERY) {
             return handleReadOnlyQuery(
-                    idempotencyKey, requester, effectiveDepartment, message, requestHash);
+                    idempotencyKey,
+                    requester,
+                    effectiveDepartment,
+                    message,
+                    requestHash,
+                    conversationId,
+                    history);
         }
 
         return handleTransactionTurn(
-                idempotencyKey, requester, effectiveDepartment, message, requestHash, intentMode);
+                idempotencyKey,
+                requester,
+                effectiveDepartment,
+                message,
+                requestHash,
+                intentMode,
+                conversationId,
+                history);
     }
 
     private AgentOrderResponse handleReadOnlyQuery(
@@ -240,7 +305,9 @@ public final class ProcurementAgent {
             String requester,
             String effectiveDepartment,
             String message,
-            String requestHash) {
+            String requestHash,
+            UUID conversationId,
+            List<AgentMessage> history) {
         TurnContextCollector turnCollector = new TurnContextCollector();
         Map<String, Object> queryToolContext =
                 Map.of(
@@ -254,7 +321,9 @@ public final class ProcurementAgent {
                         turnCollector);
 
         String queryUserPrompt =
-                "[MODO: QUERY READ-ONLY] consulta: " + (message != null ? message : "");
+                buildHistoryPrefix(history)
+                        + "[MODO: QUERY READ-ONLY] consulta: "
+                        + (message != null ? message : "");
         ChatResponse response =
                 chatClient
                         .prompt()
@@ -277,6 +346,7 @@ public final class ProcurementAgent {
         AgentOrderResponse queryResponse =
                 new AgentOrderResponse(
                         idempotencyKey,
+                        conversationId,
                         AgentResponseMode.QUERY,
                         null,
                         null,
@@ -284,6 +354,7 @@ public final class ProcurementAgent {
                         BigDecimal.ZERO,
                         null,
                         READ_ONLY_QUERY_RULE,
+                        null,
                         content,
                         quickReplies,
                         turnCollector.catalogOptions(),
@@ -292,6 +363,10 @@ public final class ProcurementAgent {
                         promptTokens,
                         completionTokens,
                         cost);
+
+        queryResponse =
+                persistConversationTurnIfEnabled(
+                        conversationId, requester, effectiveDepartment, message, queryResponse);
 
         Optional<AgentOrderResponse> raceWinner =
                 persistIdempotencyPayloadOrReplay(idempotencyKey, requestHash, queryResponse);
@@ -325,34 +400,37 @@ public final class ProcurementAgent {
             String effectiveDepartment,
             String message,
             String requestHash,
-            AgentResponseMode intentMode) {
+            AgentResponseMode intentMode,
+            UUID conversationId,
+            List<AgentMessage> history) {
         DepartmentScopeGuard.ScopeEvaluation scopeEvaluation =
                 departmentScopeGuard.evaluate(effectiveDepartment, message);
         if (!scopeEvaluation.allowed()) {
             return handleDepartmentRejected(
-                    idempotencyKey, requester, message, requestHash, scopeEvaluation);
+                    idempotencyKey,
+                    requester,
+                    effectiveDepartment,
+                    message,
+                    requestHash,
+                    scopeEvaluation,
+                    conversationId);
         }
         String beneficiaryTeam = scopeEvaluation.beneficiaryTeam();
 
         TurnContextCollector turnCollector = new TurnContextCollector();
-        Map<String, Object> toolContext =
-                Map.of(
-                        ProcurementTools.CTX_RESPONSE_MODE,
-                        AgentResponseMode.TRANSACTION,
-                        ProcurementTools.CTX_IDEMPOTENCY_KEY,
-                        idempotencyKey,
-                        ProcurementTools.CTX_REQUESTER,
-                        requester.trim(),
-                        ProcurementTools.CTX_DEPARTMENT,
-                        effectiveDepartment,
-                        ProcurementTools.CTX_REQUEST_HASH,
-                        requestHash,
-                        ProcurementTools.CTX_SUBMITTED_GUARD,
-                        new AtomicBoolean(false),
-                        ProcurementTools.CTX_TURN_COLLECTOR,
-                        turnCollector);
+        Map<String, Object> toolContext = new HashMap<>();
+        toolContext.put(ProcurementTools.CTX_RESPONSE_MODE, AgentResponseMode.TRANSACTION);
+        toolContext.put(ProcurementTools.CTX_IDEMPOTENCY_KEY, idempotencyKey);
+        toolContext.put(ProcurementTools.CTX_REQUESTER, requester.trim());
+        toolContext.put(ProcurementTools.CTX_DEPARTMENT, effectiveDepartment);
+        toolContext.put(ProcurementTools.CTX_REQUEST_HASH, requestHash);
+        toolContext.put(ProcurementTools.CTX_SUBMITTED_GUARD, new AtomicBoolean(false));
+        toolContext.put(ProcurementTools.CTX_TURN_COLLECTOR, turnCollector);
+        if (beneficiaryTeam != null && !beneficiaryTeam.isBlank()) {
+            toolContext.put(ProcurementTools.CTX_BENEFICIARY_TEAM, beneficiaryTeam);
+        }
 
-        String userPrompt = "pedido: " + message;
+        String userPrompt = buildHistoryPrefix(history) + "pedido: " + message;
 
         ChatResponse response =
                 chatClient
@@ -381,7 +459,12 @@ public final class ProcurementAgent {
                 && !message.isBlank()) {
             createdOrder =
                     tryDeterministicFallbacks(
-                            idempotencyKey, requester, effectiveDepartment, message, requestHash);
+                            idempotencyKey,
+                            requester,
+                            effectiveDepartment,
+                            message,
+                            requestHash,
+                            beneficiaryTeam);
         }
 
         if (createdOrder.isPresent()) {
@@ -389,9 +472,12 @@ public final class ProcurementAgent {
             List<QuickReplyOption> quickReplies =
                     buildDeterministicQuickReplies(
                             AgentResponseMode.TRANSACTION, po.getStatus(), turnCollector);
+            String resolvedBeneficiary =
+                    po.getBeneficiaryTeam() != null ? po.getBeneficiaryTeam() : beneficiaryTeam;
             AgentOrderResponse agentResponse =
                     new AgentOrderResponse(
                             idempotencyKey,
+                            conversationId,
                             AgentResponseMode.TRANSACTION,
                             po.getId(),
                             po.getStatus(),
@@ -399,7 +485,7 @@ public final class ProcurementAgent {
                             po.getTotalAmount(),
                             po.getRequiredApproverRole(),
                             po.getRuleTriggered(),
-                            beneficiaryTeam,
+                            resolvedBeneficiary,
                             po.getRejectionReason() != null ? po.getRejectionReason() : content,
                             quickReplies,
                             turnCollector.catalogOptions(),
@@ -408,6 +494,10 @@ public final class ProcurementAgent {
                             promptTokens,
                             completionTokens,
                             cost);
+
+            agentResponse =
+                    persistConversationTurnIfEnabled(
+                            conversationId, requester, effectiveDepartment, message, agentResponse);
 
             auditService.record(
                     po.getId(),
@@ -448,6 +538,7 @@ public final class ProcurementAgent {
         AgentOrderResponse clarifyResponse =
                 new AgentOrderResponse(
                         idempotencyKey,
+                        conversationId,
                         resolvedMode,
                         null,
                         fallbackStatus,
@@ -464,6 +555,10 @@ public final class ProcurementAgent {
                         promptTokens,
                         completionTokens,
                         cost);
+
+        clarifyResponse =
+                persistConversationTurnIfEnabled(
+                        conversationId, requester, effectiveDepartment, message, clarifyResponse);
 
         Optional<AgentOrderResponse> raceWinner =
                 persistIdempotencyPayloadOrReplay(idempotencyKey, requestHash, clarifyResponse);
@@ -496,9 +591,11 @@ public final class ProcurementAgent {
     private AgentOrderResponse handleDepartmentRejected(
             String idempotencyKey,
             String requester,
+            String effectiveDepartment,
             String message,
             String requestHash,
-            DepartmentScopeGuard.ScopeEvaluation scopeEvaluation) {
+            DepartmentScopeGuard.ScopeEvaluation scopeEvaluation,
+            UUID conversationId) {
         String blockedDepartment = scopeEvaluation.blockedDepartment();
         String reason = scopeEvaluation.rejectionReason();
         String safeItemHint = buildSafeItemHint(message);
@@ -526,32 +623,37 @@ public final class ProcurementAgent {
                     sanitizeForLog(idempotencyKey),
                     sanitizeForLog(blockedDepartment),
                     po.getId());
-            return new AgentOrderResponse(
-                    idempotencyKey,
-                    AgentResponseMode.TRANSACTION,
-                    po.getId(),
-                    po.getStatus(),
-                    po.getExpenseType(),
-                    po.getTotalAmount(),
-                    po.getRequiredApproverRole(),
-                    po.getRuleTriggered(),
-                    null,
-                    po.getRejectionReason() != null ? po.getRejectionReason() : reason,
-                    buildDeterministicQuickReplies(
+            AgentOrderResponse rejected =
+                    new AgentOrderResponse(
+                            idempotencyKey,
+                            conversationId,
                             AgentResponseMode.TRANSACTION,
-                            OrderStatus.REJECTED,
-                            new TurnContextCollector()),
-                    List.of(),
-                    List.of(),
-                    List.of(),
-                    0,
-                    0,
-                    BigDecimal.ZERO);
+                            po.getId(),
+                            po.getStatus(),
+                            po.getExpenseType(),
+                            po.getTotalAmount(),
+                            po.getRequiredApproverRole(),
+                            po.getRuleTriggered(),
+                            null,
+                            po.getRejectionReason() != null ? po.getRejectionReason() : reason,
+                            buildDeterministicQuickReplies(
+                                    AgentResponseMode.TRANSACTION,
+                                    OrderStatus.REJECTED,
+                                    new TurnContextCollector()),
+                            List.of(),
+                            List.of(),
+                            List.of(),
+                            0,
+                            0,
+                            BigDecimal.ZERO);
+            return persistConversationTurnIfEnabled(
+                    conversationId, requester, effectiveDepartment, message, rejected);
         }
 
         AgentOrderResponse rejectedResponse =
                 new AgentOrderResponse(
                         idempotencyKey,
+                        conversationId,
                         AgentResponseMode.TRANSACTION,
                         null,
                         OrderStatus.REJECTED,
@@ -571,6 +673,9 @@ public final class ProcurementAgent {
                         0,
                         0,
                         BigDecimal.ZERO);
+        rejectedResponse =
+                persistConversationTurnIfEnabled(
+                        conversationId, requester, effectiveDepartment, message, rejectedResponse);
         Optional<AgentOrderResponse> raceWinner =
                 persistIdempotencyPayloadOrReplay(idempotencyKey, requestHash, rejectedResponse);
         if (raceWinner.isPresent()) {
@@ -604,7 +709,8 @@ public final class ProcurementAgent {
             String requester,
             String effectiveDepartment,
             String message,
-            String requestHash) {
+            String requestHash,
+            String beneficiaryTeam) {
         List<CatalogItem> allCatalogItems = catalogItemRepository.findAll();
         Optional<CatalogItem> unsanctionedItem =
                 allCatalogItems.stream()
@@ -628,7 +734,8 @@ public final class ProcurementAgent {
                             null,
                             null,
                             null,
-                            null);
+                            null,
+                            beneficiaryTeam);
             PurchaseOrder po =
                     orderService.createOrder(idempotencyKey, fallbackOrder, requestHash).order();
             log.info(
@@ -666,7 +773,8 @@ public final class ProcurementAgent {
                                     null,
                                     null,
                                     null,
-                                    null);
+                                    null,
+                                    beneficiaryTeam);
                     PurchaseOrder po =
                             orderService
                                     .createOrder(idempotencyKey, fallbackOrder, requestHash)
@@ -869,6 +977,83 @@ public final class ProcurementAgent {
                         "(?<!\\p{L})" + Pattern.quote(cleanItem) + "(?!\\p{L})",
                         Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
         return pattern.matcher(message).find();
+    }
+
+    private AgentOrderResponse persistConversationTurnIfEnabled(
+            UUID existingConversationId,
+            String requester,
+            String department,
+            String userMessage,
+            AgentOrderResponse response) {
+        if (conversationService == null) {
+            return response;
+        }
+        String structuredPayload = buildStructuredPayloadJson(response);
+        UUID savedConversationId =
+                conversationService.recordTurn(
+                        existingConversationId,
+                        requester,
+                        department,
+                        response.idempotencyKey(),
+                        userMessage,
+                        response.justification(),
+                        response.responseMode(),
+                        response.purchaseOrderId(),
+                        structuredPayload,
+                        response.promptTokens(),
+                        response.completionTokens(),
+                        response.estimatedCostUsd());
+        return response.withConversationId(savedConversationId);
+    }
+
+    private String buildStructuredPayloadJson(AgentOrderResponse response) {
+        boolean hasCards =
+                !response.quickReplies().isEmpty()
+                        || !response.catalogOptions().isEmpty()
+                        || !response.orderSummaries().isEmpty()
+                        || !response.budgetSummaries().isEmpty()
+                        || response.beneficiaryTeam() != null;
+        if (!hasCards) {
+            return null;
+        }
+        try {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            if (response.beneficiaryTeam() != null) {
+                payload.put("beneficiaryTeam", response.beneficiaryTeam());
+            }
+            if (!response.quickReplies().isEmpty()) {
+                payload.put("quickReplies", response.quickReplies());
+            }
+            if (!response.catalogOptions().isEmpty()) {
+                payload.put("catalogOptions", response.catalogOptions());
+            }
+            if (!response.orderSummaries().isEmpty()) {
+                payload.put("orderSummaries", response.orderSummaries());
+            }
+            if (!response.budgetSummaries().isEmpty()) {
+                payload.put("budgetSummaries", response.budgetSummaries());
+            }
+            return objectMapper.writeValueAsString(payload);
+        } catch (JsonProcessingException e) {
+            log.warn(
+                    "Falha ao serializar structured_payload para key={}",
+                    sanitizeForLog(response.idempotencyKey()),
+                    e);
+            return null;
+        }
+    }
+
+    private static String buildHistoryPrefix(List<AgentMessage> history) {
+        if (history == null || history.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder("[HISTÓRICO RECENTE DA CONVERSA]\n");
+        for (AgentMessage msg : history) {
+            String roleLabel = msg.getRole() == AgentMessageRole.USER ? "Usuário" : "Assistente";
+            sb.append(roleLabel).append(": ").append(msg.getContent()).append('\n');
+        }
+        sb.append("[MENSAGEM ATUAL]\n");
+        return sb.toString();
     }
 
     private static String sanitizeForLog(String value) {

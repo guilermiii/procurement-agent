@@ -476,6 +476,7 @@ public class OrderService {
                         decision.reason(),
                         now);
         order.setRequiredApproverRole(decision.requiredApproverRole());
+        order.setBeneficiaryTeam(request.beneficiaryTeam());
 
         if (decision.status() == OrderStatus.APPROVED) {
             budget.debitAuto(totalAmount);
@@ -588,6 +589,7 @@ public class OrderService {
                         ruleTriggered,
                         reason,
                         now);
+        order.setBeneficiaryTeam(request.beneficiaryTeam());
 
         PurchaseOrder saved = orderRepository.save(order);
         try {

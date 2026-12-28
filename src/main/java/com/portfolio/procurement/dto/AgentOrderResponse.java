@@ -10,10 +10,12 @@ import com.portfolio.procurement.model.ExpenseType;
 import com.portfolio.procurement.model.OrderStatus;
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.UUID;
 
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record AgentOrderResponse(
         String idempotencyKey,
+        UUID conversationId,
         AgentResponseMode responseMode,
         Long purchaseOrderId,
         OrderStatus status,
@@ -34,6 +36,7 @@ public record AgentOrderResponse(
     @JsonCreator
     public AgentOrderResponse(
             @JsonProperty("idempotencyKey") String idempotencyKey,
+            @JsonProperty("conversationId") UUID conversationId,
             @JsonProperty("responseMode") AgentResponseMode responseMode,
             @JsonProperty("purchaseOrderId") Long purchaseOrderId,
             @JsonProperty("status") OrderStatus status,
@@ -51,6 +54,7 @@ public record AgentOrderResponse(
             @JsonProperty("completionTokens") int completionTokens,
             @JsonProperty("estimatedCostUsd") BigDecimal estimatedCostUsd) {
         this.idempotencyKey = idempotencyKey;
+        this.conversationId = conversationId;
         this.responseMode =
                 responseMode != null
                         ? responseMode
@@ -81,6 +85,7 @@ public record AgentOrderResponse(
             BigDecimal totalAmount,
             ApproverRole requiredApproverRole,
             String ruleTriggered,
+            String beneficiaryTeam,
             String justification,
             List<QuickReplyOption> quickReplies,
             List<CatalogLookupResponse> catalogOptions,
@@ -91,6 +96,45 @@ public record AgentOrderResponse(
             BigDecimal estimatedCostUsd) {
         this(
                 idempotencyKey,
+                null,
+                responseMode,
+                purchaseOrderId,
+                status,
+                expenseType,
+                totalAmount,
+                requiredApproverRole,
+                ruleTriggered,
+                beneficiaryTeam,
+                justification,
+                quickReplies,
+                catalogOptions,
+                orderSummaries,
+                budgetSummaries,
+                promptTokens,
+                completionTokens,
+                estimatedCostUsd);
+    }
+
+    public AgentOrderResponse(
+            String idempotencyKey,
+            AgentResponseMode responseMode,
+            Long purchaseOrderId,
+            OrderStatus status,
+            ExpenseType expenseType,
+            BigDecimal totalAmount,
+            ApproverRole requiredApproverRole,
+            String ruleTriggered,
+            String justification,
+            List<QuickReplyOption> quickReplies,
+            List<CatalogLookupResponse> catalogOptions,
+            List<ProcurementTools.OrderSummary> orderSummaries,
+            List<ProcurementTools.BudgetSummary> budgetSummaries,
+            int promptTokens,
+            int completionTokens,
+            BigDecimal estimatedCostUsd) {
+        this(
+                idempotencyKey,
+                null,
                 responseMode,
                 purchaseOrderId,
                 status,
@@ -123,6 +167,7 @@ public record AgentOrderResponse(
             BigDecimal estimatedCostUsd) {
         this(
                 idempotencyKey,
+                null,
                 inferResponseMode(purchaseOrderId, status, ruleTriggered),
                 purchaseOrderId,
                 status,
@@ -136,6 +181,28 @@ public record AgentOrderResponse(
                 List.of(),
                 List.of(),
                 List.of(),
+                promptTokens,
+                completionTokens,
+                estimatedCostUsd);
+    }
+
+    public AgentOrderResponse withConversationId(UUID newConversationId) {
+        return new AgentOrderResponse(
+                idempotencyKey,
+                newConversationId,
+                responseMode,
+                purchaseOrderId,
+                status,
+                expenseType,
+                totalAmount,
+                requiredApproverRole,
+                ruleTriggered,
+                beneficiaryTeam,
+                justification,
+                quickReplies,
+                catalogOptions,
+                orderSummaries,
+                budgetSummaries,
                 promptTokens,
                 completionTokens,
                 estimatedCostUsd);
