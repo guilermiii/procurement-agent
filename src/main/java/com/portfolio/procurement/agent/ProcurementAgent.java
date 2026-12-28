@@ -263,7 +263,11 @@ public final class ProcurementAgent {
         String effectiveDepartment =
                 department != null && !department.isBlank() ? department.trim() : "TI";
         String requestHash =
-                idempotencyService.computeAgentHash(requester, effectiveDepartment, message);
+                conversationId == null
+                        ? idempotencyService.computeAgentHash(
+                                requester, effectiveDepartment, message)
+                        : idempotencyService.computeAgentHash(
+                                requester, effectiveDepartment, message, conversationId);
 
         // Idempotencia na entrada (fora de @Transactional): evita gasto duplicado de tokens
         Optional<IdempotencyKeyRecord> existing =
@@ -272,32 +276,42 @@ public final class ProcurementAgent {
             return replayExistingResponse(idempotencyKey, existing.get());
         }
 
-        List<AgentMessage> history = List.of();
+        boolean lockAcquired = false;
         if (conversationId != null && conversationService != null) {
-            history = conversationService.loadRecentHistory(conversationId, requester);
+            lockAcquired = conversationService.tryAcquireTurnLock(conversationId, idempotencyKey);
         }
+        try {
+            List<AgentMessage> history = List.of();
+            if (conversationId != null && conversationService != null) {
+                history = conversationService.loadRecentHistory(conversationId, requester);
+            }
 
-        AgentResponseMode intentMode = intentClassifier.classify(message);
-        if (intentMode == AgentResponseMode.QUERY) {
-            return handleReadOnlyQuery(
+            AgentResponseMode intentMode = intentClassifier.classify(message);
+            if (intentMode == AgentResponseMode.QUERY) {
+                return handleReadOnlyQuery(
+                        idempotencyKey,
+                        requester,
+                        effectiveDepartment,
+                        message,
+                        requestHash,
+                        conversationId,
+                        history);
+            }
+
+            return handleTransactionTurn(
                     idempotencyKey,
                     requester,
                     effectiveDepartment,
                     message,
                     requestHash,
+                    intentMode,
                     conversationId,
                     history);
+        } finally {
+            if (lockAcquired) {
+                conversationService.releaseTurnLock(conversationId, idempotencyKey);
+            }
         }
-
-        return handleTransactionTurn(
-                idempotencyKey,
-                requester,
-                effectiveDepartment,
-                message,
-                requestHash,
-                intentMode,
-                conversationId,
-                history);
     }
 
     private AgentOrderResponse handleReadOnlyQuery(
@@ -499,6 +513,9 @@ public final class ProcurementAgent {
                     persistConversationTurnIfEnabled(
                             conversationId, requester, effectiveDepartment, message, agentResponse);
 
+            persistIdempotencyPayloadOrReplay(
+                    idempotencyKey, requestHash, po.getId(), agentResponse);
+
             auditService.record(
                     po.getId(),
                     requester.trim(),
@@ -646,8 +663,11 @@ public final class ProcurementAgent {
                             0,
                             0,
                             BigDecimal.ZERO);
-            return persistConversationTurnIfEnabled(
-                    conversationId, requester, effectiveDepartment, message, rejected);
+            rejected =
+                    persistConversationTurnIfEnabled(
+                            conversationId, requester, effectiveDepartment, message, rejected);
+            persistIdempotencyPayloadOrReplay(idempotencyKey, requestHash, po.getId(), rejected);
+            return rejected;
         }
 
         AgentOrderResponse rejectedResponse =
@@ -883,9 +903,17 @@ public final class ProcurementAgent {
 
     private Optional<AgentOrderResponse> persistIdempotencyPayloadOrReplay(
             String idempotencyKey, String requestHash, AgentOrderResponse responseToSave) {
+        return persistIdempotencyPayloadOrReplay(idempotencyKey, requestHash, null, responseToSave);
+    }
+
+    private Optional<AgentOrderResponse> persistIdempotencyPayloadOrReplay(
+            String idempotencyKey,
+            String requestHash,
+            Long purchaseOrderId,
+            AgentOrderResponse responseToSave) {
         try {
             String payload = objectMapper.writeValueAsString(responseToSave);
-            idempotencyService.save(idempotencyKey, requestHash, null, 200, payload);
+            idempotencyService.save(idempotencyKey, requestHash, purchaseOrderId, 200, payload);
             return Optional.empty();
         } catch (DataIntegrityViolationException e) {
             Optional<IdempotencyKeyRecord> winner =
@@ -1062,12 +1090,31 @@ public final class ProcurementAgent {
 
     private AgentOrderResponse replayExistingResponse(
             String idempotencyKey, IdempotencyKeyRecord record) {
+        AgentOrderResponse saved = null;
+        if (record.getResponsePayload() != null) {
+            try {
+                saved =
+                        objectMapper.readValue(
+                                record.getResponsePayload(), AgentOrderResponse.class);
+            } catch (JsonProcessingException e) {
+                log.warn(
+                        "Falha ao desserializar replay idempotente para key={}",
+                        sanitizeForLog(idempotencyKey),
+                        e);
+            }
+        }
         if (record.getPurchaseOrderId() != null) {
             Optional<PurchaseOrder> poOpt = orderRepository.findById(record.getPurchaseOrderId());
             if (poOpt.isPresent()) {
                 PurchaseOrder po = poOpt.get();
+                UUID savedConvId = saved != null ? saved.conversationId() : null;
+                String savedBeneficiary =
+                        po.getBeneficiaryTeam() != null
+                                ? po.getBeneficiaryTeam()
+                                : (saved != null ? saved.beneficiaryTeam() : null);
                 return new AgentOrderResponse(
                         idempotencyKey,
+                        savedConvId,
                         AgentResponseMode.TRANSACTION,
                         po.getId(),
                         po.getStatus(),
@@ -1075,47 +1122,39 @@ public final class ProcurementAgent {
                         po.getTotalAmount(),
                         po.getRequiredApproverRole(),
                         po.getRuleTriggered(),
+                        savedBeneficiary,
                         po.getRejectionReason() != null
                                 ? po.getRejectionReason()
-                                : "Replay idempotente",
-                        List.of(),
-                        List.of(),
-                        List.of(),
-                        List.of(),
+                                : (saved != null ? saved.justification() : "Replay idempotente"),
+                        saved != null ? saved.quickReplies() : List.of(),
+                        saved != null ? saved.catalogOptions() : List.of(),
+                        saved != null ? saved.orderSummaries() : List.of(),
+                        saved != null ? saved.budgetSummaries() : List.of(),
                         0,
                         0,
                         BigDecimal.ZERO);
             }
         }
-        if (record.getResponsePayload() != null) {
-            try {
-                AgentOrderResponse saved =
-                        objectMapper.readValue(
-                                record.getResponsePayload(), AgentOrderResponse.class);
-                return new AgentOrderResponse(
-                        saved.idempotencyKey(),
-                        saved.responseMode(),
-                        saved.purchaseOrderId(),
-                        saved.status(),
-                        saved.expenseType(),
-                        saved.totalAmount(),
-                        saved.requiredApproverRole(),
-                        saved.ruleTriggered(),
-                        saved.beneficiaryTeam(),
-                        saved.justification(),
-                        saved.quickReplies(),
-                        saved.catalogOptions(),
-                        saved.orderSummaries(),
-                        saved.budgetSummaries(),
-                        0,
-                        0,
-                        BigDecimal.ZERO);
-            } catch (JsonProcessingException e) {
-                log.warn(
-                        "Falha ao desserializar replay idempotente para key={}",
-                        sanitizeForLog(idempotencyKey),
-                        e);
-            }
+        if (saved != null) {
+            return new AgentOrderResponse(
+                    saved.idempotencyKey(),
+                    saved.conversationId(),
+                    saved.responseMode(),
+                    saved.purchaseOrderId(),
+                    saved.status(),
+                    saved.expenseType(),
+                    saved.totalAmount(),
+                    saved.requiredApproverRole(),
+                    saved.ruleTriggered(),
+                    saved.beneficiaryTeam(),
+                    saved.justification(),
+                    saved.quickReplies(),
+                    saved.catalogOptions(),
+                    saved.orderSummaries(),
+                    saved.budgetSummaries(),
+                    0,
+                    0,
+                    BigDecimal.ZERO);
         }
         return new AgentOrderResponse(
                 idempotencyKey,

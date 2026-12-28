@@ -17,12 +17,21 @@ import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 public class ConversationService {
@@ -30,12 +39,19 @@ public class ConversationService {
     public static final int DEFAULT_MAX_HISTORY_MESSAGES = 10;
     public static final int DEFAULT_LIST_LIMIT = 20;
     public static final int MAX_LIST_LIMIT = 100;
+    public static final String RULE_CONVERSATION_EXPIRED = "CONVERSATION_EXPIRED";
+    public static final String RULE_CONVERSATION_TURN_IN_PROGRESS = "CONVERSATION_TURN_IN_PROGRESS";
+
+    private static final Logger log = LoggerFactory.getLogger(ConversationService.class);
 
     private final AgentConversationRepository conversationRepository;
     private final AgentMessageRepository messageRepository;
     private final Clock clock;
     private final Duration conversationTtl;
     private final int maxHistoryMessages;
+    private final TransactionTemplate writeTxTemplate;
+    private final TransactionTemplate readTxTemplate;
+    private final ConcurrentMap<UUID, String> activeTurnLocks = new ConcurrentHashMap<>();
 
     public ConversationService(
             AgentConversationRepository conversationRepository,
@@ -46,7 +62,23 @@ public class ConversationService {
                 messageRepository,
                 clock,
                 Duration.ofDays(30),
-                DEFAULT_MAX_HISTORY_MESSAGES);
+                DEFAULT_MAX_HISTORY_MESSAGES,
+                null);
+    }
+
+    public ConversationService(
+            AgentConversationRepository conversationRepository,
+            AgentMessageRepository messageRepository,
+            Clock clock,
+            Duration conversationTtl,
+            int maxHistoryMessages) {
+        this(
+                conversationRepository,
+                messageRepository,
+                clock,
+                conversationTtl,
+                maxHistoryMessages,
+                null);
     }
 
     @Autowired
@@ -55,13 +87,52 @@ public class ConversationService {
             AgentMessageRepository messageRepository,
             Clock clock,
             @Value("${procurement.conversation.ttl:P30D}") Duration conversationTtl,
-            @Value("${procurement.conversation.max-history-messages:10}") int maxHistoryMessages) {
+            @Value("${procurement.conversation.max-history-messages:10}") int maxHistoryMessages,
+            PlatformTransactionManager transactionManager) {
         this.conversationRepository = conversationRepository;
         this.messageRepository = messageRepository;
         this.clock = clock;
         this.conversationTtl = conversationTtl != null ? conversationTtl : Duration.ofDays(30);
         this.maxHistoryMessages =
                 maxHistoryMessages > 0 ? maxHistoryMessages : DEFAULT_MAX_HISTORY_MESSAGES;
+        if (transactionManager != null) {
+            TransactionTemplate write = new TransactionTemplate(transactionManager);
+            write.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            this.writeTxTemplate = write;
+
+            TransactionTemplate read = new TransactionTemplate(transactionManager);
+            read.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            read.setReadOnly(true);
+            this.readTxTemplate = read;
+        } else {
+            this.writeTxTemplate = null;
+            this.readTxTemplate = null;
+        }
+    }
+
+    public boolean tryAcquireTurnLock(UUID conversationId, String idempotencyKey) {
+        if (conversationId == null || idempotencyKey == null || idempotencyKey.isBlank()) {
+            return false;
+        }
+        String existing = activeTurnLocks.putIfAbsent(conversationId, idempotencyKey);
+        if (existing == null) {
+            return true;
+        }
+        if (existing.equals(idempotencyKey)) {
+            return false;
+        }
+        throw new ConflictException(
+                "Ja existe um turno em andamento para esta conversa ("
+                        + RULE_CONVERSATION_TURN_IN_PROGRESS
+                        + ")",
+                RULE_CONVERSATION_TURN_IN_PROGRESS);
+    }
+
+    public void releaseTurnLock(UUID conversationId, String idempotencyKey) {
+        if (conversationId == null || idempotencyKey == null) {
+            return;
+        }
+        activeTurnLocks.remove(conversationId, idempotencyKey);
     }
 
     @Transactional(readOnly = true)
@@ -69,7 +140,8 @@ public class ConversationService {
         if (conversationId == null) {
             return List.of();
         }
-        requireOwnedConversation(conversationId, ownerSub);
+        AgentConversation conversation = requireOwnedConversation(conversationId, ownerSub);
+        ensureNotExpired(conversation, OffsetDateTime.now(clock));
         List<AgentMessage> desc =
                 messageRepository.findByConversationIdOrderByCreatedAtDescIdDesc(
                         conversationId, PageRequest.of(0, maxHistoryMessages));
@@ -81,8 +153,49 @@ public class ConversationService {
         return chronological;
     }
 
-    @Transactional
     public UUID recordTurn(
+            UUID existingConversationId,
+            String ownerSub,
+            String department,
+            String idempotencyKey,
+            String userContent,
+            String assistantContent,
+            AgentResponseMode responseMode,
+            Long purchaseOrderId,
+            String structuredPayload,
+            int promptTokens,
+            int completionTokens,
+            BigDecimal estimatedCostUsd) {
+        try {
+            return executeWrite(
+                    () ->
+                            persistTurnInTransaction(
+                                    existingConversationId,
+                                    ownerSub,
+                                    department,
+                                    idempotencyKey,
+                                    userContent,
+                                    assistantContent,
+                                    responseMode,
+                                    purchaseOrderId,
+                                    structuredPayload,
+                                    promptTokens,
+                                    completionTokens,
+                                    estimatedCostUsd));
+        } catch (DataIntegrityViolationException e) {
+            Optional<UUID> existing = findConversationIdByIdempotencyKey(idempotencyKey);
+            if (existing.isPresent()) {
+                log.info(
+                        "Concurrent duplicate turn resolved without 25P02 idempotencyKey={} conversationId={}",
+                        sanitizeForLog(idempotencyKey),
+                        existing.get());
+                return existing.get();
+            }
+            throw e;
+        }
+    }
+
+    private UUID persistTurnInTransaction(
             UUID existingConversationId,
             String ownerSub,
             String department,
@@ -110,11 +223,13 @@ public class ConversationService {
                             AgentConversationStatus.ACTIVE,
                             now.plus(conversationTtl),
                             now);
-            conversation = conversationRepository.save(conversation);
+            conversation = conversationRepository.saveAndFlush(conversation);
         } else {
-            conversation = requireOwnedConversation(existingConversationId, normalizedOwner);
+            conversation =
+                    requireOwnedConversationForUpdate(existingConversationId, normalizedOwner);
+            ensureNotExpired(conversation, now);
             conversation.touch(now);
-            conversationRepository.save(conversation);
+            conversationRepository.saveAndFlush(conversation);
         }
 
         UUID conversationId = conversation.getId();
@@ -144,9 +259,48 @@ public class ConversationService {
                         completionTokens,
                         estimatedCostUsd,
                         now);
-        messageRepository.save(userMessage);
-        messageRepository.save(assistantMessage);
+        messageRepository.saveAndFlush(userMessage);
+        messageRepository.saveAndFlush(assistantMessage);
         return conversationId;
+    }
+
+    private Optional<UUID> findConversationIdByIdempotencyKey(String idempotencyKey) {
+        if (idempotencyKey == null || idempotencyKey.isBlank()) {
+            return Optional.empty();
+        }
+        return executeRead(
+                () ->
+                        messageRepository
+                                .findFirstByIdempotencyKeyAndRole(
+                                        idempotencyKey, AgentMessageRole.USER)
+                                .map(AgentMessage::getConversationId));
+    }
+
+    private <T> T executeWrite(java.util.function.Supplier<T> action) {
+        if (writeTxTemplate == null) {
+            return action.get();
+        }
+        return writeTxTemplate.execute(status -> action.get());
+    }
+
+    private <T> T executeRead(java.util.function.Supplier<T> action) {
+        if (readTxTemplate == null) {
+            return action.get();
+        }
+        return readTxTemplate.execute(status -> action.get());
+    }
+
+    private static void ensureNotExpired(AgentConversation conversation, OffsetDateTime now) {
+        if (conversation.getStatus() == AgentConversationStatus.EXPIRED
+                || !conversation.getExpiresAt().isAfter(now)) {
+            throw new ConflictException(
+                    "Conversa expirada (" + RULE_CONVERSATION_EXPIRED + ")",
+                    RULE_CONVERSATION_EXPIRED);
+        }
+    }
+
+    private static String sanitizeForLog(String value) {
+        return value == null ? "null" : value.replace('\r', '_').replace('\n', '_');
     }
 
     @Transactional(readOnly = true)
@@ -178,6 +332,16 @@ public class ConversationService {
         }
         return conversationRepository
                 .findByIdAndOwnerSubNormalized(conversationId, ownerSub.trim())
+                .orElseThrow(() -> new ResourceNotFoundException("Conversa nao encontrada"));
+    }
+
+    private AgentConversation requireOwnedConversationForUpdate(
+            UUID conversationId, String ownerSub) {
+        if (conversationId == null || ownerSub == null || ownerSub.isBlank()) {
+            throw new ResourceNotFoundException("Conversa nao encontrada");
+        }
+        return conversationRepository
+                .findByIdAndOwnerSubNormalizedForUpdate(conversationId, ownerSub.trim())
                 .orElseThrow(() -> new ResourceNotFoundException("Conversa nao encontrada"));
     }
 

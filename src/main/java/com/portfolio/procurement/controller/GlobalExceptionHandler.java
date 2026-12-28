@@ -22,7 +22,12 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler({ConflictException.class, DataIntegrityViolationException.class})
     public ProblemDetail handleConflict(Exception ex) {
-        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
+        ProblemDetail detail =
+                ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
+        if (ex instanceof ConflictException conflict && conflict.getRuleTriggered() != null) {
+            detail.setProperty("ruleTriggered", conflict.getRuleTriggered());
+        }
+        return detail;
     }
 
     @ExceptionHandler(UnprocessableEntityException.class)

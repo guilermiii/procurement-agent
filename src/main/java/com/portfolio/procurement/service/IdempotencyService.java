@@ -9,6 +9,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -46,7 +47,7 @@ public class IdempotencyService {
             Long purchaseOrderId,
             int responseStatus,
             String responsePayload) {
-        return idempotencyKeyRepository.save(
+        return idempotencyKeyRepository.saveAndFlush(
                 new IdempotencyKeyRecord(
                         key, requestHash, purchaseOrderId, responseStatus, responsePayload));
     }
@@ -66,21 +67,38 @@ public class IdempotencyService {
     }
 
     public String computeAgentHash(String requester, String message) {
-        return computeAgentHash(requester, PolicyService.ALLOWED_DEPARTMENT, message);
+        return computeAgentHash(requester, PolicyService.ALLOWED_DEPARTMENT, message, null);
     }
 
     public String computeAgentHash(String requester, String department, String message) {
+        return computeAgentHash(requester, department, message, null);
+    }
+
+    public String computeAgentHash(
+            String requester, String department, String message, UUID conversationId) {
         String normalizedDept =
                 department != null && !department.isBlank()
                         ? department.trim().toUpperCase()
                         : PolicyService.ALLOWED_DEPARTMENT;
-        String canonical =
-                String.join(
-                        "|",
-                        "AGENT",
-                        requester.trim().toLowerCase(),
-                        normalizedDept,
-                        message.trim());
+        String canonical;
+        if (conversationId == null) {
+            canonical =
+                    String.join(
+                            "|",
+                            "AGENT",
+                            requester.trim().toLowerCase(),
+                            normalizedDept,
+                            message.trim());
+        } else {
+            canonical =
+                    String.join(
+                            "|",
+                            "AGENT_CONV",
+                            requester.trim().toLowerCase(),
+                            normalizedDept,
+                            conversationId.toString(),
+                            message.trim());
+        }
         return sha256(canonical);
     }
 
