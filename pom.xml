@@ -150,7 +150,7 @@
                     <argLine>@{argLine} -Dnet.bytebuddy.experimental=true</argLine>
                 </configuration>
             </plugin>
-            <!-- Spotless: formatting check on verify, auto-fix via mvn spotless:apply -->
+            <!-- Spotless: fail-fast formatting check on validate, auto-fix via mvn spotless:apply -->
             <plugin>
                 <groupId>com.diffplug.spotless</groupId>
                 <artifactId>spotless-maven-plugin</artifactId>
@@ -169,7 +169,7 @@
                 <executions>
                     <execution>
                         <id>spotless-check</id>
-                        <phase>verify</phase>
+                        <phase>validate</phase>
                         <goals>
                             <goal>check</goal>
                         </goals>
