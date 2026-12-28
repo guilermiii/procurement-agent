@@ -1,0 +1,138 @@
+package com.portfolio.procurement.service;
+
+import java.text.Normalizer;
+import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.regex.Pattern;
+import org.springframework.stereotype.Service;
+
+@Service
+public class DepartmentScopeGuard {
+
+    public static final int MAX_BENEFICIARY_TEAM_LENGTH = 100;
+
+    private static final Pattern COMBINING_MARKS = Pattern.compile("\\p{M}+");
+    private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+    private static final Pattern CONTROL_CHARS = Pattern.compile("[\\r\\n\\t\\p{Cntrl}]+");
+
+    private static final List<String> EXTERNAL_DEPARTMENTS =
+            List.of(
+                    "diretoria financeira",
+                    "recursos humanos",
+                    "financeiro",
+                    "contabilidade",
+                    "juridico",
+                    "marketing",
+                    "comercial",
+                    "compras",
+                    "vendas",
+                    "rh");
+
+    private static final List<String> IT_SUBTEAMS =
+            List.of(
+                    "infraestrutura",
+                    "engenharia",
+                    "plataforma",
+                    "seguranca",
+                    "suporte",
+                    "produto",
+                    "devops",
+                    "dados",
+                    "infra",
+                    "sre",
+                    "qa");
+
+    private static final List<NamedPattern> EXTERNAL_DEPARTMENT_PATTERNS =
+            EXTERNAL_DEPARTMENTS.stream().map(DepartmentScopeGuard::compileWordPattern).toList();
+
+    private static final List<NamedPattern> IT_SUBTEAM_PATTERNS =
+            IT_SUBTEAMS.stream().map(DepartmentScopeGuard::compileWordPattern).toList();
+
+    private record NamedPattern(String name, Pattern pattern) {}
+
+    public record ScopeEvaluation(
+            boolean allowed,
+            String blockedDepartment,
+            String beneficiaryTeam,
+            String rejectionReason) {}
+
+    public ScopeEvaluation evaluate(String jwtDepartment, String message) {
+        String effectiveDepartment =
+                jwtDepartment != null && !jwtDepartment.isBlank() ? jwtDepartment.trim() : "";
+
+        if (!PolicyService.ALLOWED_DEPARTMENT.equalsIgnoreCase(effectiveDepartment)) {
+            String blocked = effectiveDepartment.isEmpty() ? "DESCONHECIDO" : effectiveDepartment;
+            return new ScopeEvaluation(
+                    false,
+                    blocked,
+                    null,
+                    "Apenas o departamento TI e permitido; departamento autenticado '"
+                            + blocked
+                            + "' nao possui escopo de compras.");
+        }
+
+        if (message == null || message.isBlank()) {
+            return new ScopeEvaluation(true, null, null, null);
+        }
+
+        String normalized = normalize(message);
+
+        Optional<String> externalDept = findFirstMatch(normalized, EXTERNAL_DEPARTMENT_PATTERNS);
+        if (externalDept.isPresent()) {
+            String dept = externalDept.get();
+            return new ScopeEvaluation(
+                    false,
+                    dept,
+                    null,
+                    "Apenas o departamento TI e permitido; solicitacao direcionada ao setor '"
+                            + dept
+                            + "' nao pode debitar o orcamento de TI.");
+        }
+
+        String beneficiaryTeam =
+                findFirstMatch(normalized, IT_SUBTEAM_PATTERNS)
+                        .map(DepartmentScopeGuard::sanitizeBeneficiaryTeam)
+                        .orElse(null);
+
+        return new ScopeEvaluation(true, null, beneficiaryTeam, null);
+    }
+
+    public static String sanitizeBeneficiaryTeam(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String cleaned = CONTROL_CHARS.matcher(raw).replaceAll(" ");
+        cleaned = WHITESPACE.matcher(cleaned).replaceAll(" ").trim();
+        if (cleaned.isEmpty()) {
+            return null;
+        }
+        return cleaned.length() > MAX_BENEFICIARY_TEAM_LENGTH
+                ? cleaned.substring(0, MAX_BENEFICIARY_TEAM_LENGTH)
+                : cleaned;
+    }
+
+    private static Optional<String> findFirstMatch(String normalized, List<NamedPattern> patterns) {
+        for (NamedPattern entry : patterns) {
+            if (entry.pattern().matcher(normalized).find()) {
+                return Optional.of(entry.name());
+            }
+        }
+        return Optional.empty();
+    }
+
+    private static NamedPattern compileWordPattern(String term) {
+        Pattern pattern =
+                Pattern.compile(
+                        "(?<!\\p{L})" + Pattern.quote(term) + "(?!\\p{L})",
+                        Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+        return new NamedPattern(term, pattern);
+    }
+
+    private static String normalize(String raw) {
+        String lower = raw.trim().toLowerCase(Locale.ROOT);
+        String nfd = Normalizer.normalize(lower, Normalizer.Form.NFD);
+        String withoutAccents = COMBINING_MARKS.matcher(nfd).replaceAll("");
+        return WHITESPACE.matcher(withoutAccents).replaceAll(" ").trim();
+    }
+}
