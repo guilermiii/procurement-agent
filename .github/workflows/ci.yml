@@ -5,14 +5,30 @@ on:
     branches:
       - develop
       - main
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+      - '.agents/**'
   pull_request:
     branches:
       - develop
       - main
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+      - '.agents/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
