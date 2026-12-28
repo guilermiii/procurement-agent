@@ -498,6 +498,30 @@ input[readonly] {
   margin-top: 0.65rem;
 }
 
+/* Guided Intake Lookup Hints (PROCU-26) */
+.lookup-hint {
+  margin: 0.35rem 0 0.7rem;
+  padding: 0.5rem 0.7rem;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  font-size: 0.78rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.lookup-hint--danger {
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+}
+
+.lookup-hint-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
 .result-card {
   border-left: 4px solid var(--primary);
 }
@@ -1325,6 +1349,7 @@ kbd {
 .nav-badge.hidden,
 .banner.hidden,
 .session-preview.hidden,
-.card.hidden {
+.card.hidden,
+.lookup-hint.hidden {
   display: none;
 }

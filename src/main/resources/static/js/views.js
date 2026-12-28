@@ -9,6 +9,7 @@ import {
   describeInventoryType,
   describeOrderStatus,
   describeRuleTriggered,
+  describeSupplierStatus,
 } from "./domain.js";
 
 function el(tag, attrs = {}, children = []) {
@@ -232,11 +233,14 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
   const departmentDisplay = derivedDepartment || "";
 
   let allOrders = [];
+  let catalogItems = [];
+  let suppliers = [];
   let searchQuery = "";
   let statusFilter = "";
   let expenseFilter = "";
   let detailSeq = 0;
   let tableSeq = 0;
+  let lookupSeq = 0;
   let lastTriggerEl = null;
 
   const resultBox = el("div", { class: "card result-card hidden", "aria-live": "polite" });
@@ -440,13 +444,186 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
   });
 
   // Tab 2: Structured Order with Progressive Disclosure
+  const directItemInput = el("input", {
+    id: "direct-item",
+    name: "itemName",
+    list: "direct-item-list",
+    autocomplete: "off",
+    "aria-describedby": "direct-item-hint",
+    required: true,
+    placeholder: "ex: Notebook Dell",
+  });
+  const directItemList = el("datalist", { id: "direct-item-list" });
+  const directItemHint = el("div", { id: "direct-item-hint", class: "lookup-hint hidden", "aria-live": "polite" });
+
+  const directSupplierSelect = el(
+    "select",
+    {
+      id: "direct-supplier",
+      name: "supplierId",
+      "aria-describedby": "direct-supplier-hint",
+    },
+    [el("option", { value: "", text: "Seleção automática (melhor cotação)" })],
+  );
+  const directSupplierHint = el("div", {
+    id: "direct-supplier-hint",
+    class: "lookup-hint hidden",
+    "aria-live": "polite",
+  });
+
+  function formatSupplierOptionLabel(s) {
+    const statusDesc = describeSupplierStatus(s.status);
+    const infosecLabel = s.infosecValid ? "InfoSec OK" : s.infosecCertified ? "InfoSec vencido" : "Sem InfoSec";
+    const dpaLabel = s.dpaSigned ? "DPA OK" : "Sem DPA";
+    return `${s.name} — ${statusDesc.label} · ${infosecLabel} · ${dpaLabel}`;
+  }
+
+  function updateItemLookupHint() {
+    const needle = directItemInput.value.trim().toLowerCase();
+    const match = needle
+      ? catalogItems.find(
+          (c) =>
+            String(c.itemName || "")
+              .trim()
+              .toLowerCase() === needle,
+        )
+      : null;
+    if (!match) {
+      directItemHint.className = "lookup-hint hidden";
+      directItemHint.replaceChildren();
+      return;
+    }
+
+    const badges = [];
+    if (match.expenseType) {
+      badges.push(el("span", { class: "badge", text: String(match.expenseType) }));
+    }
+    if (match.availableInternalQuantity > 0) {
+      badges.push(
+        el("span", {
+          class: "badge badge-warn",
+          text: `Estoque interno: ${match.availableInternalQuantity}`,
+        }),
+      );
+    } else {
+      badges.push(el("span", { class: "badge", text: "Sem estoque interno" }));
+    }
+    if (match.referenceUnitPrice !== null && match.referenceUnitPrice !== undefined) {
+      badges.push(
+        el("span", {
+          class: "badge badge-ok num",
+          text: `Ref.: ${formatMoney(match.referenceUnitPrice)}`,
+        }),
+      );
+    }
+    if (!match.sanctioned) {
+      badges.push(el("span", { class: "badge badge-danger", text: "Não homologado (Shadow IT)" }));
+    }
+
+    const noteText =
+      match.referenceUnitPrice !== null && match.referenceUnitPrice !== undefined
+        ? "Valor apenas informativo — preço final, elegibilidade e alçada são recalculados no servidor."
+        : "Sem cotação ativa de referência — elegibilidade e alçada são validadas no servidor.";
+
+    directItemHint.className = match.sanctioned ? "lookup-hint" : "lookup-hint lookup-hint--danger";
+    directItemHint.replaceChildren(
+      el("div", { class: "lookup-hint-badges" }, badges),
+      el("span", { class: "muted", text: noteText }),
+    );
+  }
+
+  function updateSupplierLookupHint() {
+    const selectedId = directSupplierSelect.value;
+    const match = selectedId ? suppliers.find((s) => String(s.id) === selectedId) : null;
+    if (!match) {
+      directSupplierHint.className = "lookup-hint hidden";
+      directSupplierHint.replaceChildren();
+      return;
+    }
+
+    const statusDesc = describeSupplierStatus(match.status);
+    const statusCls = statusDesc.tone === "ok" ? "badge badge-ok" : "badge badge-danger";
+    const infosecCls = match.infosecValid ? "badge badge-ok" : "badge badge-warn";
+    const infosecText = match.infosecValid
+      ? "InfoSec válido"
+      : match.infosecCertified
+        ? "InfoSec vencido"
+        : "Sem InfoSec";
+    const dpaCls = match.dpaSigned ? "badge badge-ok" : "badge badge-warn";
+    const dpaText = match.dpaSigned ? "DPA assinado" : "Sem DPA";
+
+    directSupplierHint.className = match.status === "BLOCKED" ? "lookup-hint lookup-hint--danger" : "lookup-hint";
+    directSupplierHint.replaceChildren(
+      el("div", { class: "lookup-hint-badges" }, [
+        el("span", { class: statusCls, text: statusDesc.label }),
+        el("span", { class: infosecCls, text: infosecText }),
+        el("span", { class: dpaCls, text: dpaText }),
+      ]),
+    );
+  }
+
+  function renderLookupOptions() {
+    directItemList.replaceChildren(
+      ...catalogItems.map((item) => {
+        const parts = [];
+        if (item.expenseType) parts.push(item.expenseType);
+        if (item.availableInternalQuantity > 0) parts.push(`Estoque: ${item.availableInternalQuantity}`);
+        if (item.referenceUnitPrice !== null && item.referenceUnitPrice !== undefined) {
+          parts.push(`Ref. ${formatMoney(item.referenceUnitPrice)}`);
+        }
+        if (!item.sanctioned) parts.push("Não homologado");
+        const optionLabel = parts.length ? `${item.itemName} — ${parts.join(" · ")}` : item.itemName;
+        return el("option", { value: item.itemName, label: optionLabel });
+      }),
+    );
+
+    const previousSupplierId = directSupplierSelect.value;
+    directSupplierSelect.replaceChildren(
+      el("option", { value: "", text: "Seleção automática (melhor cotação)" }),
+      ...suppliers.map((s) =>
+        el("option", {
+          value: String(s.id),
+          text: formatSupplierOptionLabel(s),
+        }),
+      ),
+    );
+    if (previousSupplierId && suppliers.some((s) => String(s.id) === previousSupplierId)) {
+      directSupplierSelect.value = previousSupplierId;
+    }
+    updateItemLookupHint();
+    updateSupplierLookupHint();
+  }
+
+  async function loadLookups() {
+    const seq = ++lookupSeq;
+    const [catalogRes, suppliersRes] = await Promise.allSettled([api.listCatalog(), api.listSuppliers()]);
+    if (!isActive() || seq !== lookupSeq) return;
+    catalogItems = catalogRes.status === "fulfilled" && Array.isArray(catalogRes.value) ? catalogRes.value : [];
+    suppliers = suppliersRes.status === "fulfilled" && Array.isArray(suppliersRes.value) ? suppliersRes.value : [];
+    const lookupErrors = [];
+    if (catalogRes.status === "rejected" && catalogRes.reason?.status !== 401) {
+      lookupErrors.push(`catálogo (${catalogRes.reason?.message || "erro"})`);
+    }
+    if (suppliersRes.status === "rejected" && suppliersRes.reason?.status !== 401) {
+      lookupErrors.push(`fornecedores (${suppliersRes.reason?.message || "erro"})`);
+    }
+    if (lookupErrors.length) {
+      notify(`Não foi possível carregar dados auxiliares: ${lookupErrors.join(", ")}.`, "warn");
+    }
+    renderLookupOptions();
+  }
+
+  directItemInput.addEventListener("input", updateItemLookupHint);
+  directSupplierSelect.addEventListener("change", updateSupplierLookupHint);
+
   const directForm = el("form", { id: "structured-order-form" }, [
     sessionIdentityNote(session),
     buildReadOnlyIdentityRow("direct"),
     el("div", { class: "grid-2" }, [
       el("div", { class: "field" }, [
         el("label", { for: "direct-item", text: "Item" }),
-        el("input", { id: "direct-item", name: "itemName", required: true, placeholder: "ex: Notebook Dell" }),
+        directItemInput,
+        directItemList,
       ]),
       el("div", { class: "field" }, [
         el("label", { for: "direct-quantity", text: "Quantidade" }),
@@ -461,12 +638,14 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
         }),
       ]),
     ]),
+    directItemHint,
     el("details", { class: "disclosure" }, [
       el("summary", { text: "Opções avançadas (Fornecedor e Prazo SLA)" }),
       el("div", { class: "disclosure-body grid-2" }, [
         el("div", { class: "field" }, [
-          el("label", { for: "direct-supplier", text: "Fornecedor ID (opcional)" }),
-          el("input", { id: "direct-supplier", name: "supplierId", type: "number", min: 1 }),
+          el("label", { for: "direct-supplier", text: "Fornecedor (opcional)" }),
+          directSupplierSelect,
+          directSupplierHint,
         ]),
         el("div", { class: "field" }, [
           el("label", { for: "direct-sla", text: "Prazo máx. entrega (dias, opcional)" }),
@@ -524,8 +703,10 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       if (order.status !== "REJECTED") {
         directForm.querySelector('input[name="itemName"]').value = "";
         directForm.querySelector('input[name="quantity"]').value = "1";
-        directForm.querySelector('input[name="supplierId"]').value = "";
+        directSupplierSelect.value = "";
         directForm.querySelector('input[name="maxDeliveryDays"]').value = "";
+        updateItemLookupHint();
+        updateSupplierLookupHint();
       }
       directKey = newIdempotencyKey();
       await loadOrdersTable({ isPostSubmitReload: true });
@@ -997,7 +1178,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
   }
 
   root.append(intakeCard, resultBox, listContainer, drawer);
-  await loadOrdersTable();
+  await Promise.all([loadOrdersTable(), loadLookups()]);
 }
 
 const REJECTION_QUICK_CHIPS = ["Fora do orçamento", "Usar alternativa homologada", "Falta justificativa"];

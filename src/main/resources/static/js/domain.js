@@ -48,6 +48,11 @@ const INVENTORY_TYPE_LABELS = {
   INTERNAL_STOCK: { label: "Estoque interno", tone: "neutral" },
 };
 
+const SUPPLIER_STATUS_LABELS = {
+  ACTIVE: { label: "Homologado", tone: "ok" },
+  BLOCKED: { label: "Bloqueado", tone: "danger" },
+};
+
 const RULE_TRIGGERED_LABELS = {
   AUTO_APPROVAL_UP_TO_500: "Aprovação automática (até R$ 500)",
   AUTO_APPROVE_LOW_VALUE: "Aprovação automática por baixo valor",
@@ -128,6 +133,10 @@ export function describeApproverRole(role) {
 
 export function describeInventoryType(type) {
   return lookup(INVENTORY_TYPE_LABELS, type);
+}
+
+export function describeSupplierStatus(status) {
+  return lookup(SUPPLIER_STATUS_LABELS, status);
 }
 
 export function describeRuleTriggered(code) {
