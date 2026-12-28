@@ -400,6 +400,13 @@ select:focus {
   margin-top: 0.5rem;
 }
 
+.order-detail-title-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
 .hidden {
   display: none;
 }

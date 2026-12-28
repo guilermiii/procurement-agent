@@ -317,25 +317,34 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
   ]);
 
   const listContainer = el("div", { class: "card" });
+  let detailSeq = 0;
+  let tableSeq = 0;
+
+  function makeDetailCloseBtn() {
+    return el("button", {
+      type: "button",
+      class: "btn-icon",
+      "aria-label": "Fechar detalhe do pedido",
+      text: "×",
+      onclick: () => {
+        detailSeq += 1;
+        detailBox.classList.add("hidden");
+      },
+    });
+  }
 
   async function openOrderDetail(orderId) {
+    const seq = ++detailSeq;
+    const closeBtn = makeDetailCloseBtn();
     detailBox.classList.remove("hidden");
     detailBox.replaceChildren(
-      el("div", { class: "card-header" }, [
-        el("h2", { text: `Detalhe do pedido #${orderId}` }),
-        el("button", {
-          type: "button",
-          class: "btn-icon",
-          "aria-label": "Fechar detalhe do pedido",
-          text: "×",
-          onclick: () => detailBox.classList.add("hidden"),
-        }),
-      ]),
+      el("div", { class: "card-header" }, [el("h2", { text: `Detalhe do pedido #${orderId}` }), closeBtn]),
       skeletonLoader(),
     );
+    closeBtn.focus();
     try {
       const order = await api.getOrder(orderId);
-      if (!isActive()) return;
+      if (!isActive() || seq !== detailSeq) return;
       const ruleDesc = describeRuleTriggered(order.ruleTriggered);
       const expenseDesc = describeExpenseType(order.expenseType);
       const budgetDesc = describeBudgetState(order.budgetState);
@@ -361,16 +370,14 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
         ["Atualizado em", formatDateTime(order.updatedAt)],
       ];
 
+      const loadedCloseBtn = makeDetailCloseBtn();
       detailBox.replaceChildren(
         el("div", { class: "card-header" }, [
-          el("div", {}, [el("h2", { text: `Detalhe do pedido #${order.id}` }), statusBadge(order.status)]),
-          el("button", {
-            type: "button",
-            class: "btn-icon",
-            "aria-label": "Fechar detalhe do pedido",
-            text: "×",
-            onclick: () => detailBox.classList.add("hidden"),
-          }),
+          el("div", { class: "order-detail-title-row" }, [
+            el("h2", { text: `Detalhe do pedido #${order.id}` }),
+            statusBadge(order.status),
+          ]),
+          loadedCloseBtn,
         ]),
         el(
           "div",
@@ -386,25 +393,20 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
           ? el("p", { class: "muted", text: `Motivo / Observação: ${order.rejectionReason}` })
           : null,
       );
+      loadedCloseBtn.focus();
     } catch (err) {
-      if (!isActive()) return;
+      if (!isActive() || seq !== detailSeq) return;
+      const errCloseBtn = makeDetailCloseBtn();
       detailBox.replaceChildren(
-        el("div", { class: "card-header" }, [
-          el("h2", { text: `Detalhe do pedido #${orderId}` }),
-          el("button", {
-            type: "button",
-            class: "btn-icon",
-            "aria-label": "Fechar detalhe do pedido",
-            text: "×",
-            onclick: () => detailBox.classList.add("hidden"),
-          }),
-        ]),
+        el("div", { class: "card-header" }, [el("h2", { text: `Detalhe do pedido #${orderId}` }), errCloseBtn]),
         errorOrAuthBlock(err, onOpenSession),
       );
+      errCloseBtn.focus();
     }
   }
 
   async function loadOrdersTable({ isPostSubmitReload = false } = {}) {
+    const seq = ++tableSeq;
     listContainer.replaceChildren(
       el("div", { class: "card-header" }, [
         el("h2", { text: "Pedidos" }),
@@ -419,7 +421,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     );
     try {
       const orders = await api.listOrders();
-      if (!isActive()) return;
+      if (!isActive() || seq !== tableSeq) return;
       if (typeof options.onPendingCountChange === "function") {
         const pendingCount = orders.filter((o) => String(o.status || "").includes("PENDING")).length;
         options.onPendingCountChange(pendingCount);
@@ -458,7 +460,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
         buildTable(["ID", "Item", "Qtd", "Total", "Depto", "Status", "Regra", "Ações"], rows),
       );
     } catch (err) {
-      if (!isActive()) return;
+      if (!isActive() || seq !== tableSeq) return;
       if (typeof options.onPendingCountChange === "function") {
         options.onPendingCountChange(0);
       }
@@ -661,6 +663,7 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
     let succeeded = false;
     try {
       const updated = await api.decideApproval(order.id, { approved, reason: cleanReason });
+      if (!isActive()) return;
       const statusDesc = describeOrderStatus(updated.status);
       notify(`Pedido #${order.id} atualizado para ${statusDesc.label}.`, "ok");
       decisionMode = null;
@@ -669,9 +672,10 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
       succeeded = true;
       await load();
     } catch (err) {
+      if (!isActive()) return;
       notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
     } finally {
-      if (!succeeded) {
+      if (!succeeded && isActive()) {
         submitting = false;
         renderInbox();
         const activeInput = wrapper.querySelector(
@@ -1057,8 +1061,10 @@ export async function renderResourcesView(root, _notify, onOpenSession, options 
   const budgetsCard = el("div", { class: "card" });
   const inventoryCard = el("div", { class: "card" });
   root.append(budgetsCard, inventoryCard);
+  let resourcesSeq = 0;
 
   async function loadAll() {
+    const seq = ++resourcesSeq;
     const session = decodeJwtSession(getToken());
     const department = session?.validFormat && session.departmentId !== "-" ? session.departmentId : undefined;
     budgetsCard.replaceChildren(
@@ -1077,7 +1083,7 @@ export async function renderResourcesView(root, _notify, onOpenSession, options 
     );
 
     const [budgetsRes, invRes] = await Promise.allSettled([api.listBudgets(department), api.listInventory()]);
-    if (!isActive()) return;
+    if (!isActive() || seq !== resourcesSeq) return;
 
     if (budgetsRes.status === "fulfilled") {
       const items = budgetsRes.value;
@@ -1149,6 +1155,7 @@ export async function renderAuditView(root, notify, onOpenSession, options = {})
   root.replaceChildren();
 
   let currentOrderId = "";
+  let auditSeq = 0;
   const titleEl = el("h2", { text: "Trilha de auditoria" });
   const filterInput = el("input", {
     type: "number",
@@ -1186,13 +1193,12 @@ export async function renderAuditView(root, notify, onOpenSession, options = {})
       load("");
       return;
     }
-    const parsed = Number(raw);
-    if (!Number.isInteger(parsed) || parsed < 1) {
+    if (!/^[1-9]\d*$/.test(raw)) {
       notify("Informe um ID de pedido inteiro positivo.", "error");
       filterInput.focus();
       return;
     }
-    currentOrderId = String(parsed);
+    currentOrderId = raw;
     load(currentOrderId);
   });
 
@@ -1204,11 +1210,12 @@ export async function renderAuditView(root, notify, onOpenSession, options = {})
   root.append(card);
 
   async function load(orderId = "") {
+    const seq = ++auditSeq;
     titleEl.textContent = "Trilha de auditoria";
     bodyContainer.replaceChildren(skeletonLoader());
     try {
       const logs = orderId ? await api.listOrderAudit(orderId) : await api.listAudit();
-      if (!isActive()) return;
+      if (!isActive() || seq !== auditSeq) return;
       titleEl.textContent = `Trilha de auditoria (${logs.length})`;
       const rows = logs.length
         ? logs.map((l) =>
@@ -1232,7 +1239,7 @@ export async function renderAuditView(root, notify, onOpenSession, options = {})
         ),
       );
     } catch (err) {
-      if (!isActive()) return;
+      if (!isActive() || seq !== auditSeq) return;
       if (err?.status !== 401) {
         notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
       }

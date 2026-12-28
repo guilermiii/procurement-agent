@@ -147,6 +147,16 @@ public class OrderService {
     @Transactional
     public CreateOrderResult createOrder(
             String idempotencyKey, CreateOrderRequest request, String overrideRequestHash) {
+        if (request.requester() == null || request.requester().isBlank()) {
+            throw new IllegalArgumentException("Solicitante obrigatorio");
+        }
+        if (request.department() == null || request.department().isBlank()) {
+            throw new IllegalArgumentException("Departamento obrigatorio");
+        }
+        String requester = request.requester().trim();
+        String department = request.department().trim();
+        String itemName = request.itemName().trim();
+
         String requestHash =
                 overrideRequestHash != null
                         ? overrideRequestHash
@@ -165,15 +175,6 @@ public class OrderService {
             return new CreateOrderResult(found, false);
         }
 
-        if (request.requester() == null || request.requester().isBlank()) {
-            throw new IllegalArgumentException("Solicitante obrigatorio");
-        }
-        if (request.department() == null || request.department().isBlank()) {
-            throw new IllegalArgumentException("Departamento obrigatorio");
-        }
-        String requester = request.requester().trim();
-        String department = request.department().trim();
-        String itemName = request.itemName().trim();
         OffsetDateTime now = OffsetDateTime.now(clock);
         LocalDate todayUtc = LocalDate.now(clock);
 

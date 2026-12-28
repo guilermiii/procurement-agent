@@ -23,7 +23,7 @@ const EXPIRED_JWT = makeJwt({
 const SINGULAR_ROLE_JWT = makeJwt({
   sub: "patricia",
   role: "IT_DIRECTOR",
-  department_id: "TI",
+  department: "FINANCEIRO",
   exp: Math.floor(Date.now() / 1000) + 3600,
 });
 
@@ -69,9 +69,10 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await connectSession(page, EXPIRED_JWT);
     await expect(page.locator("#session-chip")).toContainText("Expirada");
 
-    // Singular "role" claim is ignored to stay aligned with backend JwtClaimExtractor (roles/scope/scp only)
+    // Singular "role" and "department" claims are ignored to stay aligned with backend JwtClaimExtractor
     await connectSession(page, SINGULAR_ROLE_JWT);
     await expect(page.locator("#session-chip")).not.toContainText("Diretor de TI");
+    await expect(page.locator("#session-chip")).not.toContainText("FINANCEIRO");
     await expect(page.locator("#session-chip")).toContainText("patricia");
 
     await page.click("#session-chip");
@@ -219,6 +220,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator(".order-detail-panel")).toContainText("Detalhe do pedido #55");
     await expect(page.locator(".order-detail-panel")).toContainText("Sem reserva");
     await expect(page.locator(".order-detail-panel")).toContainText("Use Jira Software.");
+    await expect(page.getByRole("button", { name: "Fechar detalhe do pedido" })).toBeFocused();
   });
 
   test("4. Agent order form submits natural language request to /api/agent/orders and shows cost/status", async ({
@@ -650,6 +652,12 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator("body")).toContainText("AUTO_APPROVAL_UP_TO_500");
     await expect(page.locator("body")).toContainText("Dentro da alçada automática.");
     await expect(page.locator("body")).toContainText("$0.000123");
+
+    await page.fill('input[placeholder="Filtrar por ID do pedido"]', "1e2");
+    await page.getByRole("button", { name: "Filtrar" }).click();
+    expect(filteredCalled).toBe(false);
+    await expect(page.locator("#banner")).toContainText("inteiro positivo");
+    await page.click("#banner-dismiss");
 
     await page.fill('input[placeholder="Filtrar por ID do pedido"]', "10");
     await page.locator('input[placeholder="Filtrar por ID do pedido"]').press("Enter");

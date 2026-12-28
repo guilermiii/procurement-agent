@@ -174,11 +174,10 @@ public final class ProcurementAgent {
                             .findFirst();
             if (unsanctionedItem.isPresent()) {
                 CatalogItem shadowItem = unsanctionedItem.get();
-                String dept = department != null ? department.trim() : "TI";
                 CreateOrderRequest fallbackOrder =
                         new CreateOrderRequest(
                                 requester.trim(),
-                                dept,
+                                effectiveDepartment,
                                 shadowItem.getItemName(),
                                 1,
                                 null,
@@ -187,7 +186,10 @@ public final class ProcurementAgent {
                                 null,
                                 null,
                                 null);
-                PurchaseOrder po = orderService.createOrder(idempotencyKey, fallbackOrder).order();
+                PurchaseOrder po =
+                        orderService
+                                .createOrder(idempotencyKey, fallbackOrder, requestHash)
+                                .order();
                 createdOrder = Optional.of(po);
                 log.info(
                         "Deterministic Shadow IT fallback triggered idempotencyKey={} item={} poId={}",
