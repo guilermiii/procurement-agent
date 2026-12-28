@@ -8,7 +8,7 @@ function makeJwt(payload) {
 
 const SAMPLE_JWT = makeJwt({
   sub: "joao",
-  role: "IT_MANAGER",
+  roles: ["ROLE_IT_MANAGER"],
   department_id: "TI",
   exp: Math.floor(Date.now() / 1000) + 3600,
 });
@@ -103,7 +103,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await page.goto("/");
     await connectSession(page, SAMPLE_JWT);
 
-    const directForm = page.locator("form").first();
+    const directForm = page.locator("#app-root form").first();
     await directForm.locator('input[name="requester"]').fill("joao");
     await directForm.locator('input[name="department"]').fill("TI");
     await directForm.locator('input[name="itemName"]').fill("Mouse Ergonomico");
@@ -137,7 +137,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await page.goto("/");
     await connectSession(page, SAMPLE_JWT);
 
-    const agentForm = page.locator("form").nth(1);
+    const agentForm = page.locator("#app-root form").nth(1);
     await agentForm.locator('input[name="requester"]').fill("joao");
     await agentForm.locator('textarea[name="message"]').fill("Quero comprar Trello gratuito para o time");
     await agentForm.locator('button[type="submit"]').click();
@@ -183,7 +183,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await page.goto("/");
     await connectSession(page, SAMPLE_JWT);
 
-    const directForm = page.locator("form").first();
+    const directForm = page.locator("#app-root form").first();
     await directForm.locator('input[name="requester"]').fill("joao");
     await directForm.locator('input[name="department"]').fill("TI");
     await directForm.locator('input[name="itemName"]').fill("Trello");
@@ -201,11 +201,12 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(banner).toHaveClass(/hidden/);
   });
 
-  test("6b. Approvals master-detail inbox handles inline approval, SoD warning, Hold TTL, and XSS safely", async ({
+  test("6b. Approvals master-detail inbox handles inline approval, SoD/role warnings, Hold TTL, shortcuts, and XSS safely", async ({
     page,
   }) => {
     const xssItem = '<img src=x onerror="window.__xss=1">Notebook';
     const holdExpiresAt = new Date(Date.now() + 12 * 3600 * 1000).toISOString();
+    const expiredAt = new Date(Date.now() - 30 * 60 * 1000).toISOString();
     let dialogOpened = false;
     page.on("dialog", async (dialog) => {
       dialogOpened = true;
@@ -220,7 +221,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
           {
             id: 77,
             itemName: xssItem,
-            requester: "joao",
+            requester: "JOAO",
             department: "TI",
             quantity: 1,
             expenseType: "CAPEX",
@@ -240,7 +241,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
             totalAmount: 2400,
             requiredApproverRole: "IT_MANAGER",
             ruleTriggered: "MANAGER_APPROVAL_UP_TO_5000",
-            holdExpiresAt: null,
+            holdExpiresAt: expiredAt,
             status: "PENDING_APPROVAL",
           },
         ]),
@@ -268,7 +269,9 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator("body")).toContainText("Aguardando aprovação");
     await expect(page.locator("body")).toContainText("CAPEX");
     await expect(page.locator("body")).toContainText("Hold expira em");
+    await expect(page.locator("body")).toContainText("Expira em");
     await expect(page.locator("body")).toContainText("Aviso prévio de SoD");
+    await expect(page.locator("body")).toContainText("Aviso prévio de alçada");
     expect(await page.evaluate(() => Boolean(window.__xss))).toBe(false);
 
     // Inline approval without window.prompt()
@@ -281,18 +284,171 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(banner).toBeVisible();
     await expect(banner).toHaveAttribute("role", "alert");
     await expect(banner).toContainText("SOD_VIOLATION");
+    await page.click("#banner-dismiss");
 
-    // Keyboard shortcuts J/K, R, Esc and quick chips
+    // Cancel approval box, verify modifier combos do not hijack browser shortcuts
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#inline-approve-reason")).toBeHidden();
+    await page.keyboard.press("Control+a");
+    await expect(page.locator("#inline-approve-reason")).toBeHidden();
+    await page.keyboard.press("Control+r");
+    await expect(page.locator("#inline-reject-reason")).toBeHidden();
+
+    // Keyboard shortcuts J/K, ArrowDown/ArrowUp, A, R, Esc and expired hold callout
     await page.keyboard.press("j");
     await expect(page.locator(".detail-title")).toContainText("Monitor 27");
+    await expect(page.locator("body")).toContainText("Reserva expirada");
+    await expect(page.locator("body")).toContainText("retornará erro 409");
     await page.keyboard.press("k");
     await expect(page.locator(".detail-title")).toContainText("Notebook");
+    await page.keyboard.press("ArrowDown");
+    await expect(page.locator(".detail-title")).toContainText("Monitor 27");
+    await page.keyboard.press("ArrowUp");
+    await expect(page.locator(".detail-title")).toContainText("Notebook");
+
+    await page.keyboard.press("a");
+    await expect(page.locator("#inline-approve-reason")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#inline-approve-reason")).toBeHidden();
+
+    // Typing j/k inside textarea must not change selected order
     await page.keyboard.press("r");
     await expect(page.locator("#inline-reject-reason")).toBeVisible();
-    await page.getByRole("button", { name: "Fora do orçamento" }).click();
-    await expect(page.locator("#inline-reject-reason")).toHaveValue("Fora do orçamento");
+    await page.locator("#inline-reject-reason").fill("jk motivo");
+    await expect(page.locator(".detail-title")).toContainText("Notebook");
     await page.keyboard.press("Escape");
     await expect(page.locator("#inline-reject-reason")).toBeHidden();
+  });
+
+  test("6c. Approvals inline rejection validates reason, submits quick chip, updates badge, and reaches empty state", async ({
+    page,
+  }) => {
+    let orders = [
+      {
+        id: 78,
+        itemName: "Monitor 27",
+        requester: "ana",
+        department: "TI",
+        quantity: 2,
+        expenseType: "OPEX",
+        totalAmount: 2400,
+        requiredApproverRole: "IT_MANAGER",
+        ruleTriggered: "MANAGER_APPROVAL_UP_TO_5000",
+        holdExpiresAt: new Date(Date.now() + 2 * 3600 * 1000).toISOString(),
+        status: "PENDING_APPROVAL",
+      },
+      {
+        id: 79,
+        itemName: "Headset USB",
+        requester: "carlos",
+        department: "TI",
+        quantity: 3,
+        expenseType: "OPEX",
+        totalAmount: 900,
+        requiredApproverRole: "IT_MANAGER",
+        ruleTriggered: "MANAGER_APPROVAL_UP_TO_5000",
+        holdExpiresAt: null,
+        status: "PENDING_APPROVAL",
+      },
+    ];
+    const submittedDecisions = [];
+
+    await page.route("**/api/orders", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(orders),
+      }),
+    );
+    await page.route("**/api/approvals/*/decision", async (route) => {
+      const id = Number(route.request().url().split("/approvals/")[1].split("/")[0]);
+      const payload = route.request().postDataJSON();
+      submittedDecisions.push({ id, payload });
+      orders = orders.filter((o) => o.id !== id);
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ id, status: payload.approved ? "APPROVED" : "REJECTED" }),
+      });
+    });
+
+    await page.goto("/#approvals");
+    await connectSession(page, SAMPLE_JWT);
+    await expect(page.locator("#approvals-badge")).toHaveText("2");
+
+    await page.getByRole("button", { name: "Rejeitar" }).click();
+    await page.getByRole("button", { name: "Confirmar rejeição" }).click();
+    await expect(page.locator(".inline-error")).toContainText("Informe ou selecione um motivo");
+    await expect(page.locator("#inline-reject-reason")).toBeFocused();
+
+    await page.getByRole("button", { name: "Fora do orçamento" }).click();
+    await expect(page.locator("#inline-reject-reason")).toHaveValue("Fora do orçamento");
+    await expect(page.locator("#inline-reject-reason")).toBeFocused();
+    await page.getByRole("button", { name: "Confirmar rejeição" }).click();
+
+    expect(submittedDecisions[0]).toEqual({ id: 78, payload: { approved: false, reason: "Fora do orçamento" } });
+    await expect(page.locator("#approvals-badge")).toHaveText("1");
+    await expect(page.locator(".detail-title")).toContainText("Headset USB");
+
+    await page.getByRole("button", { name: "Aprovar" }).click();
+    await page.getByRole("button", { name: "Confirmar aprovação" }).click();
+    await expect(page.locator("#approvals-badge")).toHaveClass(/hidden/);
+    await expect(page.locator("body")).toContainText("Fila limpa");
+  });
+
+  test("6d. Approvals view keeps 403 and 409 errors visible until dismissed", async ({ page }) => {
+    let attempt = 0;
+    await page.route("**/api/orders", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([
+          {
+            id: 80,
+            itemName: "Switch PoE",
+            requester: "maria",
+            department: "TI",
+            quantity: 1,
+            expenseType: "CAPEX",
+            totalAmount: 8000,
+            requiredApproverRole: "IT_DIRECTOR",
+            ruleTriggered: "DIRECTOR_APPROVAL_UP_TO_25000",
+            holdExpiresAt: new Date(Date.now() + 3600 * 1000).toISOString(),
+            status: "PENDING_APPROVAL",
+          },
+        ]),
+      }),
+    );
+    await page.route("**/api/approvals/80/decision", (route) => {
+      attempt += 1;
+      if (attempt === 1) {
+        return route.fulfill({
+          status: 403,
+          contentType: "application/problem+json",
+          body: JSON.stringify({ status: 403, detail: "Acesso negado para aprovação." }),
+        });
+      }
+      return route.fulfill({
+        status: 409,
+        contentType: "application/problem+json",
+        body: JSON.stringify({ status: 409, detail: "Reserva de orçamento expirada." }),
+      });
+    });
+
+    await page.goto("/#approvals");
+    await connectSession(page, SAMPLE_JWT);
+    await page.getByRole("button", { name: "Aprovar" }).click();
+    await page.getByRole("button", { name: "Confirmar aprovação" }).click();
+
+    const banner = page.locator("#banner");
+    await expect(banner).toBeVisible();
+    await expect(banner).toHaveAttribute("role", "alert");
+    await expect(banner).toContainText("Acesso negado para aprovação.");
+    await page.click("#banner-dismiss");
+
+    await page.getByRole("button", { name: "Confirmar aprovação" }).click();
+    await expect(banner).toBeVisible();
+    await expect(banner).toContainText("Reserva de orçamento expirada.");
   });
 
   test("7. Resources view handles partial failure (budgets ok, inventory 500)", async ({ page }) => {

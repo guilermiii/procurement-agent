@@ -2,6 +2,8 @@ package com.portfolio.procurement.integration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.portfolio.procurement.dto.ApprovalDecisionRequest;
 import com.portfolio.procurement.dto.CreateOrderRequest;
 import com.portfolio.procurement.dto.OrderResponse;
@@ -13,6 +15,8 @@ import com.portfolio.procurement.service.OrderService;
 import java.math.BigDecimal;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -56,6 +60,8 @@ class BudgetHoldExpirationIntegrationTest {
     @Autowired private JdbcTemplate jdbcTemplate;
 
     @Autowired private BudgetHoldExpirationJob expirationJob;
+
+    @Autowired private ObjectMapper objectMapper;
 
     private ResponseEntity<OrderResponse> postOrder(String key, CreateOrderRequest body) {
         HttpHeaders headers = new HttpHeaders();
@@ -236,5 +242,60 @@ class BudgetHoldExpirationIntegrationTest {
 
         assertThat(reservedBudget("TI", "CAPEX")).isEqualByComparingTo(reservedBefore);
         assertBudgetInvariant("TI", "CAPEX");
+    }
+
+    @Test
+    void shouldSerializeHoldExpiresAtAsIsoStringWhenPendingAndNullWhenCleared() throws Exception {
+        String key = "ttl-json-" + UUID.randomUUID();
+        String requester = "ttl-json-user-" + UUID.randomUUID();
+
+        CreateOrderRequest req =
+                new CreateOrderRequest(
+                        requester,
+                        "TI",
+                        "monitor 27 polegadas",
+                        1,
+                        null,
+                        null,
+                        "ttl json serialization",
+                        0,
+                        0,
+                        BigDecimal.ZERO);
+        ResponseEntity<OrderResponse> created = postOrder(key, req);
+        assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(created.getBody()).isNotNull();
+        Long orderId = created.getBody().id();
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.setBearerAuth(TestJwtHelper.token(requester, "TI", List.of("EMPLOYEE")));
+        ResponseEntity<String> getPending =
+                restTemplate.exchange(
+                        "/api/orders/{id}",
+                        HttpMethod.GET,
+                        new HttpEntity<>(headers),
+                        String.class,
+                        orderId);
+        assertThat(getPending.getStatusCode()).isEqualTo(HttpStatus.OK);
+        JsonNode pendingNode = objectMapper.readTree(getPending.getBody());
+        assertThat(pendingNode.has("holdExpiresAt")).isTrue();
+        assertThat(pendingNode.get("holdExpiresAt").isTextual()).isTrue();
+        assertThat(
+                        OffsetDateTime.parse(pendingNode.get("holdExpiresAt").asText())
+                                .truncatedTo(ChronoUnit.MICROS))
+                .isEqualTo(created.getBody().holdExpiresAt().truncatedTo(ChronoUnit.MICROS));
+
+        jdbcTemplate.update(
+                "UPDATE purchase_orders SET hold_expires_at = NULL WHERE id = ?", orderId);
+        ResponseEntity<String> getWithoutHold =
+                restTemplate.exchange(
+                        "/api/orders/{id}",
+                        HttpMethod.GET,
+                        new HttpEntity<>(headers),
+                        String.class,
+                        orderId);
+        assertThat(getWithoutHold.getStatusCode()).isEqualTo(HttpStatus.OK);
+        JsonNode nullHoldNode = objectMapper.readTree(getWithoutHold.getBody());
+        assertThat(nullHoldNode.has("holdExpiresAt")).isTrue();
+        assertThat(nullHoldNode.get("holdExpiresAt").isNull()).isTrue();
     }
 }

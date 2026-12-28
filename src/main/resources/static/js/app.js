@@ -169,6 +169,9 @@ sessionForm.addEventListener("submit", (e) => {
   e.preventDefault();
   const value = sessionTokenInput.value.trim();
   setToken(value);
+  if (!value) {
+    updateApprovalsBadge(0);
+  }
   updateSessionUi();
   closeSessionDialog();
   notify(value ? "Sessão JWT salva." : "Sessão JWT removida.", "ok");
@@ -178,6 +181,7 @@ sessionForm.addEventListener("submit", (e) => {
 sessionClearBtn.addEventListener("click", () => {
   sessionTokenInput.value = "";
   setToken("");
+  updateApprovalsBadge(0);
   updateSessionUi();
   closeSessionDialog();
   notify("Sessão JWT removida.", "ok");

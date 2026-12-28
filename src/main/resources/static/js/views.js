@@ -291,6 +291,9 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
         buildTable(["ID", "Item", "Qtd", "Total", "Depto", "Status", "Regra"], rows),
       );
     } catch (err) {
+      if (typeof options.onPendingCountChange === "function") {
+        options.onPendingCountChange(0);
+      }
       listContainer.replaceChildren(el("h2", { text: "Pedidos" }), errorOrAuthBlock(err, onOpenSession));
     }
   }
@@ -301,42 +304,51 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
 
 const REJECTION_QUICK_CHIPS = ["Fora do orçamento", "Usar alternativa homologada", "Falta justificativa"];
 
-const ROLE_RANK_UX = {
-  REQUESTER: 0,
-  PROCUREMENT: 1,
-  MANAGER: 1,
+const APPROVER_ROLE_RANK_UX = {
   IT_MANAGER: 1,
-  FINANCE: 2,
-  DIRECTOR: 2,
   IT_DIRECTOR: 2,
-  ADMIN: 3,
 };
+
+function isSameUser(a, b) {
+  const left = String(a || "").trim();
+  const right = String(b || "").trim();
+  if (!left || !right || left === "-" || right === "-") return false;
+  return left.toLowerCase() === right.toLowerCase();
+}
 
 function formatHoldCountdown(holdExpiresAt) {
   if (!holdExpiresAt) return null;
   const expiresMs = Date.parse(holdExpiresAt);
   if (Number.isNaN(expiresMs)) return null;
+  const absoluteLabel = new Date(expiresMs).toLocaleString("pt-BR");
   const diffMs = expiresMs - Date.now();
   if (diffMs <= 0) {
-    return { label: "Reserva expirada", tone: "danger" };
+    return { label: "Reserva expirada", tone: "danger", expired: true, absoluteLabel };
   }
   const totalMinutes = Math.floor(diffMs / 60000);
   const days = Math.floor(totalMinutes / (60 * 24));
   const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
   const minutes = totalMinutes % 60;
   if (days >= 1) {
-    return { label: `Hold expira em ${days}d ${hours}h`, tone: "ok" };
+    return { label: `Hold expira em ${days}d ${hours}h`, tone: "ok", expired: false, absoluteLabel };
   }
   if (hours >= 6) {
-    return { label: `Hold expira em ${hours}h ${minutes}m`, tone: "warn" };
+    return { label: `Hold expira em ${hours}h ${minutes}m`, tone: "warn", expired: false, absoluteLabel };
   }
-  return { label: `Hold expira em ${hours}h ${minutes}m`, tone: "danger" };
+  return { label: `Hold expira em ${hours}h ${minutes}m`, tone: "danger", expired: false, absoluteLabel };
 }
 
 function getApprovalWarnings(order, session) {
   const warnings = [];
+  const countdown = formatHoldCountdown(order.holdExpiresAt);
+  if (countdown?.expired) {
+    warnings.push({
+      tone: "danger",
+      text: "Reserva expirada: confirmar aprovação ou rejeição retornará erro 409 até a liberação automática do orçamento.",
+    });
+  }
   if (!session?.validFormat) return warnings;
-  if (session.sub && session.sub !== "-" && order.requester && session.sub === order.requester) {
+  if (isSameUser(session.sub, order.requester)) {
     warnings.push({
       tone: "danger",
       text: "Aviso prévio de SoD: você é o solicitante deste pedido (autoaprovação bloqueada no servidor).",
@@ -344,10 +356,10 @@ function getApprovalWarnings(order, session) {
   }
   const reqRole = order.requiredApproverRole;
   const userRole = session.role;
-  if (reqRole && userRole && userRole !== "-") {
-    const reqRank = ROLE_RANK_UX[reqRole] ?? -1;
-    const userRank = ROLE_RANK_UX[userRole] ?? -1;
-    if (reqRank > userRank && userRank >= 0) {
+  const reqRank = reqRole ? APPROVER_ROLE_RANK_UX[reqRole] : undefined;
+  if (reqRank !== undefined && userRole && userRole !== "-") {
+    const userRank = APPROVER_ROLE_RANK_UX[userRole] ?? 0;
+    if (reqRank > userRank) {
       warnings.push({
         tone: "warn",
         text: `Aviso prévio de alçada: este pedido exige ${describeApproverRole(reqRole).label} (${reqRole}) e sua sessão exibe ${describeApproverRole(userRole).label} (${userRole}).`,
@@ -358,12 +370,21 @@ function getApprovalWarnings(order, session) {
 }
 
 let activeApprovalsKeyHandler = null;
+let activeApprovalsTimer = null;
 
-export async function renderApprovalsView(root, notify, onOpenSession, options = {}) {
+function cleanupApprovalsListeners() {
   if (activeApprovalsKeyHandler) {
     document.removeEventListener("keydown", activeApprovalsKeyHandler);
     activeApprovalsKeyHandler = null;
   }
+  if (activeApprovalsTimer) {
+    clearInterval(activeApprovalsTimer);
+    activeApprovalsTimer = null;
+  }
+}
+
+export async function renderApprovalsView(root, notify, onOpenSession, options = {}) {
+  cleanupApprovalsListeners();
 
   root.replaceChildren();
   const wrapper = el("div", { id: "approvals-inbox" });
@@ -393,13 +414,19 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
     return idx >= 0 ? pending[idx] : null;
   }
 
-  function selectOrder(orderId) {
+  function selectOrder(orderId, { scrollIntoView = false } = {}) {
     if (selectedId === orderId) return;
     selectedId = orderId;
     decisionMode = null;
     reasonDraft = "";
     inlineError = "";
     renderInbox();
+    if (scrollIntoView) {
+      const target = wrapper.querySelector(`[data-order-id="${orderId}"]`);
+      if (target && typeof target.scrollIntoView === "function") {
+        target.scrollIntoView({ block: "nearest" });
+      }
+    }
   }
 
   function openDecision(mode) {
@@ -419,6 +446,21 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
     renderInbox();
   }
 
+  function refreshCountdowns() {
+    if (!document.body.contains(wrapper)) {
+      cleanupApprovalsListeners();
+      return;
+    }
+    const nodes = wrapper.querySelectorAll("[data-hold-expires-at]");
+    for (const node of nodes) {
+      const countdown = formatHoldCountdown(node.getAttribute("data-hold-expires-at"));
+      if (!countdown) continue;
+      node.textContent = countdown.label;
+      node.className = `badge badge-${countdown.tone}`;
+      node.title = `Expira em ${countdown.absoluteLabel}`;
+    }
+  }
+
   async function submitDecision(approved) {
     const order = getSelectedOrder();
     if (!order || submitting) return;
@@ -426,23 +468,34 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
     if (!approved && !cleanReason) {
       inlineError = "Informe ou selecione um motivo para rejeitar o pedido.";
       renderInbox();
+      const input = wrapper.querySelector("#inline-reject-reason");
+      if (input) input.focus();
       return;
     }
     submitting = true;
     inlineError = "";
     renderInbox();
+    let succeeded = false;
     try {
       const updated = await api.decideApproval(order.id, { approved, reason: cleanReason });
       const statusDesc = describeOrderStatus(updated.status);
       notify(`Pedido #${order.id} atualizado para ${statusDesc.label}.`, "ok");
       decisionMode = null;
       reasonDraft = "";
+      submitting = false;
+      succeeded = true;
       await load();
     } catch (err) {
       notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
     } finally {
-      submitting = false;
-      renderInbox();
+      if (!succeeded) {
+        submitting = false;
+        renderInbox();
+        const activeInput = wrapper.querySelector(
+          decisionMode === "reject" ? "#inline-reject-reason" : "#inline-approve-reason",
+        );
+        if (activeInput) activeInput.focus();
+      }
     }
   }
 
@@ -450,10 +503,17 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
     const items = pending.map((o) => {
       const isSelected = o.id === selectedId;
       const countdown = formatHoldCountdown(o.holdExpiresAt);
-      const isSod = session?.validFormat && session.sub && session.sub === o.requester;
+      const isSod = session?.validFormat && isSameUser(session.sub, o.requester);
       const badges = [];
       if (countdown) {
-        badges.push(el("span", { class: `badge badge-${countdown.tone}`, text: countdown.label }));
+        badges.push(
+          el("span", {
+            class: `badge badge-${countdown.tone}`,
+            "data-hold-expires-at": o.holdExpiresAt,
+            title: `Expira em ${countdown.absoluteLabel}`,
+            text: countdown.label,
+          }),
+        );
       }
       if (isSod) {
         badges.push(el("span", { class: "badge badge-danger", text: "SoD" }));
@@ -465,8 +525,10 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
         "button",
         {
           type: "button",
+          id: `approval-option-${o.id}`,
           class: "approval-item",
           role: "option",
+          "data-order-id": o.id,
           "aria-selected": isSelected ? "true" : "false",
           onclick: () => selectOrder(o.id),
         },
@@ -499,7 +561,14 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
       headerBadges.push(el("span", { class: "badge", title: expenseDesc.code, text: expenseDesc.label }));
     }
     if (countdown) {
-      headerBadges.push(el("span", { class: `badge badge-${countdown.tone}`, text: countdown.label }));
+      headerBadges.push(
+        el("span", {
+          class: `badge badge-${countdown.tone}`,
+          "data-hold-expires-at": order.holdExpiresAt,
+          title: `Expira em ${countdown.absoluteLabel}`,
+          text: countdown.label,
+        }),
+      );
     }
 
     const stepper = el("div", { class: "stepper", "aria-label": "Etapas do pedido" }, [
@@ -510,7 +579,7 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
       el("span", { class: "step", text: "3. Decisão" }),
     ]);
 
-    const summaryGrid = el("div", { class: "detail-grid" }, [
+    const summaryFields = [
       el("div", {}, [
         el("div", { class: "detail-field-label", text: "Valor total" }),
         el("div", { class: "detail-field-value num", text: formatMoney(order.totalAmount) }),
@@ -538,7 +607,16 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
         el("div", { class: "detail-field-label", text: "Quantidade" }),
         el("div", { class: "detail-field-value num", text: `${order.quantity ?? "-"}` }),
       ]),
-    ]);
+    ];
+    if (countdown) {
+      summaryFields.push(
+        el("div", {}, [
+          el("div", { class: "detail-field-label", text: "Expira em" }),
+          el("div", { class: "detail-field-value num", text: countdown.absoluteLabel }),
+        ]),
+      );
+    }
+    const summaryGrid = el("div", { class: "detail-grid" }, summaryFields);
 
     const warningNodes = warnings.map((w) => el("div", { class: `callout callout--${w.tone}`, text: w.text }));
 
@@ -585,6 +663,10 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
       textarea.value = reasonDraft;
       textarea.addEventListener("input", (e) => {
         reasonDraft = e.target.value;
+        const chipNodes = wrapper.querySelectorAll(".chip-btn");
+        for (const btn of chipNodes) {
+          btn.classList.toggle("active", btn.textContent === reasonDraft);
+        }
         if (inlineError && reasonDraft.trim()) {
           inlineError = "";
           const errNode = wrapper.querySelector(".inline-error");
@@ -602,8 +684,17 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
             text: chipText,
             onclick: () => {
               reasonDraft = chipText;
-              inlineError = "";
-              renderInbox();
+              textarea.value = chipText;
+              const chipNodes = wrapper.querySelectorAll(".chip-btn");
+              for (const btn of chipNodes) {
+                btn.classList.toggle("active", btn.textContent === chipText);
+              }
+              if (inlineError) {
+                inlineError = "";
+                const errNode = wrapper.querySelector(".inline-error");
+                if (errNode) errNode.remove();
+              }
+              textarea.focus();
             },
           }),
         ),
@@ -652,7 +743,7 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
     }
 
     const shortcuts = el("div", { class: "shortcuts-hint" }, [
-      el("span", {}, [el("kbd", { text: "J" }), " / ", el("kbd", { text: "K" }), " navegar"]),
+      el("span", {}, [el("kbd", { text: "J" }), " / ", el("kbd", { text: "K" }), " ou ↑/↓ navegar"]),
       el("span", {}, [el("kbd", { text: "A" }), " aprovar"]),
       el("span", {}, [el("kbd", { text: "R" }), " rejeitar"]),
       el("span", {}, [el("kbd", { text: "Esc" }), " cancelar"]),
@@ -728,12 +819,13 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
 
   activeApprovalsKeyHandler = (event) => {
     if (!document.body.contains(wrapper)) {
-      document.removeEventListener("keydown", activeApprovalsKeyHandler);
-      activeApprovalsKeyHandler = null;
+      cleanupApprovalsListeners();
       return;
     }
     const dialog = document.getElementById("session-dialog");
     if (dialog?.open) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+
     const tag = event.target?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || event.target?.isContentEditable) {
       if (event.key === "Escape" && decisionMode) {
@@ -744,16 +836,16 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
     }
     if (!pending.length) return;
     const key = event.key.toLowerCase();
-    if (key === "j") {
+    if (key === "j" || event.key === "ArrowDown") {
       event.preventDefault();
       const idx = getSelectedIndex();
       const next = pending[(idx + 1) % pending.length];
-      selectOrder(next.id);
-    } else if (key === "k") {
+      selectOrder(next.id, { scrollIntoView: true });
+    } else if (key === "k" || event.key === "ArrowUp") {
       event.preventDefault();
       const idx = getSelectedIndex();
       const prev = pending[(idx - 1 + pending.length) % pending.length];
-      selectOrder(prev.id);
+      selectOrder(prev.id, { scrollIntoView: true });
     } else if (key === "a") {
       event.preventDefault();
       openDecision("approve");
@@ -766,6 +858,7 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
     }
   };
   document.addEventListener("keydown", activeApprovalsKeyHandler);
+  activeApprovalsTimer = setInterval(refreshCountdowns, 30_000);
 
   await load();
 }
