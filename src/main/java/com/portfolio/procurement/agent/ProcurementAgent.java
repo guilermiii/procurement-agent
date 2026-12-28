@@ -17,10 +17,10 @@ import com.portfolio.procurement.service.OrderService;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
@@ -98,7 +98,10 @@ public final class ProcurementAgent {
 
     public AgentOrderResponse handleRequest(
             String idempotencyKey, String requester, String department, String message) {
-        String requestHash = idempotencyService.computeAgentHash(requester, message);
+        String effectiveDepartment =
+                department != null && !department.isBlank() ? department.trim() : "TI";
+        String requestHash =
+                idempotencyService.computeAgentHash(requester, effectiveDepartment, message);
 
         // Idempotencia na entrada: evita gasto duplicado de tokens e preserva 409 Conflict
         Optional<IdempotencyKeyRecord> existing =
@@ -114,7 +117,7 @@ public final class ProcurementAgent {
                         ProcurementTools.CTX_REQUESTER,
                         requester.trim(),
                         ProcurementTools.CTX_DEPARTMENT,
-                        department != null ? department.trim() : "TI",
+                        effectiveDepartment,
                         ProcurementTools.CTX_REQUEST_HASH,
                         requestHash,
                         ProcurementTools.CTX_SUBMITTED_GUARD,
@@ -149,7 +152,7 @@ public final class ProcurementAgent {
             completionTokens =
                     usage.getCompletionTokens() != null ? usage.getCompletionTokens() : 0;
         }
-        BigDecimal cost = costTracker.estimateCostUsd(promptTokens, completionTokens);
+        BigDecimal cost = costTracker.estimateAndRecordCostUsd(promptTokens, completionTokens);
 
         // Fonte unica de verdade: deriva status/valores exclusivamente da entidade PurchaseOrder
         // persistida
@@ -158,18 +161,16 @@ public final class ProcurementAgent {
                 && catalogItemRepository != null
                 && orderService != null
                 && !message.isBlank()) {
-            // Fallback deterministico para Shadow IT: garante SHADOW_IT_UNSANCTIONED_TOOL mesmo se
-            // o LLM recusar apenas em texto livre
-            String normalizedMessage = message.toLowerCase(Locale.ROOT);
+            // Fallback deterministico para Shadow IT com limite de palavra para evitar falsos
+            // positivos por substring
             Optional<CatalogItem> unsanctionedItem =
                     catalogItemRepository.findAll().stream()
                             .filter(item -> !item.isSanctioned())
                             .filter(
                                     item ->
                                             item.getItemName() != null
-                                                    && normalizedMessage.contains(
-                                                            item.getItemName()
-                                                                    .toLowerCase(Locale.ROOT)))
+                                                    && containsWholeItemName(
+                                                            message, item.getItemName()))
                             .findFirst();
             if (unsanctionedItem.isPresent()) {
                 CatalogItem shadowItem = unsanctionedItem.get();
@@ -215,7 +216,7 @@ public final class ProcurementAgent {
                     po.getId(),
                     requester.trim(),
                     po.getSupplierId(),
-                    po.getStatus().name(),
+                    "AGENT_TELEMETRY",
                     po.getRuleTriggered() != null ? po.getRuleTriggered() : "AGENT_EXECUTION",
                     content,
                     promptTokens,
@@ -295,6 +296,18 @@ public final class ProcurementAgent {
         return clarifyResponse;
     }
 
+    private static boolean containsWholeItemName(String message, String itemName) {
+        String cleanItem = itemName.trim();
+        if (cleanItem.isEmpty()) {
+            return false;
+        }
+        Pattern pattern =
+                Pattern.compile(
+                        "(?<!\\p{L})" + Pattern.quote(cleanItem) + "(?!\\p{L})",
+                        Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+        return pattern.matcher(message).find();
+    }
+
     private static String sanitizeForLog(String value) {
         return value == null ? "null" : value.replace('\r', '_').replace('\n', '_');
     }
@@ -340,7 +353,9 @@ public final class ProcurementAgent {
                         BigDecimal.ZERO);
             } catch (JsonProcessingException e) {
                 log.warn(
-                        "Falha ao desserializar replay idempotente para key={}", idempotencyKey, e);
+                        "Falha ao desserializar replay idempotente para key={}",
+                        sanitizeForLog(idempotencyKey),
+                        e);
             }
         }
         return new AgentOrderResponse(

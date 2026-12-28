@@ -38,8 +38,17 @@ public class CostTracker {
                         .multiply(OUTPUT_PRICE_PER_MILLION)
                         .divide(ONE_MILLION, 6, RoundingMode.HALF_UP);
         BigDecimal totalCost = inputCost.add(outputCost);
+        return totalCost;
+    }
+
+    public BigDecimal estimateAndRecordCostUsd(int promptTokens, int completionTokens) {
+        BigDecimal totalCost = estimateCostUsd(promptTokens, completionTokens);
+        recordUsage(promptTokens, completionTokens, totalCost);
+        return totalCost;
+    }
+
+    public void recordUsage(int promptTokens, int completionTokens, BigDecimal totalCost) {
         metrics.recordLlmTokens(promptTokens, completionTokens);
         metrics.recordLlmCostUsd(totalCost);
-        return totalCost;
     }
 }
