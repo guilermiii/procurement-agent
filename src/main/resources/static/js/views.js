@@ -4,12 +4,16 @@ import {
   decodeJwtSession,
   describeApproverRole,
   describeAuditActor,
+  describeBillingCycle,
   describeBudgetState,
+  describeDataClassification,
   describeExpenseType,
   describeInventoryType,
+  describeItemCategory,
   describeOrderStatus,
   describeRuleTriggered,
   describeSupplierStatus,
+  isMasterDataAdminSession,
 } from "./domain.js";
 
 function el(tag, attrs = {}, children = []) {
@@ -2223,4 +2227,724 @@ export async function renderAuditView(root, notify, onOpenSession, options = {})
   }
 
   await load(currentOrderId);
+}
+
+export async function renderSuppliersView(root, notify, onOpenSession, options = {}) {
+  const isActive = options.isActive || (() => true);
+  root.replaceChildren();
+
+  const session = decodeJwtSession(getToken());
+  const isAdminUx = isMasterDataAdminSession(session);
+
+  let suppliers = [];
+  let catalogItems = [];
+  let selectedId = null;
+  let selectedQuotes = [];
+  let loadingQuotes = false;
+  let searchQuery = "";
+  let editingQuoteId = null;
+  let showNewSupplierForm = false;
+  let showNewCatalogForm = false;
+  let listSeq = 0;
+  let quotesSeq = 0;
+  let sidebarSearchEl = null;
+  let sidebarListEl = null;
+  let detailHostEl = null;
+
+  const wrapper = el("div", { id: "suppliers-view" });
+  const headerActions = el("div", { class: "actions" }, [
+    isAdminUx
+      ? el("button", {
+          type: "button",
+          class: "btn btn-secondary",
+          text: "Novo item de catálogo",
+          onclick: () => {
+            showNewCatalogForm = !showNewCatalogForm;
+            if (showNewCatalogForm) showNewSupplierForm = false;
+            renderTopForms();
+          },
+        })
+      : null,
+    isAdminUx
+      ? el("button", {
+          type: "button",
+          class: "btn btn-primary",
+          text: "Novo fornecedor",
+          onclick: () => {
+            showNewSupplierForm = !showNewSupplierForm;
+            if (showNewSupplierForm) showNewCatalogForm = false;
+            renderTopForms();
+          },
+        })
+      : null,
+    el("button", {
+      type: "button",
+      class: "btn btn-secondary",
+      text: "Atualizar",
+      onclick: () => loadAll({ preserveSelection: true }),
+    }),
+  ]);
+
+  const pageHeader = el("div", { class: "page-header" }, [
+    el("h2", { text: "Fornecedores & Catálogo" }),
+    headerActions,
+  ]);
+  const roleHint = !isAdminUx
+    ? el("div", {
+        class: "callout callout--info",
+        text: "Modo consulta: criação e edição de fornecedores, catálogo e cotações exigem papel Diretor de TI (IT_DIRECTOR) ou Administrador (ADMIN) validado no servidor.",
+      })
+    : null;
+
+  const topFormsHost = el("div", { id: "suppliers-top-forms" });
+  const bodyHost = el("div", {});
+  wrapper.append(pageHeader, roleHint, topFormsHost, bodyHost);
+  root.append(wrapper);
+
+  function renderTopForms() {
+    topFormsHost.replaceChildren();
+    if (!isAdminUx) return;
+
+    if (showNewSupplierForm) {
+      const nameInput = el("input", { id: "new-supplier-name", name: "name", required: true, maxlength: 150 });
+      const statusSelect = el("select", { id: "new-supplier-status", name: "status" }, [
+        el("option", { value: "ACTIVE", text: "Homologado (ACTIVE)" }),
+        el("option", { value: "BLOCKED", text: "Bloqueado (BLOCKED)" }),
+      ]);
+      const infosecCheck = el("input", {
+        id: "new-supplier-infosec",
+        name: "infosecCertified",
+        type: "checkbox",
+        checked: "",
+      });
+      const expiresInput = el("input", { id: "new-supplier-expires", name: "infosecExpiresAt", type: "date" });
+      const dpaCheck = el("input", { id: "new-supplier-dpa", name: "dpaSigned", type: "checkbox" });
+
+      const form = el("form", { id: "new-supplier-form", class: "inline-form-card" }, [
+        el("div", { class: "card-header" }, [
+          el("h3", { text: "Novo fornecedor" }),
+          el("button", {
+            type: "button",
+            class: "btn btn-secondary",
+            text: "Cancelar",
+            onclick: () => {
+              showNewSupplierForm = false;
+              renderTopForms();
+            },
+          }),
+        ]),
+        el("div", { class: "grid-2" }, [
+          el("div", { class: "field" }, [el("label", { for: "new-supplier-name", text: "Nome" }), nameInput]),
+          el("div", { class: "field" }, [el("label", { for: "new-supplier-status", text: "Status" }), statusSelect]),
+        ]),
+        el("div", { class: "grid-2" }, [
+          el("div", { class: "field" }, [
+            el("label", { for: "new-supplier-expires", text: "Validade InfoSec (opcional)" }),
+            expiresInput,
+          ]),
+          el("div", { class: "checkbox-row" }, [
+            el("label", { class: "checkbox-label" }, [infosecCheck, document.createTextNode("Certificado InfoSec")]),
+            el("label", { class: "checkbox-label" }, [dpaCheck, document.createTextNode("DPA assinado")]),
+          ]),
+        ]),
+        el("div", { class: "actions" }, [
+          el("button", { type: "submit", class: "btn btn-primary", text: "Salvar fornecedor" }),
+        ]),
+      ]);
+
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const btn = form.querySelector('button[type="submit"]');
+        btn.disabled = true;
+        try {
+          const created = await api.createSupplier({
+            name: nameInput.value.trim(),
+            status: statusSelect.value,
+            infosecCertified: infosecCheck.checked,
+            infosecExpiresAt: expiresInput.value || null,
+            dpaSigned: dpaCheck.checked,
+          });
+          if (!isActive()) return;
+          notify(`Fornecedor "${created.name}" criado com sucesso.`, "ok");
+          showNewSupplierForm = false;
+          selectedId = created.id;
+          renderTopForms();
+          await loadAll({ preserveSelection: true });
+        } catch (err) {
+          if (isActive()) {
+            notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
+          }
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      topFormsHost.append(form);
+    }
+
+    if (showNewCatalogForm) {
+      const itemNameInput = el("input", { id: "new-catalog-name", name: "itemName", required: true, maxlength: 200 });
+      const categorySelect = el(
+        "select",
+        { id: "new-catalog-category", name: "category" },
+        ["HARDWARE", "PERIPHERAL", "SAAS", "CLOUD", "SERVICE"].map((c) =>
+          el("option", { value: c, text: `${describeItemCategory(c).label} (${c})` }),
+        ),
+      );
+      const capabilityInput = el("input", {
+        id: "new-catalog-capability",
+        name: "capabilityKey",
+        required: true,
+        maxlength: 100,
+        placeholder: "ex: project-tracking",
+      });
+      const billingSelect = el(
+        "select",
+        { id: "new-catalog-billing", name: "billingCycle" },
+        ["ONE_TIME", "MONTHLY", "ANNUAL"].map((b) =>
+          el("option", { value: b, text: `${describeBillingCycle(b).label} (${b})` }),
+        ),
+      );
+      const dataClassSelect = el(
+        "select",
+        { id: "new-catalog-data-class", name: "dataClassification" },
+        ["PUBLIC", "INTERNAL", "CONFIDENTIAL", "RESTRICTED_PII"].map((d) =>
+          el("option", { value: d, text: `${describeDataClassification(d).label} (${d})` }),
+        ),
+      );
+      const sanctionedCheck = el("input", {
+        id: "new-catalog-sanctioned",
+        name: "sanctioned",
+        type: "checkbox",
+        checked: "",
+      });
+
+      const form = el("form", { id: "new-catalog-form", class: "inline-form-card" }, [
+        el("div", { class: "card-header" }, [
+          el("h3", { text: "Novo item de catálogo" }),
+          el("button", {
+            type: "button",
+            class: "btn btn-secondary",
+            text: "Cancelar",
+            onclick: () => {
+              showNewCatalogForm = false;
+              renderTopForms();
+            },
+          }),
+        ]),
+        el("div", { class: "grid-2" }, [
+          el("div", { class: "field" }, [
+            el("label", { for: "new-catalog-name", text: "Nome do item" }),
+            itemNameInput,
+          ]),
+          el("div", { class: "field" }, [
+            el("label", { for: "new-catalog-capability", text: "Capability key" }),
+            capabilityInput,
+          ]),
+        ]),
+        el("div", { class: "grid-2" }, [
+          el("div", { class: "field" }, [
+            el("label", { for: "new-catalog-category", text: "Categoria" }),
+            categorySelect,
+          ]),
+          el("div", { class: "field" }, [
+            el("label", { for: "new-catalog-billing", text: "Ciclo de cobrança" }),
+            billingSelect,
+          ]),
+        ]),
+        el("div", { class: "grid-2" }, [
+          el("div", { class: "field" }, [
+            el("label", { for: "new-catalog-data-class", text: "Classificação de dados" }),
+            dataClassSelect,
+          ]),
+          el("div", { class: "checkbox-row" }, [
+            el("label", { class: "checkbox-label" }, [sanctionedCheck, document.createTextNode("Item homologado")]),
+          ]),
+        ]),
+        el("div", { class: "actions" }, [
+          el("button", { type: "submit", class: "btn btn-primary", text: "Salvar item de catálogo" }),
+        ]),
+      ]);
+
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const btn = form.querySelector('button[type="submit"]');
+        btn.disabled = true;
+        try {
+          const created = await api.createCatalogItem({
+            itemName: itemNameInput.value.trim(),
+            category: categorySelect.value,
+            capabilityKey: capabilityInput.value.trim(),
+            billingCycle: billingSelect.value,
+            dataClassification: dataClassSelect.value,
+            sanctioned: sanctionedCheck.checked,
+          });
+          if (!isActive()) return;
+          notify(`Item "${created.itemName}" cadastrado no catálogo.`, "ok");
+          showNewCatalogForm = false;
+          renderTopForms();
+          await loadAll({ preserveSelection: true });
+        } catch (err) {
+          if (isActive()) {
+            notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
+          }
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      topFormsHost.append(form);
+    }
+  }
+
+  function filteredSuppliers() {
+    if (!searchQuery) return suppliers;
+    return suppliers.filter((s) =>
+      String(s.name || "")
+        .toLowerCase()
+        .includes(searchQuery),
+    );
+  }
+
+  function buildSupplierBadges(s) {
+    const statusDesc = describeSupplierStatus(s.status);
+    const infosecCls = s.infosecValid ? "badge badge-ok" : "badge badge-warn";
+    const infosecText = s.infosecValid ? "InfoSec OK" : s.infosecCertified ? "InfoSec vencido" : "Sem InfoSec";
+    const dpaCls = s.dpaSigned ? "badge badge-ok" : "badge badge-warn";
+    const dpaText = s.dpaSigned ? "DPA OK" : "Sem DPA";
+    return [
+      el("span", { class: statusDesc.tone === "ok" ? "badge badge-ok" : "badge badge-danger", text: statusDesc.label }),
+      el("span", { class: infosecCls, text: infosecText }),
+      el("span", { class: dpaCls, text: dpaText }),
+    ];
+  }
+
+  function buildQuotesTable() {
+    if (!selectedQuotes.length) {
+      return el("p", { class: "muted", text: "Nenhuma cotação vinculada a este fornecedor." });
+    }
+
+    const rows = selectedQuotes.map((q) => {
+      const catDesc = describeItemCategory(q.category);
+      const billingDesc = describeBillingCycle(q.billingCycle);
+      const dataDesc = describeDataClassification(q.dataClassification);
+      const isEditing = isAdminUx && editingQuoteId === q.id;
+
+      let priceCell;
+      let deliveryCell;
+      let actionsCell;
+
+      if (isEditing) {
+        const priceInput = el("input", {
+          type: "number",
+          step: "0.01",
+          min: "0.01",
+          value: String(q.unitPrice),
+          "aria-label": `Preço unitário de ${q.itemName}`,
+        });
+        const daysInput = el("input", {
+          type: "number",
+          step: "1",
+          min: "0",
+          value: String(q.deliveryDays),
+          "aria-label": `Prazo em dias de ${q.itemName}`,
+        });
+        priceCell = el("td", {}, [priceInput]);
+        deliveryCell = el("td", {}, [daysInput]);
+        const saveBtn = el("button", {
+          type: "button",
+          class: "btn btn-primary",
+          text: "Salvar",
+          onclick: async () => {
+            const rawPrice = priceInput.value.trim();
+            const rawDays = daysInput.value.trim();
+            const nextPrice = Number(rawPrice);
+            const nextDays = Number(rawDays);
+            if (!rawPrice || !Number.isFinite(nextPrice) || nextPrice <= 0) {
+              notify("Informe um preço unitário válido maior que zero.", "error");
+              priceInput.focus();
+              return;
+            }
+            if (!rawDays || !Number.isInteger(nextDays) || nextDays < 0) {
+              notify("Informe um prazo de entrega inteiro maior ou igual a zero.", "error");
+              daysInput.focus();
+              return;
+            }
+            saveBtn.disabled = true;
+            try {
+              await api.updateSupplierQuote(selectedId, q.id, {
+                unitPrice: nextPrice,
+                deliveryDays: nextDays,
+              });
+              if (!isActive()) return;
+              editingQuoteId = null;
+              notify(`Cotação de "${q.itemName}" atualizada.`, "ok");
+              await loadQuotes(selectedId);
+            } catch (err) {
+              if (isActive()) {
+                notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
+              }
+            } finally {
+              saveBtn.disabled = false;
+            }
+          },
+        });
+        actionsCell = el("td", {}, [
+          el("div", { class: "actions" }, [
+            saveBtn,
+            el("button", {
+              type: "button",
+              class: "btn btn-secondary",
+              text: "Cancelar",
+              onclick: () => {
+                editingQuoteId = null;
+                renderDetail();
+              },
+            }),
+          ]),
+        ]);
+      } else {
+        priceCell = el("td", { class: "num", text: formatMoney(q.unitPrice) });
+        deliveryCell = el("td", { class: "num", text: `${q.deliveryDays} dia(s)` });
+        actionsCell = el("td", {}, [
+          isAdminUx
+            ? el("button", {
+                type: "button",
+                class: "btn btn-secondary",
+                text: "Editar",
+                onclick: () => {
+                  editingQuoteId = q.id;
+                  renderDetail();
+                },
+              })
+            : el("span", { class: "muted", text: "-" }),
+        ]);
+      }
+
+      return el("tr", {}, [
+        el("td", {}, [
+          el("span", { text: q.itemName }),
+          el("span", { class: "code-hint", text: catDesc.label }),
+          !q.sanctioned ? el("span", { class: "badge badge-danger", text: "Não homologado" }) : null,
+        ]),
+        el("td", { text: billingDesc.label }),
+        el("td", {}, [
+          el("span", {
+            class: dataDesc.tone === "neutral" ? "badge" : `badge badge-${dataDesc.tone}`,
+            text: dataDesc.label,
+          }),
+        ]),
+        priceCell,
+        el("td", { class: "num", text: formatMoney(q.annualTcv) }),
+        deliveryCell,
+        el("td", {}, [
+          el("span", {
+            class: q.infosecEligible ? "badge badge-ok" : "badge badge-danger",
+            text: q.infosecEligible ? "Elegível" : "Inelegível InfoSec",
+          }),
+        ]),
+        actionsCell,
+      ]);
+    });
+
+    return buildTable(["Item", "Ciclo", "Dados", "Preço unit.", "TCV anual", "Prazo", "InfoSec", "Ações"], rows);
+  }
+
+  function renderDetailPane(supplier) {
+    if (!supplier) {
+      return el("div", { class: "approvals-detail" }, [
+        el("div", { class: "empty-state" }, [
+          el("h3", { text: "Nenhum fornecedor selecionado" }),
+          el("p", { text: "Selecione um fornecedor à esquerda ou cadastre um novo." }),
+        ]),
+      ]);
+    }
+
+    const detailNodes = [
+      el("div", { class: "detail-header" }, [
+        el("div", {}, [
+          el("h3", { class: "detail-title", text: supplier.name }),
+          el("span", {
+            class: "code-hint num",
+            text: `ID #${supplier.id} · Validade InfoSec: ${supplier.infosecExpiresAt || "não definida"}`,
+          }),
+        ]),
+        el("div", { class: "detail-badges" }, buildSupplierBadges(supplier)),
+      ]),
+    ];
+
+    if (isAdminUx) {
+      const editStatus = el("select", { id: "edit-supplier-status", name: "status" }, [
+        el("option", { value: "ACTIVE", text: "Homologado (ACTIVE)" }),
+        el("option", { value: "BLOCKED", text: "Bloqueado (BLOCKED)" }),
+      ]);
+      editStatus.value = supplier.status;
+      const editInfosec = el("input", { id: "edit-supplier-infosec", type: "checkbox" });
+      editInfosec.checked = Boolean(supplier.infosecCertified);
+      const editExpires = el("input", {
+        id: "edit-supplier-expires",
+        type: "date",
+        value: supplier.infosecExpiresAt || "",
+      });
+      const editDpa = el("input", { id: "edit-supplier-dpa", type: "checkbox" });
+      editDpa.checked = Boolean(supplier.dpaSigned);
+
+      const complianceForm = el("form", { id: "supplier-compliance-form", class: "inline-form-card" }, [
+        el("h3", { text: "Status e conformidade InfoSec / DPA" }),
+        el("div", { class: "grid-2" }, [
+          el("div", { class: "field" }, [el("label", { for: "edit-supplier-status", text: "Status" }), editStatus]),
+          el("div", { class: "field" }, [
+            el("label", { for: "edit-supplier-expires", text: "Validade InfoSec" }),
+            editExpires,
+          ]),
+        ]),
+        el("div", { class: "checkbox-row" }, [
+          el("label", { class: "checkbox-label" }, [editInfosec, document.createTextNode("Certificado InfoSec")]),
+          el("label", { class: "checkbox-label" }, [editDpa, document.createTextNode("DPA assinado")]),
+        ]),
+        el("button", { type: "submit", class: "btn btn-primary", text: "Atualizar conformidade" }),
+      ]);
+
+      complianceForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const btn = complianceForm.querySelector('button[type="submit"]');
+        btn.disabled = true;
+        try {
+          const updated = await api.updateSupplier(supplier.id, {
+            status: editStatus.value,
+            infosecCertified: editInfosec.checked,
+            infosecExpiresAt: editExpires.value || null,
+            clearInfosecExpiresAt: !editExpires.value,
+            dpaSigned: editDpa.checked,
+          });
+          if (!isActive()) return;
+          suppliers = suppliers.map((s) => (s.id === updated.id ? updated : s));
+          notify(`Conformidade de "${updated.name}" atualizada.`, "ok");
+          await loadQuotes(updated.id);
+        } catch (err) {
+          if (isActive()) {
+            notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
+          }
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      detailNodes.push(complianceForm);
+    }
+
+    const quotesSection = el("div", { class: "suppliers-quotes-section" }, [
+      el("h3", {
+        text: loadingQuotes
+          ? "Produtos e cotações ofertados (...)"
+          : `Produtos e cotações ofertados (${selectedQuotes.length})`,
+      }),
+      loadingQuotes ? skeletonLoader() : buildQuotesTable(),
+    ]);
+
+    if (isAdminUx) {
+      const linkedItemIds = new Set(selectedQuotes.map((q) => q.catalogItemId));
+      const availableCatalog = catalogItems.filter((item) => !linkedItemIds.has(item.id));
+      const catalogSelect = el(
+        "select",
+        { id: "new-quote-item", name: "catalogItemId", required: true },
+        availableCatalog.length
+          ? availableCatalog.map((item) =>
+              el("option", {
+                value: String(item.id),
+                text: `${item.itemName} (${describeItemCategory(item.category).label} · ${describeBillingCycle(item.billingCycle).label})`,
+              }),
+            )
+          : [el("option", { value: "", text: "Todos os itens já estão vinculados" })],
+      );
+      const priceInput = el("input", {
+        id: "new-quote-price",
+        name: "unitPrice",
+        type: "number",
+        step: "0.01",
+        min: "0.01",
+        required: true,
+        placeholder: "ex: 250.00",
+      });
+      const daysInput = el("input", {
+        id: "new-quote-days",
+        name: "deliveryDays",
+        type: "number",
+        step: "1",
+        min: "0",
+        value: "5",
+        required: true,
+      });
+      const quoteForm = el("form", { id: "new-quote-form", class: "inline-form-card" }, [
+        el("h3", { text: "Vincular produto / Nova cotação" }),
+        el("div", { class: "field" }, [
+          el("label", { for: "new-quote-item", text: "Item do catálogo" }),
+          catalogSelect,
+        ]),
+        el("div", { class: "grid-2" }, [
+          el("div", { class: "field" }, [
+            el("label", { for: "new-quote-price", text: "Preço unitário (R$)" }),
+            priceInput,
+          ]),
+          el("div", { class: "field" }, [
+            el("label", { for: "new-quote-days", text: "Prazo de entrega (dias)" }),
+            daysInput,
+          ]),
+        ]),
+        el("button", {
+          type: "submit",
+          class: "btn btn-primary",
+          disabled: availableCatalog.length === 0 ? "" : undefined,
+          text: "Vincular cotação",
+        }),
+      ]);
+
+      quoteForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (!catalogSelect.value) return;
+        const btn = quoteForm.querySelector('button[type="submit"]');
+        btn.disabled = true;
+        try {
+          await api.createSupplierQuote(supplier.id, {
+            catalogItemId: Number(catalogSelect.value),
+            unitPrice: Number(priceInput.value),
+            deliveryDays: Number(daysInput.value),
+          });
+          if (!isActive()) return;
+          notify("Cotação vinculada com sucesso (TCV e elegibilidade calculados no servidor).", "ok");
+          await loadAll({ preserveSelection: true });
+        } catch (err) {
+          if (isActive()) {
+            notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
+          }
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      quotesSection.append(quoteForm);
+    }
+
+    detailNodes.push(quotesSection);
+    return el("div", { class: "approvals-detail" }, detailNodes);
+  }
+
+  function ensureShellMounted() {
+    if (sidebarSearchEl && sidebarListEl && detailHostEl && bodyHost.contains(sidebarSearchEl)) {
+      return;
+    }
+    sidebarSearchEl = el("input", {
+      id: "suppliers-search",
+      type: "search",
+      placeholder: "Buscar fornecedor...",
+      "aria-label": "Buscar fornecedor",
+      value: searchQuery,
+    });
+    sidebarSearchEl.addEventListener("input", () => {
+      searchQuery = sidebarSearchEl.value.trim().toLowerCase();
+      renderSupplierList();
+    });
+    sidebarListEl = el("div", { class: "approvals-list", role: "listbox", "aria-label": "Fornecedores" });
+    detailHostEl = el("div", {});
+    const shell = el("div", { class: "approvals-shell" }, [
+      el("div", { class: "suppliers-sidebar" }, [sidebarSearchEl, sidebarListEl]),
+      detailHostEl,
+    ]);
+    bodyHost.replaceChildren(shell);
+  }
+
+  function renderSupplierList() {
+    if (!sidebarListEl) return;
+    const visible = filteredSuppliers();
+    const listNodes = visible.length
+      ? visible.map((s) =>
+          el(
+            "button",
+            {
+              type: "button",
+              role: "option",
+              class: "approval-item",
+              "data-supplier-id": String(s.id),
+              "aria-selected": s.id === selectedId ? "true" : "false",
+              onclick: () => {
+                if (selectedId === s.id) return;
+                selectedId = s.id;
+                editingQuoteId = null;
+                loadQuotes(s.id);
+              },
+            },
+            [
+              el("div", { class: "approval-item-top" }, [
+                el("span", { class: "approval-item-title", text: s.name }),
+                el("span", { class: "muted num", text: `${s.quotesCount ?? 0} cot.` }),
+              ]),
+              el("div", { class: "approval-item-badges" }, buildSupplierBadges(s)),
+            ],
+          ),
+        )
+      : [el("p", { class: "muted", text: "Nenhum fornecedor encontrado." })];
+    sidebarListEl.replaceChildren(...listNodes);
+  }
+
+  function renderDetail() {
+    if (!detailHostEl) return;
+    const selected = suppliers.find((s) => s.id === selectedId) || null;
+    detailHostEl.replaceChildren(renderDetailPane(selected));
+  }
+
+  function renderShell() {
+    ensureShellMounted();
+    renderSupplierList();
+    renderDetail();
+  }
+
+  async function loadQuotes(supplierId) {
+    const seq = ++quotesSeq;
+    selectedQuotes = [];
+    loadingQuotes = true;
+    renderShell();
+    try {
+      const data = await api.listSupplierQuotes(supplierId);
+      if (!isActive() || seq !== quotesSeq) return;
+      selectedQuotes = Array.isArray(data) ? data : [];
+      loadingQuotes = false;
+      renderDetail();
+    } catch (err) {
+      if (!isActive() || seq !== quotesSeq) return;
+      selectedQuotes = [];
+      loadingQuotes = false;
+      if (err?.status !== 401) {
+        notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
+      }
+      renderDetail();
+    }
+  }
+
+  async function loadAll({ preserveSelection = false } = {}) {
+    const seq = ++listSeq;
+    bodyHost.replaceChildren(skeletonLoader());
+    try {
+      const [supList, catList] = await Promise.all([api.listSuppliers(), api.listCatalog()]);
+      if (!isActive() || seq !== listSeq) return;
+      suppliers = Array.isArray(supList) ? supList : [];
+      catalogItems = Array.isArray(catList) ? catList : [];
+      if (!preserveSelection || !suppliers.some((s) => s.id === selectedId)) {
+        selectedId = suppliers[0]?.id ?? null;
+      }
+      if (selectedId != null) {
+        await loadQuotes(selectedId);
+      } else {
+        selectedQuotes = [];
+        renderShell();
+      }
+    } catch (err) {
+      if (!isActive() || seq !== listSeq) return;
+      if (err?.status !== 401) {
+        notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
+      }
+      bodyHost.replaceChildren(errorOrAuthBlock(err, onOpenSession));
+    }
+  }
+
+  await loadAll();
 }

@@ -36,4 +36,18 @@ public interface QuoteRepository extends JpaRepository<Quote, Long> {
 
     @Query("SELECT q.supplier.id, COUNT(q) FROM Quote q GROUP BY q.supplier.id")
     List<Object[]> countQuotesGroupedBySupplier();
+
+    long countBySupplierId(Long supplierId);
+
+    @Query(
+            "SELECT q FROM Quote q JOIN FETCH q.catalogItem JOIN FETCH q.supplier "
+                    + "WHERE q.supplier.id = :supplierId "
+                    + "ORDER BY LOWER(q.itemName) ASC, q.id ASC")
+    List<Quote> findBySupplierIdWithCatalogItem(@Param("supplierId") Long supplierId);
+
+    @Query(
+            "SELECT q FROM Quote q JOIN FETCH q.catalogItem JOIN FETCH q.supplier "
+                    + "WHERE q.id = :quoteId AND q.supplier.id = :supplierId")
+    Optional<Quote> findByIdAndSupplierId(
+            @Param("quoteId") Long quoteId, @Param("supplierId") Long supplierId);
 }

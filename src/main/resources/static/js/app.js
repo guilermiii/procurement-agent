@@ -7,6 +7,7 @@ import {
   renderAuditView,
   renderOrdersView,
   renderResourcesView,
+  renderSuppliersView,
 } from "./views.js";
 
 const root = document.getElementById("app-root");
@@ -165,6 +166,10 @@ const VIEWS = {
   resources: (ctx) =>
     renderResourcesView(root, notify, openSessionDialog, {
       onPendingCountChange: updateApprovalsBadge,
+      isActive: ctx.isActive,
+    }),
+  suppliers: (ctx) =>
+    renderSuppliersView(root, notify, openSessionDialog, {
       isActive: ctx.isActive,
     }),
   audit: (ctx) =>
