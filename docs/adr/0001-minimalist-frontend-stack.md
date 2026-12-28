@@ -25,7 +25,7 @@ O requisito de produto é explícito: **um front-end simples, leve, enxuto, mini
 2. **Peso e manutenção:** bundle mínimo, zero dependências de estado (Redux/Zustand) ou bibliotecas de gráficos.
 3. **Aderência à API existente:** consumir diretamente os endpoints JSON REST já prontos e testados, sem duplicar controllers.
 4. **Segurança e invariantes:** nenhuma lógica crítica de negócio, cálculo financeiro ou decisão de alçada no cliente; envio de `Idempotency-Key` nas mutações.
-5. **Facilidade de teste:** smoke test/E2E simples dentro do fluxo `mvn test -DexcludedGroups=eval`.
+5. **Facilidade de teste:** smoke test de assets estáticos no Maven (`FrontendStaticAssetsTest`) e E2E Playwright dedicado (`cd e2e && npx playwright test`).
 
 ---
 

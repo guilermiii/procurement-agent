@@ -180,10 +180,11 @@ set -a && source .env && set +a && mvn test -Dgroups=eval
 ---
 
 ## Documentação Complementar
-- Regras de negócio vigentes: [docs/business/business-rules.md](docs/business/business-rules.md)
+- Índice da documentação: [docs/README.md](docs/README.md)
+- Regras de negócio vigentes: [docs/product/business-rules.md](docs/product/business-rules.md)
 - ADR-0001 (Front-end minimalista): [docs/adr/0001-minimalist-frontend-stack.md](docs/adr/0001-minimalist-frontend-stack.md)
 - ADR-0002 (Stack e arquitetura do backend): [docs/adr/0002-backend-stack-and-architecture.md](docs/adr/0002-backend-stack-and-architecture.md)
-- Especificação histórica V2: [docs/it-procurement-spec.md](docs/it-procurement-spec.md)
+- Especificação histórica V2: `docs/specs/it-procurement-spec.md` *(artefato local em `docs/specs/`, ignorado no Git)*
 - Regras do agente e invariantes: [AGENTS.md](AGENTS.md)
 - Padrões de código backend: [.agents/rules/code-standards.md](.agents/rules/code-standards.md)
 - Padrões de front-end: [.agents/rules/frontend-standards.md](.agents/rules/frontend-standards.md)

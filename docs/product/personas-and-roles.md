@@ -1,0 +1,45 @@
+# Personas, Papéis RBAC e Matriz de Permissões
+
+Mapeamento entre as **personas de produto** ([conversational-agent.md](../prd/conversational-agent.md)) e os **papéis técnicos do JWT** aplicados por `SecurityConfig` e `JwtClaimExtractor`.
+
+---
+
+## 1. Personas de Produto × Roles JWT
+
+| Persona | Papel JWT (`ROLE_*`) | Objetivos principais | Limites e invariantes |
+| :--- | :--- | :--- | :--- |
+| **Colaborador de TI (Solicitante)** | *Qualquer JWT válido* *(ilustrativamente `ROLE_EMPLOYEE`, não exigido em `SecurityConfig`)* | Pedir equipamentos/licenças em linguagem natural ou formulário estruturado; consultar orçamento, estoque, catálogo e (no V1) **próprios** pedidos via `listMyOrders`. | Não aprova/rejeita pedidos (`403`); não altera fornecedores/catálogo/cotações (`403`); não acessa conversas ou `listMyOrders` de terceiros (`404`/vazio no V1). |
+| **Gestor de TI (Aprovador N1)** | `ROLE_IT_MANAGER` | Decidir pedidos `PENDING_APPROVAL` na faixa de alçada `IT_MANAGER` (`R$ 500,01..5.000,00`, `qty > 1` ou anti-split 24h). | Não pode decidir o próprio pedido (`422 SOD_VIOLATION`); não pode decidir pedido de `IT_DIRECTOR` (`422 INSUFFICIENT_APPROVER_ROLE`). |
+| **Diretor de TI (Aprovador N2 / Admin)** | `ROLE_IT_DIRECTOR` | Decidir pedidos até `R$ 25.000,00` (e herda capacidade de decidir N1); homologar/bloquear fornecedores, cadastrar itens no catálogo e atualizar cotações. | Não pode decidir o próprio pedido (`422 SOD_VIOLATION`); não pode aprovar acima de `R$ 25.000,00` nem sem saldo. |
+| **Administrador de Plataforma / Compras** | `ROLE_ADMIN` | Gerir cadastros mestres (fornecedores, catálogo, cotações) e consultar telemetria operacional (`/actuator/prometheus`, `/actuator/info`). | Sem permissão de aprovação humana salvo se também possuir `ROLE_IT_MANAGER`/`ROLE_IT_DIRECTOR`. |
+| **Operações / SRE** | `ROLE_OPS` | Monitorar métricas Prometheus e informações operacionais do serviço. | Acesso somente a `/actuator/prometheus` e `/actuator/info` (além de leituras autenticadas padrão). |
+| **Sistema (Job interno)** | *Não-humano* (`system:budget-hold-expiration`) | Expirar reservas de *Budget Hold* vencidas e (no V1) expirar/limpar conversas vencidas. | Grava trilha imutável em `audit_logs`. |
+
+---
+
+## 2. Matriz de Permissões por Endpoint
+
+| Endpoint / Ação | Público | Autenticado (`EMPLOYEE`) | `IT_MANAGER` | `IT_DIRECTOR` | `ADMIN` | `OPS` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Assets da UI (`/`, `/index.html`, `/styles.css`, `/js/**`) | Sim | Sim | Sim | Sim | Sim | Sim |
+| `/actuator/health`, `/liveness`, `/readiness` | Sim | Sim | Sim | Sim | Sim | Sim |
+| `/actuator/prometheus`, `/actuator/info` | Não (`401`) | Não (`403`) | Não (`403`) | Não (`403`) | Sim | Sim |
+| `POST /api/orders`, `POST /api/agent/orders` | Não (`401`) | Sim | Sim | Sim | Sim | Sim |
+| `GET /api/orders`, `GET /api/orders/{id}` *(escopo global, não filtrado por `jwt.sub`)* | Não (`401`) | Sim | Sim | Sim | Sim | Sim |
+| `GET /api/agent/conversations/**` *(V1 — filtrado por `jwt.sub`)* | Não (`401`) | Próprias | Próprias | Próprias | Próprias | Próprias |
+| `GET /api/budgets`, `/api/inventory`, `/api/audit/**` | Não (`401`) | Sim | Sim | Sim | Sim | Sim |
+| `GET /api/catalog`, `/api/suppliers`, `/api/suppliers/{id}/quotes` | Não (`401`) | Sim | Sim | Sim | Sim | Sim |
+| `POST /api/approvals/{orderId}/decision` | Não (`401`) | Não (`403`) | Sim *(até N1)* | Sim *(N1 e N2)* | Não (`403`) | Não (`403`) |
+| `POST`/`PATCH` em `/api/suppliers/**` e `/api/catalog/**` | Não (`401`) | Não (`403`) | Não (`403`) | Sim | Sim | Não (`403`) |
+
+## 3. Matriz de Permissões por View da UI (`src/main/resources/static/`)
+
+| View (hash) | Autenticado comum | `IT_MANAGER` | `IT_DIRECTOR` | `ADMIN` |
+| :--- | :---: | :---: | :---: | :---: |
+| **Pedidos & Assistente IA (`#orders`)** | Leitura + criação | Leitura + criação | Leitura + criação | Leitura + criação |
+| **Aprovações (`#approvals`)** | Somente aviso `403` no backend | Decidir até N1 | Decidir N1 e N2 | Somente aviso `403` no backend |
+| **Orçamento & Estoque (`#resources`)** | Leitura | Leitura | Leitura | Leitura |
+| **Fornecedores & Catálogo (`#suppliers`)** | Somente leitura *(botões ocultos na UX)* | Somente leitura | Leitura + mutação | Leitura + mutação |
+| **Auditoria (`#audit`)** | Leitura | Leitura | Leitura | Leitura |
+
+> **Regra de frontend:** a decodificação local do JWT na UI (`js/domain.js`) serve **exclusivamente para UX** (exibir sessão, aviso de SoD e ocultar botões admin). Toda autorização real ocorre no backend via Spring Security e `service/`.

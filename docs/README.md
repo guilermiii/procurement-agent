@@ -1,0 +1,73 @@
+# Documentação — Procurement Agent
+
+Mapa central da documentação de produto, arquitetura e especificações técnicas do **Procurement Agent**.
+
+---
+
+## Estrutura de Pastas
+
+```text
+docs/
+├── README.md        # Este índice
+├── adr/             # Architecture Decision Records (decisões e trade-offs duráveis)
+├── prd/             # Product Requirements Documents (problema, KPIs, MoSCoW, jornadas)
+├── specs/           # Specs técnicas locais (local-only, ignoradas no .gitignore)
+└── product/         # Regras de negócio, fluxos, casos de uso, personas/RBAC e glossário
+```
+
+---
+
+## 1. Produto e Regras de Negócio (`docs/product/`)
+
+| Documento | Descrição |
+| :--- | :--- |
+| [business-rules.md](product/business-rules.md) | **Fonte de verdade operacional** das regras determinísticas (`RN-00`..`RN-19`), precedência, locks, *Budget Hold*, RBAC e fronteira do agente. |
+| [flows.md](product/flows.md) | Diagramas de fluxo ponta a ponta (API direta, agente conversacional V1, aprovação humana HITL, expiração TTL e gestão de cadastros mestres). |
+| [use-cases.md](product/use-cases.md) | Catálogo de casos de uso (`UC-01`..`UC-10`) com atores, pré-condições, fluxos principais/alternativos e regras `RN-*` vinculadas. |
+| [personas-and-roles.md](product/personas-and-roles.md) | Personas de produto × roles JWT (`SecurityConfig`), matriz de permissões por endpoint/view e regras de Segregação de Funções (SoD). |
+| [glossary.md](product/glossary.md) | Glossário do domínio (CAPEX/OPEX, TCV, DoA, SoD, *Shadow IT*, *Budget Hold*, *Anti-Split 24h*, InfoSec/DPA, `beneficiaryTeam`, `responseMode`). |
+
+---
+
+## 2. PRDs (`docs/prd/`)
+
+| Documento | Status | Resumo |
+| :--- | :--- | :--- |
+| [conversational-agent.md](prd/conversational-agent.md) | Approved v1 | Evolução *one-shot* → copiloto conversacional (*multi-turn*, modo consulta sem efeitos colaterais, busca flexível, itens fora do catálogo e chat guiado). |
+
+---
+
+## 3. Decisões de Arquitetura (`docs/adr/`)
+
+| ADR | Status | Tema |
+| :--- | :--- | :--- |
+| [ADR-0001](adr/0001-minimalist-frontend-stack.md) | Accepted | Stack e arquitetura do front-end minimalista (HTML5/CSS3/Vanilla JS sem bundler). |
+| [ADR-0002](adr/0002-backend-stack-and-architecture.md) | Accepted | Stack e arquitetura do backend (Java 25, Spring Boot 3.4.5, Spring AI 1.0.0, PG 17). |
+| [ADR-0003](adr/0003-conversational-multi-turn-and-query-mode.md) | Accepted | Conversa *multi-turn* persistida (`V11`), separação `QUERY` vs `TRANSACTION` e contrato unificado. |
+| [ADR-0004](adr/0004-deterministic-lexical-catalog-search.md) | Accepted | Busca lexical determinística no catálogo (V1) vs busca semântica (`pgvector`, V3). |
+| [ADR-0005](adr/0005-department-scope-guard-and-beneficiary-team.md) | Accepted | Separação entre departamento orçamentário, `beneficiary_team` e `DepartmentScopeGuard`. |
+| [ADR-0006](adr/0006-guided-chat-ui-and-progressive-feedback.md) | Accepted | Evolução incremental do chat guiado na UI Vanilla (sem SPA nem SSE no V1). |
+
+---
+
+## 4. Especificações Técnicas (`docs/specs/` — *local-only*)
+
+> **Nota de versionamento:** `docs/specs/` é ignorado no Git (`.gitignore`) — as especificações técnicas são artefatos locais de apoio à implementação por IA/TDD e não são versionadas para evitar conflitos e confusão entre múltiplos desenvolvedores. A documentação versionada de referência é composta por `docs/product/`, `docs/prd/` e `docs/adr/`.
+
+| Arquivo local | Status | Escopo |
+| :--- | :--- | :--- |
+| `docs/specs/conversational-agent-spec.md` | Hardened v2 *(pronta p/ Slice 1)* | Experiência conversacional V1 (`RF-01`..`RF-06` + correções Red-Team `RT-01`..`RT-08`). |
+| `docs/specs/frontend-ux-evolution-spec.md` | Implemented | Evolução UX do front-end e gestão de cadastros mestres (`PROCU-22`..`PROCU-27`). |
+| `docs/specs/v3-platform-spec.md` | Implemented *(histórica)* | OAuth2/JWT, TTL de *Budget Hold* e observabilidade (`PROCU-12`..`PROCU-14`). |
+| `docs/specs/quality-gates-remediation-spec.md` | Concluída | Remediação de Spotless, SpotBugs/FindSecBugs, Biome e Pitest. |
+| `docs/specs/post-v2-hardening-spec.md` | Concluída | Hardening de concorrência, evals V2 e CI automatizado. |
+| `docs/specs/it-procurement-spec.md` | Referência histórica V2 | Especificação fundacional do motor determinístico de compras de TI. |
+
+---
+
+## Onde Colocar Novos Documentos
+
+- Nova decisão arquitetural ou *trade-off* de stack → `docs/adr/000N-<tema-em-kebab-case>.md`
+- Novo problema, KPIs, personas e priorização MoSCoW → `docs/prd/<escopo>.md`
+- Nova especificação técnica em slices verticais (TDD, *local-only*) → `docs/specs/<escopo>-spec.md`
+- Regra de negócio, fluxo, caso de uso, RBAC ou glossário → `docs/product/<documento>.md`

@@ -1,7 +1,7 @@
 # Regras de Negócio — IT Procurement Agent
 
-> **Fonte de verdade operacional:** implementadas de forma 100% determinística em `PolicyService`, `OrderService`, `BudgetHoldExpirationJob`, `MasterDataAdminService` e `SecurityConfig`.  
-> **Referências arquiteturais:** [ADR-0001](../adr/0001-minimalist-frontend-stack.md) · [ADR-0002](../adr/0002-backend-stack-and-architecture.md) · [Especificação histórica V2](../it-procurement-spec.md)
+> **Fonte de verdade operacional (`as-built`, schema `V1..V10`):** regras implementadas em `PolicyService`, `OrderService`, `BudgetHoldExpirationJob`, `MasterDataAdminService`, `ProcurementAgent` e `SecurityConfig`. Evoluções planejadas para o V1 conversacional (`V11`) estão marcadas explicitamente como *(Planejado V1)*.  
+> **Referências arquiteturais:** [ADR-0001](../adr/0001-minimalist-frontend-stack.md) · [ADR-0002](../adr/0002-backend-stack-and-architecture.md) · [ADR-0003](../adr/0003-conversational-multi-turn-and-query-mode.md) · [ADR-0004](../adr/0004-deterministic-lexical-catalog-search.md) · [ADR-0005](../adr/0005-department-scope-guard-and-beneficiary-team.md) · [ADR-0006](../adr/0006-guided-chat-ui-and-progressive-feedback.md) *(spec histórica local: `docs/specs/it-procurement-spec.md`)*
 
 ---
 
@@ -9,7 +9,7 @@
 
 - **RN-00 (Autenticação Stateless e Identidade Vinculada ao Token):**
   - Todos os endpoints `/api/**` exigem JWT válido (`401 Unauthorized` em `ProblemDetail` se ausente, inválido ou expirado). Apenas assets estáticos da UI (`/`, `/index.html`, `/styles.css`, `/js/**`) e probes `/actuator/health`, `/actuator/health/liveness`, `/actuator/health/readiness` são públicos.
-  - `requester`, `department`, `approver` e `approverRole` são extraídos **exclusivamente** do JWT (`sub`, `department_id` e `roles`/`scope`/`scp`) via `JwtClaimExtractor` — nunca confiados ao body JSON ou ao LLM.
+  - `requester`, `department`, `approver` e `approverRole` são extraídos **exclusivamente** do JWT (`sub`, `department_id` e `roles`/`scope`/`scp`) via `JwtClaimExtractor` — nunca confiados ao body JSON ou ao LLM. *(Ressalva as-built pré-V1: `getDepartmentBudgets` e `submitPurchaseOrder` em `ProcurementTools.java` ainda expõem `@ToolParam department`, a ser removido no V1 conforme [ADR-0005](../adr/0005-department-scope-guard-and-beneficiary-team.md); além disso, `GET /api/budgets?department=` aceita query param autenticado.)*
   - Aprovação humana (`POST /api/approvals/{orderId}/decision`) exige `ROLE_IT_MANAGER` ou `ROLE_IT_DIRECTOR` (`403 Forbidden` para outros papéis).
   - Endpoints `/actuator/prometheus` e `/actuator/info` exigem `ROLE_OPS` ou `ROLE_ADMIN`.
   - Mutações administrativas de cadastros mestres (`POST`/`PATCH` em `/api/suppliers/**` e `/api/catalog/**`) exigem `ROLE_IT_DIRECTOR` ou `ROLE_ADMIN`; leituras `GET` são liberadas a qualquer usuário autenticado.
@@ -21,12 +21,12 @@
 ### Fase 1 — Pré-Cotação (sem lock de orçamento)
 1. **RN-01 (Departamento):** apenas `TI` (case-insensitive) é permitido. Outros departamentos → `REJECTED` (`DEPARTMENT_NOT_ALLOWED`, sem lookup no catálogo).
 2. **RN-02 (Catálogo & *Shadow IT*):** item é buscado em `catalog_items` por `LOWER(TRIM(item_name))`.
-   - Item inexistente: `POST /api/orders` retorna `404 Not Found`; quando invocado pela tool do agente, persiste/retorna `REJECTED` (`CATALOG_ITEM_NOT_FOUND`).
+   - Item inexistente: **as-built atual:** `OrderService` lança `ResourceNotFoundException` (`404 Not Found`) tanto em `POST /api/orders` quanto via tool do agente. *(Planejado V1 — [ADR-0004](../adr/0004-deterministic-lexical-catalog-search.md): chamadas via tool passam a retornar `REJECTED` com `CATALOG_ITEM_NOT_FOUND`, mantendo `404` na API REST direta.)*
    - Se `sanctioned = false` → `REJECTED` (`SHADOW_IT_UNSANCTIONED_TOOL`) listando alternativas homologadas da mesma `capability_key`.
-3. **RN-03 (Estoque Interno / Pool SaaS):** soma `SUM(available_quantity)` em `internal_inventory` (`HARDWARE_STOCK` para hardware/periféricos; `SAAS_LICENSE_POOL` para SaaS). Se `SUM >= quantity` → `REJECTED` (`INTERNAL_STOCK_OR_LICENSE_AVAILABLE`) listando os `source_reference`.
+3. **RN-03 (Estoque Interno / Pool SaaS):** soma `SUM(available_quantity)` em `internal_inventory` (`HARDWARE_STOCK` agrupado por `catalog_item_id` para hardware/periféricos; `SAAS_LICENSE_POOL` agrupado por `capability_key` para SaaS). Se `SUM >= quantity` → `REJECTED` (`INTERNAL_STOCK_OR_LICENSE_AVAILABLE`) listando os `source_reference`.
 
 ### Fase 2 — Fornecedor, Cotação, Preço e Locks Financeiros
-4. **RN-04 (Fornecedor):** apenas `status = ACTIVE`. Se `supplierId` informado for `BLOCKED` → `REJECTED` (`SUPPLIER_BLOCKED`). Sem cotação para o item → `REJECTED` (`QUOTE_NOT_FOUND_FOR_SUPPLIER`).
+4. **RN-04 (Fornecedor):** apenas `status = ACTIVE`. Se `supplierId` informado não existir → `404 Not Found` (`ResourceNotFoundException`); se for `BLOCKED` → `REJECTED` (`SUPPLIER_BLOCKED`); sem cotação para o item → `REJECTED` (`QUOTE_NOT_FOUND_FOR_SUPPLIER`).
 5. **RN-06 (Mínimo de 3 Cotações):** exige no mínimo **3 cotações de fornecedores `ACTIVE`**, independente do valor (`MINIMUM_THREE_QUOTES_REQUIRED`).
 6. **RN-05 (InfoSec / SOC 2 / LGPD em UTC):** para `SAAS`, `CLOUD` e `SERVICE`:
    - `PUBLIC` / `INTERNAL`: sem exigência extra.
@@ -80,8 +80,9 @@
 
 - **RN-13 (*SoD*):** solicitante nunca pode aprovar/rejeitar o próprio pedido (`APPROVAL_DENIED` / `SOD_VIOLATION`, HTTP `422`, `noRollbackFor`).
 - **RN-14 (Hierarquia de Cargo):** `IT_DIRECTOR > IT_MANAGER`. `IT_MANAGER` tentando decidir pedido de `IT_DIRECTOR` → `APPROVAL_DENIED` / `INSUFFICIENT_APPROVER_ROLE`, HTTP `422`.
-- **RN-15 (Idempotência):** `Idempotency-Key` + `SHA-256` canônico (`AGENT|` e `ORDER|`). Mesmo hash → `200 OK`; payload divergente → `409 Conflict`. Comparação em tempo constante (`MessageDigest.isEqual`).
-- **RN-16 (Auditoria & Telemetria):** toda decisão (automática, humana, negada por SoD/cargo ou expirada por TTL) grava em `audit_logs` com tokens e custo estimado em USD; o agente também registra evento `AGENT_TELEMETRY` quando cria/rejeita PO.
+- **RN-15 (Idempotência):** `Idempotency-Key` (max `100` chars) + `SHA-256` canônico (`AGENT|` e `ORDER|`). Criação inicial em `POST /api/orders` retorna **`201 Created`**; replay com mesmo hash → **`200 OK`**; payload divergente → **`409 Conflict`**. Comparação em tempo constante (`MessageDigest.isEqual`). Em `OrderService.decideApproval`, decisão repetida na mesma direção (`APPROVED` já aprovado / `REJECTED` já rejeitado) é idempotente e retorna a PO existente (`200 OK`).
+- **RN-16 (Auditoria & Telemetria):** toda decisão (automática, humana, negada por SoD/cargo ou expirada por TTL) grava em `audit_logs` com tokens e custo estimado em USD; no agente, sempre que existe PO persistida (`APPROVED`/`PENDING_APPROVAL`/`REJECTED`), grava `AGENT_TELEMETRY`; sem PO, grava o próprio status (`NEEDS_CLARIFICATION`/`REJECTED`).
 - **RN-19 (Fronteira *untrusted* e Fallbacks do Agente):**
   - Sem PO persistida, o agente **nunca** pode retornar `APPROVED` ou `PENDING_APPROVAL` — apenas `REJECTED` (`AGENT_REJECTED`) ou `NEEDS_CLARIFICATION`.
   - Se o LLM deixar de chamar `submitPurchaseOrder`, `ProcurementAgent` aplica fallbacks determinísticos para **Shadow IT** (`sanctioned = false` citado por nome inteiro na mensagem) e para **estoque interno / pool SaaS** (quando departamento é `TI` e a mensagem contém verbo de compra + quantidade explícita com saldo suficiente).
+  - *(Estado atual pré-V1: ainda não existe separação `QUERY`/`TRANSACTION` — o fallback de *Shadow IT* pode disparar mesmo em perguntas informativas que citem o nome inteiro de um item não homologado. Correção prevista em [ADR-0003](../adr/0003-conversational-multi-turn-and-query-mode.md).)*

@@ -59,7 +59,7 @@ Este ADR registra **retrospectivamente** as decisões já implementadas no backe
 ### 4.3 Orquestração de IA e Fronteira de Segurança
 - **Spring AI 1.0.0 (`spring-ai-starter-model-openai`)** apontando para **DeepSeek** via API OpenAI-compatível (`DEEPSEEK_BASE_URL`, `DEEPSEEK_MODEL`, `DEEPSEEK_API_KEY`, `temperature: 0.0`).
 - **System prompt externalizado** em `src/main/resources/prompts/procurement-system.md` (nunca hardcoded em Java).
-- **Fronteira *untrusted*:** identidade (`requester`/`department`), `Idempotency-Key` e cálculos financeiros **nunca** são expostos como `@ToolParam` ao LLM; toda decisão passa por `PolicyService`/`OrderService` e grava trilha em `audit_logs` com tokens e custo estimado em USD.
+- **Fronteira *untrusted*:** identidade (`requester`), `Idempotency-Key` e cálculos financeiros **nunca** são expostos como `@ToolParam` ao LLM; toda decisão passa por `PolicyService`/`OrderService` e grava trilha em `audit_logs` com tokens e custo estimado em USD. *(Nota as-built pré-V1: `getDepartmentBudgets` e `submitPurchaseOrder` em `ProcurementTools.java` ainda expõem `@ToolParam department`, com remoção prevista em [ADR-0005](0005-department-scope-guard-and-beneficiary-team.md).)*
 
 ### 4.4 Segurança e Observabilidade
 - **Spring Security OAuth2 Resource Server** *stateless* (JWT via `JWK Set URI`, `Issuer URI` ou `HS256` em dev/testes), retornando `ProblemDetail` (RFC 7807) em erros `401`, `403`, `404`, `409`, `422` e `400`.

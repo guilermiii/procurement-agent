@@ -14,7 +14,7 @@ Agente de compras corporativas com IA, regras de negócio determinísticas, apro
 - Estratégia de testes e evals: `.agents/rules/testing-strategy.md`
 - Padrões de front-end (anti-XSS, JWT UX, Playwright): `.agents/rules/frontend-standards.md`
 - Fluxo de entrega `PROCU-*` e auditoria de PR: `.agents/rules/procu-workflow.md`
-- Regras de negócio vigentes: `docs/business/business-rules.md` e `docs/it-procurement-spec.md`
+- Regras de negócio vigentes: `docs/product/business-rules.md` (índice geral em `docs/README.md`; PRDs em `docs/prd/`; specs em `docs/specs/` são *local-only* e ignoradas no Git)
 - **ADRs (`docs/adr/`):** consulte **sob demanda** apenas ao tomar, comparar ou reavaliar decisões de arquitetura/stack.
 
 ## Comandos Úteis
