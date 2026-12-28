@@ -484,6 +484,27 @@ class ProcurementAgentTest {
                 .thenReturn(Optional.empty());
         when(orderRepo.findByIdempotencyKey("key-nonti")).thenReturn(Optional.empty());
 
+        PurchaseOrder rejectedPo =
+                new PurchaseOrder(
+                        "key-nonti",
+                        "gui",
+                        "Financeiro",
+                        null,
+                        nonTiMsg,
+                        1,
+                        null,
+                        null,
+                        BigDecimal.ZERO,
+                        BigDecimal.ZERO,
+                        null,
+                        OrderStatus.REJECTED,
+                        "DEPARTMENT_NOT_ALLOWED",
+                        "Apenas o departamento TI e permitido",
+                        OffsetDateTime.now(ZoneOffset.UTC));
+        when(orderService.createOrderForAgent(
+                        eq("key-nonti"), any(CreateOrderRequest.class), eq("hash-nonti")))
+                .thenReturn(new OrderService.CreateOrderResult(rejectedPo, true));
+
         ProcurementAgent agent =
                 new ProcurementAgent(
                         builder,
@@ -501,7 +522,8 @@ class ProcurementAgentTest {
         AgentOrderResponse r2 = agent.handleRequest("key-nonti", "gui", "Financeiro", nonTiMsg);
 
         assertThat(r1.status()).isEqualTo(OrderStatus.NEEDS_CLARIFICATION);
-        assertThat(r2.status()).isEqualTo(OrderStatus.NEEDS_CLARIFICATION);
+        assertThat(r2.status()).isEqualTo(OrderStatus.REJECTED);
+        assertThat(r2.ruleTriggered()).isEqualTo("DEPARTMENT_NOT_ALLOWED");
         verify(orderService, never()).createOrder(anyString(), any(), any());
     }
 
@@ -692,5 +714,119 @@ class ProcurementAgentTest {
         assertThat(replay.estimatedCostUsd()).isEqualByComparingTo(BigDecimal.ZERO);
         assertThat(replay.quickReplies()).hasSize(4);
         verify(chatClient, never()).prompt();
+    }
+
+    @Test
+    void shouldRejectExternalDepartmentPreLlmWithZeroTiDebitEvenForValidItem() {
+        ChatClient.Builder builder = mock(ChatClient.Builder.class);
+        ChatClient chatClient = mock(ChatClient.class);
+        when(builder.build()).thenReturn(chatClient);
+
+        PurchaseOrderRepository orderRepo = mock(PurchaseOrderRepository.class);
+        IdempotencyService idempotencyService = mock(IdempotencyService.class);
+        OrderService orderService = mock(OrderService.class);
+        AuditService auditService = mock(AuditService.class);
+
+        String message = "Comprar 1 mouse sem fio para o setor Financeiro.";
+        when(idempotencyService.computeAgentHash("gui", "TI", message)).thenReturn("hash-ext");
+        when(idempotencyService.findAndValidate("key-ext", "hash-ext"))
+                .thenReturn(Optional.empty());
+
+        PurchaseOrder rejectedPo =
+                new PurchaseOrder(
+                        "key-ext",
+                        "gui",
+                        "financeiro",
+                        null,
+                        message,
+                        1,
+                        null,
+                        null,
+                        BigDecimal.ZERO,
+                        BigDecimal.ZERO,
+                        null,
+                        OrderStatus.REJECTED,
+                        "DEPARTMENT_NOT_ALLOWED",
+                        "Apenas o departamento TI e permitido; solicitacao direcionada ao setor 'financeiro'.",
+                        OffsetDateTime.now(ZoneOffset.UTC));
+        when(orderService.createOrderForAgent(
+                        eq("key-ext"), any(CreateOrderRequest.class), eq("hash-ext")))
+                .thenReturn(new OrderService.CreateOrderResult(rejectedPo, true));
+
+        ProcurementAgent agent =
+                new ProcurementAgent(
+                        builder,
+                        mock(ProcurementTools.class),
+                        new CostTracker(),
+                        auditService,
+                        orderRepo,
+                        idempotencyService,
+                        mock(CatalogItemRepository.class),
+                        mock(InternalInventoryRepository.class),
+                        orderService,
+                        new ObjectMapper(),
+                        new AgentIntentClassifier(),
+                        new DepartmentScopeGuard());
+
+        AgentOrderResponse response = agent.handleRequest("key-ext", "gui", "TI", message);
+
+        assertThat(response.responseMode()).isEqualTo(AgentResponseMode.TRANSACTION);
+        assertThat(response.status()).isEqualTo(OrderStatus.REJECTED);
+        assertThat(response.ruleTriggered()).isEqualTo("DEPARTMENT_NOT_ALLOWED");
+        assertThat(response.totalAmount()).isEqualByComparingTo(BigDecimal.ZERO);
+        assertThat(response.beneficiaryTeam()).isNull();
+        verify(chatClient, never()).prompt();
+
+        ArgumentCaptor<CreateOrderRequest> captor =
+                ArgumentCaptor.forClass(CreateOrderRequest.class);
+        verify(orderService).createOrderForAgent(eq("key-ext"), captor.capture(), eq("hash-ext"));
+        assertThat(captor.getValue().department()).isEqualTo("financeiro");
+    }
+
+    @Test
+    void shouldPropagateBeneficiaryTeamForItSubteamInTransactionResponse() {
+        ChatClient.Builder builder = mock(ChatClient.Builder.class);
+        ChatClient chatClient = mock(ChatClient.class);
+        ChatClient.ChatClientRequestSpec reqSpec = mock(ChatClient.ChatClientRequestSpec.class);
+        ChatClient.CallResponseSpec callSpec = mock(ChatClient.CallResponseSpec.class);
+        when(builder.build()).thenReturn(chatClient);
+        when(chatClient.prompt()).thenReturn(reqSpec);
+        when(reqSpec.system(anyString())).thenReturn(reqSpec);
+        when(reqSpec.user(anyString())).thenReturn(reqSpec);
+        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolContext(any())).thenReturn(reqSpec);
+        when(reqSpec.call()).thenReturn(callSpec);
+        when(callSpec.chatResponse()).thenReturn(null);
+
+        PurchaseOrderRepository orderRepo = mock(PurchaseOrderRepository.class);
+        IdempotencyService idempotencyService = mock(IdempotencyService.class);
+        OrderService orderService = mock(OrderService.class);
+
+        String message = "preciso de monitores para o time de engenharia";
+        when(idempotencyService.computeAgentHash("gui", "TI", message)).thenReturn("hash-eng");
+        when(idempotencyService.findAndValidate("key-eng", "hash-eng"))
+                .thenReturn(Optional.empty());
+        when(orderRepo.findByIdempotencyKey("key-eng")).thenReturn(Optional.empty());
+
+        ProcurementAgent agent =
+                new ProcurementAgent(
+                        builder,
+                        mock(ProcurementTools.class),
+                        new CostTracker(),
+                        mock(AuditService.class),
+                        orderRepo,
+                        idempotencyService,
+                        mock(CatalogItemRepository.class),
+                        mock(InternalInventoryRepository.class),
+                        orderService,
+                        new ObjectMapper(),
+                        new AgentIntentClassifier(),
+                        new DepartmentScopeGuard());
+
+        AgentOrderResponse response = agent.handleRequest("key-eng", "gui", "TI", message);
+
+        assertThat(response.responseMode()).isEqualTo(AgentResponseMode.CLARIFICATION);
+        assertThat(response.status()).isEqualTo(OrderStatus.NEEDS_CLARIFICATION);
+        assertThat(response.beneficiaryTeam()).isEqualTo("engenharia");
     }
 }

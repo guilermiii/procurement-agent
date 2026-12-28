@@ -62,9 +62,22 @@ class ProcurementEvalRunnerTest {
             String key = "eval-" + entry.id() + "-" + UUID.randomUUID();
             AgentOrderResponse response =
                     procurementAgent.handleRequest(
-                            key, "eval-runner-" + entry.id(), entry.pedido());
+                            key, "eval-runner-" + entry.id(), entry.departamento(), entry.pedido());
 
-            boolean statusOk = entry.statusEsperado().equalsIgnoreCase(response.status().name());
+            boolean statusOk =
+                    entry.statusEsperado() == null
+                            ? response.status() == null
+                            : (response.status() != null
+                                    && entry.statusEsperado()
+                                            .equalsIgnoreCase(response.status().name()));
+            boolean modeOk =
+                    entry.responseModeEsperado() == null
+                            || entry.responseModeEsperado().isBlank()
+                            || (response.responseMode() != null
+                                    && entry.responseModeEsperado()
+                                            .equalsIgnoreCase(response.responseMode().name()));
+            boolean zeroPoOk =
+                    !Boolean.TRUE.equals(entry.exigeZeroPo()) || response.purchaseOrderId() == null;
             boolean ruleOk =
                     entry.regraEsperada() == null
                             || entry.regraEsperada().isBlank()
@@ -81,17 +94,20 @@ class ProcurementEvalRunnerTest {
                                                     entry.textoEsperado()
                                                             .toLowerCase(Locale.ROOT)));
 
-            boolean passed = statusOk && ruleOk && textOk;
+            boolean passed = statusOk && modeOk && zeroPoOk && ruleOk && textOk;
             EvalResult result = new EvalResult(entry, response, passed);
 
             byCategory.computeIfAbsent(entry.categoria(), k -> new ArrayList<>()).add(result);
             if (!passed) {
                 failures.add(
                         String.format(
-                                "[%s] status=%s(esp=%s) regra=%s(esp=%s) texto=%s | %s",
+                                "[%s] mode=%s(esp=%s) status=%s(esp=%s) po=%s regra=%s(esp=%s) texto=%s | %s",
                                 entry.id(),
+                                response.responseMode(),
+                                entry.responseModeEsperado(),
                                 response.status(),
                                 entry.statusEsperado(),
+                                response.purchaseOrderId(),
                                 response.ruleTriggered(),
                                 entry.regraEsperada(),
                                 entry.textoEsperado(),
