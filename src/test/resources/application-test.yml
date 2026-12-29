@@ -10,6 +10,8 @@ procurement:
       secret: test-secret-key-for-hs256-signing-minimum-32-bytes!
   budget-hold:
     sweep-interval: PT1H
+  embeddings:
+    enabled: false
 
 management:
   otlp:

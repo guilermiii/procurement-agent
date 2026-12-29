@@ -3,14 +3,16 @@ package com.portfolio.procurement.integration;
 import java.util.Map;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.utility.DockerImageName;
 
 /**
- * JVM-wide singleton PostgreSQL 17 Testcontainer backed by tmpfs and tuned for ephemeral test
- * workloads so all integration tests reuse a single database container.
+ * JVM-wide singleton PostgreSQL 17 (with pgvector) Testcontainer backed by tmpfs and tuned for
+ * ephemeral test workloads so all integration tests reuse a single database container.
  */
 public final class SharedPostgresContainer {
 
-    private static final String IMAGE = "postgres:17-alpine";
+    private static final DockerImageName IMAGE =
+            DockerImageName.parse("pgvector/pgvector:pg17").asCompatibleSubstituteFor("postgres");
 
     @SuppressWarnings("resource")
     public static final PostgreSQLContainer<?> INSTANCE =
