@@ -3,12 +3,14 @@ package com.portfolio.procurement.repository;
 import com.portfolio.procurement.model.AgentConversation;
 import jakarta.persistence.LockModeType;
 import java.time.OffsetDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -61,4 +63,16 @@ public interface AgentConversationRepository extends JpaRepository<AgentConversa
             nativeQuery = true)
     List<AgentConversation> findPurgeableExpiredForUpdateSkipLocked(
             @Param("purgeCutoff") OffsetDateTime purgeCutoff, @Param("limit") int limit);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query(
+            value =
+                    """
+                    UPDATE agent_conversations
+                    SET status = 'EXPIRED',
+                        updated_at = :now
+                    WHERE id IN (:ids)
+                    """,
+            nativeQuery = true)
+    int markExpiredByIds(@Param("ids") Collection<UUID> ids, @Param("now") OffsetDateTime now);
 }
