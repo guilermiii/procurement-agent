@@ -201,16 +201,8 @@ class AgentRateLimitFilterTest {
                 .isEqualTo(HttpStatus.OK.value());
         assertThat(filter.trackedBucketCount()).isEqualTo(5);
 
-        // Directly verify multi-drop helper keeps the exact newest (maxBuckets - 1) entries
-        java.lang.reflect.Method evict =
-                AgentRateLimitFilter.class.getDeclaredMethod(
-                        "evictStaleBucketsIfNeeded", long.class, String.class);
-        evict.setAccessible(true);
-        java.lang.reflect.Field maxBucketsField =
-                AgentRateLimitFilter.class.getDeclaredField("maxBuckets");
-        maxBucketsField.setAccessible(true);
-        maxBucketsField.setInt(filter, 3);
-        evict.invoke(filter, clock.instant().toEpochMilli(), "u-new");
+        // Directly verify multi-drop helper keeps the exact newest entries without sorting the map
+        filter.evictOldestBuckets(3, "u-new");
         assertThat(filter.trackedBucketCount()).isEqualTo(2);
         // After u1 evicted u2, buckets held u3 (t=10s), u4 (t=15s), u5 (t=20s), u6 (t=25s), u1
         // (t=25s).

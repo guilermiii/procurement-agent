@@ -156,7 +156,7 @@ public class AgentRateLimitFilter extends OncePerRequestFilter {
         }
     }
 
-    private void evictOldestBuckets(int toDrop, String incomingKey) {
+    void evictOldestBuckets(int toDrop, String incomingKey) {
         if (toDrop <= 0) {
             return;
         }
