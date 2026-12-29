@@ -7,6 +7,7 @@ import com.portfolio.procurement.dto.CreateCatalogItemRequest;
 import com.portfolio.procurement.dto.TriageCatalogInclusionRequest;
 import com.portfolio.procurement.model.CatalogInclusionRequest;
 import com.portfolio.procurement.model.CatalogInclusionStatus;
+import com.portfolio.procurement.repository.AgentConversationRepository;
 import com.portfolio.procurement.repository.CatalogInclusionRequestRepository;
 import com.portfolio.procurement.repository.CatalogItemRepository;
 import java.math.BigDecimal;
@@ -33,6 +34,7 @@ public class CatalogInclusionRequestService {
 
     private final CatalogInclusionRequestRepository requestRepository;
     private final CatalogItemRepository catalogItemRepository;
+    private final AgentConversationRepository conversationRepository;
     private final MasterDataAdminService masterDataAdminService;
     private final AuditService auditService;
     private final Clock clock;
@@ -40,11 +42,13 @@ public class CatalogInclusionRequestService {
     public CatalogInclusionRequestService(
             CatalogInclusionRequestRepository requestRepository,
             CatalogItemRepository catalogItemRepository,
+            AgentConversationRepository conversationRepository,
             MasterDataAdminService masterDataAdminService,
             AuditService auditService,
             Clock clock) {
         this.requestRepository = requestRepository;
         this.catalogItemRepository = catalogItemRepository;
+        this.conversationRepository = conversationRepository;
         this.masterDataAdminService = masterDataAdminService;
         this.auditService = auditService;
         this.clock = clock;
@@ -72,6 +76,23 @@ public class CatalogInclusionRequestService {
                 requesterSub != null && !requesterSub.isBlank() ? requesterSub.trim() : "unknown";
         String safeDepartment =
                 department != null && !department.isBlank() ? department.trim() : "TI";
+
+        if (request.conversationId() != null) {
+            boolean ownsConversation =
+                    conversationRepository
+                            .findById(request.conversationId())
+                            .map(
+                                    c ->
+                                            c.getOwnerSub() != null
+                                                    && c.getOwnerSub()
+                                                            .trim()
+                                                            .equalsIgnoreCase(safeRequester))
+                            .orElse(false);
+            if (!ownsConversation) {
+                throw new ResourceNotFoundException(
+                        "Conversa nao encontrada: " + request.conversationId());
+            }
+        }
 
         CatalogInclusionRequest saved =
                 requestRepository.save(
@@ -202,7 +223,12 @@ public class CatalogInclusionRequestService {
                     "Para homologar o item no catalogo, informe categoria, capabilityKey, ciclo de cobranca e classificacao de dados.");
         }
 
-        boolean sanctioned = request.sanctioned() == null || request.sanctioned();
+        if (Boolean.FALSE.equals(request.sanctioned())) {
+            throw new UnprocessableEntityException(
+                    RULE_INVALID_HOMOLOGATION_DATA,
+                    "Itens homologados na triagem devem ter sanctioned=true.");
+        }
+
         CatalogLookupResponse createdItem =
                 masterDataAdminService.createCatalogItem(
                         new CreateCatalogItemRequest(
@@ -211,7 +237,7 @@ public class CatalogInclusionRequestService {
                                 request.capabilityKey().trim(),
                                 request.billingCycle(),
                                 request.dataClassification(),
-                                sanctioned),
+                                true),
                         safeActor);
 
         entity.approve(safeActor, cleanNotes, createdItem.id(), now);

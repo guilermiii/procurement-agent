@@ -546,7 +546,14 @@ public final class ProcurementAgent {
                                 .matches("(?s).*\\b(STATUS|DECIS[AÃ]O)\\b\\W*REJECTED\\b.*");
         OrderStatus fallbackStatus =
                 explicitReject ? OrderStatus.REJECTED : OrderStatus.NEEDS_CLARIFICATION;
-        String fallbackRule = explicitReject ? "AGENT_REJECTED" : "NEEDS_CLARIFICATION";
+        boolean uncatalogedNotFound =
+                !explicitReject
+                        && turnCollector.isUncatalogedItemNotFound()
+                        && turnCollector.catalogOptions().isEmpty();
+        String fallbackRule =
+                explicitReject
+                        ? "AGENT_REJECTED"
+                        : (uncatalogedNotFound ? "CATALOG_ITEM_NOT_FOUND" : "NEEDS_CLARIFICATION");
         AgentResponseMode resolvedMode =
                 explicitReject ? AgentResponseMode.TRANSACTION : AgentResponseMode.CLARIFICATION;
         List<QuickReplyOption> quickReplies =

@@ -2,6 +2,7 @@ const ORDER_STATUS_LABELS = {
   APPROVED: { label: "Aprovado", tone: "ok" },
   AUTO_APPROVED: { label: "Aprovado automaticamente", tone: "ok" },
   PENDING_APPROVAL: { label: "Aguardando aprovação", tone: "warn" },
+  PENDING_TRIAGE: { label: "Em triagem", tone: "warn" },
   PENDING_FINANCE_APPROVAL: { label: "Aguardando Financeiro", tone: "warn" },
   PENDING_DIRECTOR_APPROVAL: { label: "Aguardando Diretoria", tone: "warn" },
   NEEDS_CLARIFICATION: { label: "Aguardando esclarecimento", tone: "warn" },
@@ -227,7 +228,12 @@ export function describeAuditActor(log) {
   if (decision === "EXPIRED" || rule === "BUDGET_HOLD_EXPIRED") {
     return { key: "EXPIRED", label: "Expirado", tone: "expired" };
   }
-  if (rule === "HUMAN_APPROVED" || rule === "HUMAN_REJECTED") {
+  if (
+    rule === "HUMAN_APPROVED" ||
+    rule === "HUMAN_REJECTED" ||
+    rule === "CATALOG_INCLUSION_APPROVED" ||
+    rule === "CATALOG_INCLUSION_REJECTED"
+  ) {
     return { key: "HUMAN", label: "Humano", tone: "human" };
   }
   if (decision === "NEEDS_CLARIFICATION" || rule === "NEEDS_CLARIFICATION") {

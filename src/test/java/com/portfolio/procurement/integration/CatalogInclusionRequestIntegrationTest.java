@@ -35,6 +35,7 @@ class CatalogInclusionRequestIntegrationTest extends AbstractPostgresIntegration
                 "Bearer " + TestJwtHelper.token("mgr_user", "TI", List.of("IT_MANAGER"));
         String directorBearer =
                 "Bearer " + TestJwtHelper.token("dir_user", "TI", List.of("IT_DIRECTOR"));
+        String adminBearer = "Bearer " + TestJwtHelper.token("admin_user", "TI", List.of("ADMIN"));
 
         String uniqueItem = "windows-server-" + UUID.randomUUID().toString().substring(0, 8);
         String rejectedItem = "legacy-tool-" + UUID.randomUUID().toString().substring(0, 8);
@@ -42,6 +43,19 @@ class CatalogInclusionRequestIntegrationTest extends AbstractPostgresIntegration
         // 401 without JWT
         mockMvc.perform(get("/api/catalog/inclusion-requests"))
                 .andExpect(status().isUnauthorized());
+
+        // 404 when referencing nonexistent conversationId
+        mockMvc.perform(
+                        post("/api/catalog/inclusion-requests")
+                                .header("Authorization", employeeBearer)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        "{\"itemName\":\""
+                                                + uniqueItem
+                                                + "\",\"estimatedQuantity\":1,\"justification\":\"sem conversa\",\"conversationId\":\""
+                                                + UUID.randomUUID()
+                                                + "\"}"))
+                .andExpect(status().isNotFound());
 
         // Employee creates inclusion request (requester/dept derived from JWT)
         String createBody =
@@ -161,12 +175,13 @@ class CatalogInclusionRequestIntegrationTest extends AbstractPostgresIntegration
 
         mockMvc.perform(
                         post("/api/catalog/inclusion-requests/" + rejectId + "/triage")
-                                .header("Authorization", directorBearer)
+                                .header("Authorization", adminBearer)
                                 .contentType(MediaType.APPLICATION_JSON)
                                 .content(
                                         "{\"decision\":\"REJECTED\",\"triageNotes\":\"Fora de escopo\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("REJECTED"))
+                .andExpect(jsonPath("$.decidedBy").value("admin_user"))
                 .andExpect(jsonPath("$.createdCatalogItemId").doesNotExist());
 
         // Audit logs contain requested, approved and rejected events

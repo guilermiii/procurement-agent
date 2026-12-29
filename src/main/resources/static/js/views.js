@@ -591,10 +591,14 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     ]);
   }
 
+  let inclusionCardSeq = 0;
+
   function renderCatalogInclusionCard(resp) {
     if (resp?.ruleTriggered !== "CATALOG_ITEM_NOT_FOUND") return null;
 
+    const uid = `incl-chat-${++inclusionCardSeq}`;
     const itemInput = el("input", {
+      id: `${uid}-item`,
       type: "text",
       class: "inclusion-item-input",
       placeholder: "Ex.: windows-server",
@@ -602,12 +606,14 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       maxlength: 200,
     });
     const editionInput = el("input", {
+      id: `${uid}-edition`,
       type: "text",
       class: "inclusion-edition-input",
       placeholder: "Ex.: 2022 Standard / Datacenter",
       maxlength: 120,
     });
     const qtyInput = el("input", {
+      id: `${uid}-qty`,
       type: "number",
       class: "inclusion-qty-input",
       min: "1",
@@ -616,6 +622,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       required: true,
     });
     const teamInput = el("input", {
+      id: `${uid}-team`,
       type: "text",
       class: "inclusion-team-input",
       placeholder: "Ex.: engenharia",
@@ -623,6 +630,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       value: resp.beneficiaryTeam ? String(resp.beneficiaryTeam) : "",
     });
     const justInput = el("textarea", {
+      id: `${uid}-just`,
       class: "inclusion-just-input",
       rows: "2",
       required: true,
@@ -704,12 +712,18 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
           text: "Item ainda não homologado. Abra uma solicitação estruturada para triagem de TI/Compras (não habilita compra sem 3 cotações ACTIVE).",
         }),
         el("div", { class: "form-grid" }, [
-          el("div", { class: "field" }, [el("label", { text: "Item desejado" }), itemInput]),
-          el("div", { class: "field" }, [el("label", { text: "Edição / versão (opcional)" }), editionInput]),
-          el("div", { class: "field" }, [el("label", { text: "Quantidade estimada" }), qtyInput]),
-          el("div", { class: "field" }, [el("label", { text: "Time beneficiário (opcional)" }), teamInput]),
+          el("div", { class: "field" }, [el("label", { for: `${uid}-item`, text: "Item desejado" }), itemInput]),
+          el("div", { class: "field" }, [
+            el("label", { for: `${uid}-edition`, text: "Edição / versão (opcional)" }),
+            editionInput,
+          ]),
+          el("div", { class: "field" }, [el("label", { for: `${uid}-qty`, text: "Quantidade estimada" }), qtyInput]),
+          el("div", { class: "field" }, [
+            el("label", { for: `${uid}-team`, text: "Time beneficiário (opcional)" }),
+            teamInput,
+          ]),
         ]),
-        el("div", { class: "field" }, [el("label", { text: "Justificativa" }), justInput]),
+        el("div", { class: "field" }, [el("label", { for: `${uid}-just`, text: "Justificativa" }), justInput]),
         feedbackHost,
         el("div", { class: "actions" }, [submitBtn]),
       ],
@@ -3367,7 +3381,9 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
       const actionHost = el("div", { class: "inclusion-triage-actions" });
 
       if (isAdminUx && reqItem.status === "PENDING_TRIAGE") {
+        const tid = `incl-triage-${reqItem.id}`;
         const capInput = el("input", {
+          id: `${tid}-cap`,
           type: "text",
           placeholder: "ex.: os_windows_server",
           maxlength: 100,
@@ -3376,35 +3392,42 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
             .replace(/[^a-z0-9]+/g, "_")
             .replace(/^_|_$/g, ""),
         });
-        const catSelect = el("select", {}, [
+        const catSelect = el("select", { id: `${tid}-cat` }, [
           el("option", { value: "SAAS", text: "SaaS" }),
           el("option", { value: "HARDWARE", text: "Hardware" }),
           el("option", { value: "PERIPHERAL", text: "Periférico" }),
           el("option", { value: "CLOUD", text: "Cloud" }),
           el("option", { value: "SERVICE", text: "Serviço" }),
         ]);
-        const cycleSelect = el("select", {}, [
+        const cycleSelect = el("select", { id: `${tid}-cycle` }, [
           el("option", { value: "ANNUAL", text: "Anual" }),
           el("option", { value: "MONTHLY", text: "Mensal" }),
           el("option", { value: "ONE_TIME", text: "Único" }),
         ]);
-        const dataSelect = el("select", {}, [
+        const dataSelect = el("select", { id: `${tid}-data` }, [
           el("option", { value: "INTERNAL", text: "Interno" }),
           el("option", { value: "PUBLIC", text: "Público" }),
           el("option", { value: "CONFIDENTIAL", text: "Confidencial" }),
           el("option", { value: "RESTRICTED_PII", text: "Restrito (PII)" }),
         ]);
         const notesInput = el("input", {
+          id: `${tid}-notes`,
           type: "text",
           placeholder: "Observações de triagem (opcional)",
           maxlength: 1000,
         });
-        const approveBtn = el("button", {
+        let approveBtn;
+        let rejectBtn;
+        const setTriageDisabled = (disabled) => {
+          approveBtn.disabled = disabled;
+          rejectBtn.disabled = disabled;
+        };
+        approveBtn = el("button", {
           type: "button",
           class: "btn btn-primary btn-sm",
           text: "Homologar item",
           onclick: async () => {
-            approveBtn.disabled = true;
+            setTriageDisabled(true);
             try {
               await api.triageCatalogInclusionRequest(reqItem.id, {
                 decision: "APPROVED",
@@ -3415,31 +3438,35 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
                 dataClassification: dataSelect.value,
                 sanctioned: true,
               });
+              if (!isActive()) return;
               notify(`Solicitação #${reqItem.id} homologada no catálogo.`, "ok");
               await loadAll({ preserveSelection: true });
             } catch (err) {
-              approveBtn.disabled = false;
+              if (!isActive()) return;
+              setTriageDisabled(false);
               notify(err?.message || "Erro ao homologar solicitação.", "error", {
                 ruleTriggered: err?.ruleTriggered,
               });
             }
           },
         });
-        const rejectBtn = el("button", {
+        rejectBtn = el("button", {
           type: "button",
           class: "btn btn-danger btn-sm",
           text: "Rejeitar",
           onclick: async () => {
-            rejectBtn.disabled = true;
+            setTriageDisabled(true);
             try {
               await api.triageCatalogInclusionRequest(reqItem.id, {
                 decision: "REJECTED",
                 triageNotes: notesInput.value.trim() || null,
               });
+              if (!isActive()) return;
               notify(`Solicitação #${reqItem.id} rejeitada.`, "ok");
               await loadAll({ preserveSelection: true });
             } catch (err) {
-              rejectBtn.disabled = false;
+              if (!isActive()) return;
+              setTriageDisabled(false);
               notify(err?.message || "Erro ao rejeitar solicitação.", "error", {
                 ruleTriggered: err?.ruleTriggered,
               });
@@ -3449,12 +3476,12 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
 
         actionHost.append(
           el("div", { class: "form-grid" }, [
-            el("div", { class: "field" }, [el("label", { text: "Categoria" }), catSelect]),
-            el("div", { class: "field" }, [el("label", { text: "Capability key" }), capInput]),
-            el("div", { class: "field" }, [el("label", { text: "Ciclo" }), cycleSelect]),
-            el("div", { class: "field" }, [el("label", { text: "Dados" }), dataSelect]),
+            el("div", { class: "field" }, [el("label", { for: `${tid}-cat`, text: "Categoria" }), catSelect]),
+            el("div", { class: "field" }, [el("label", { for: `${tid}-cap`, text: "Capability key" }), capInput]),
+            el("div", { class: "field" }, [el("label", { for: `${tid}-cycle`, text: "Ciclo" }), cycleSelect]),
+            el("div", { class: "field" }, [el("label", { for: `${tid}-data`, text: "Dados" }), dataSelect]),
           ]),
-          el("div", { class: "field" }, [el("label", { text: "Observações" }), notesInput]),
+          el("div", { class: "field" }, [el("label", { for: `${tid}-notes`, text: "Observações" }), notesInput]),
           el("div", { class: "actions" }, [approveBtn, rejectBtn]),
         );
       }

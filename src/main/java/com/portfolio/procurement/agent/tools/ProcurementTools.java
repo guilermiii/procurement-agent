@@ -170,6 +170,9 @@ public class ProcurementTools {
         }
 
         if (matches.isEmpty()) {
+            if (collector != null) {
+                collector.markUncatalogedItemNotFound();
+            }
             List<CatalogLookupResponse> similarSoftware =
                     catalogLookupService.findSanctionedByCategory(
                             ItemCategory.SAAS, SIMILAR_SOFTWARE_LIMIT);

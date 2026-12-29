@@ -24,6 +24,7 @@ import com.portfolio.procurement.model.CatalogInclusionStatus;
 import com.portfolio.procurement.model.CatalogItem;
 import com.portfolio.procurement.model.DataClassification;
 import com.portfolio.procurement.model.ItemCategory;
+import com.portfolio.procurement.repository.AgentConversationRepository;
 import com.portfolio.procurement.repository.CatalogInclusionRequestRepository;
 import com.portfolio.procurement.repository.CatalogItemRepository;
 import java.math.BigDecimal;
@@ -44,6 +45,7 @@ class CatalogInclusionRequestServiceTest {
 
     @Mock private CatalogInclusionRequestRepository requestRepository;
     @Mock private CatalogItemRepository catalogItemRepository;
+    @Mock private AgentConversationRepository conversationRepository;
     @Mock private MasterDataAdminService masterDataAdminService;
     @Mock private AuditService auditService;
 
@@ -57,6 +59,7 @@ class CatalogInclusionRequestServiceTest {
                 new CatalogInclusionRequestService(
                         requestRepository,
                         catalogItemRepository,
+                        conversationRepository,
                         masterDataAdminService,
                         auditService,
                         clock);
@@ -67,6 +70,15 @@ class CatalogInclusionRequestServiceTest {
         UUID convId = UUID.randomUUID();
         when(catalogItemRepository.findByNormalizedItemName("windows-server"))
                 .thenReturn(Optional.empty());
+        com.portfolio.procurement.model.AgentConversation conv =
+                new com.portfolio.procurement.model.AgentConversation(
+                        convId,
+                        "alice",
+                        "TI",
+                        com.portfolio.procurement.model.AgentConversationStatus.ACTIVE,
+                        java.time.OffsetDateTime.parse("2026-12-29T21:00:00Z"),
+                        java.time.OffsetDateTime.parse("2026-12-28T21:00:00Z"));
+        when(conversationRepository.findById(convId)).thenReturn(Optional.of(conv));
         when(requestRepository.save(any(CatalogInclusionRequest.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
 
@@ -323,5 +335,58 @@ class CatalogInclusionRequestServiceTest {
 
         assertEquals(
                 CatalogInclusionRequestService.RULE_INVALID_TRIAGE_DECISION, ex.getRuleTriggered());
+    }
+
+    @Test
+    void createRequestRejectsForeignOrMissingConversationId() {
+        UUID foreignConvId = UUID.randomUUID();
+        when(catalogItemRepository.findByNormalizedItemName("windows-server"))
+                .thenReturn(Optional.empty());
+        com.portfolio.procurement.model.AgentConversation foreignConv =
+                new com.portfolio.procurement.model.AgentConversation(
+                        foreignConvId,
+                        "bob",
+                        "TI",
+                        com.portfolio.procurement.model.AgentConversationStatus.ACTIVE,
+                        java.time.OffsetDateTime.parse("2026-12-29T21:00:00Z"),
+                        java.time.OffsetDateTime.parse("2026-12-28T21:00:00Z"));
+        when(conversationRepository.findById(foreignConvId)).thenReturn(Optional.of(foreignConv));
+
+        assertThrows(
+                ResourceNotFoundException.class,
+                () ->
+                        service.createRequest(
+                                new CreateCatalogInclusionRequest(
+                                        "windows-server", null, 1, "teste", null, foreignConvId),
+                                "alice",
+                                "TI"));
+    }
+
+    @Test
+    void triageApproveRejectsSanctionedFalse() {
+        CatalogInclusionRequest entity =
+                new CatalogInclusionRequest(
+                        "windows-server", null, 1, "teste", null, "alice", "TI", null);
+        when(requestRepository.findById(15L)).thenReturn(Optional.of(entity));
+
+        UnprocessableEntityException ex =
+                assertThrows(
+                        UnprocessableEntityException.class,
+                        () ->
+                                service.triageRequest(
+                                        15L,
+                                        new TriageCatalogInclusionRequest(
+                                                CatalogInclusionStatus.APPROVED,
+                                                "ok",
+                                                ItemCategory.SAAS,
+                                                "os_windows_server",
+                                                BillingCycle.ANNUAL,
+                                                DataClassification.INTERNAL,
+                                                false),
+                                        "dir"));
+
+        assertEquals(
+                CatalogInclusionRequestService.RULE_INVALID_HOMOLOGATION_DATA,
+                ex.getRuleTriggered());
     }
 }
