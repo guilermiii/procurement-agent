@@ -1567,6 +1567,25 @@ public final class ProcurementAgent {
                     0,
                     BigDecimal.ZERO);
         }
+        if (record.getPurchaseOrderId() == null && record.getResponsePayload() == null) {
+            return new AgentOrderResponse(
+                    idempotencyKey,
+                    AgentResponseMode.QUERY,
+                    null,
+                    null,
+                    null,
+                    BigDecimal.ZERO,
+                    null,
+                    "IDEMPOTENT_REPLAY",
+                    "O conteúdo original desta resposta foi removido pela política de retenção ou exclusão LGPD.",
+                    List.of(),
+                    List.of(),
+                    List.of(),
+                    List.of(),
+                    0,
+                    0,
+                    BigDecimal.ZERO);
+        }
         return new AgentOrderResponse(
                 idempotencyKey,
                 AgentResponseMode.CLARIFICATION,

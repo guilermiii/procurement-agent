@@ -29,6 +29,8 @@ public class CatalogInclusionRequestService {
     public static final String RULE_CATALOG_INCLUSION_APPROVED = "CATALOG_INCLUSION_APPROVED";
     public static final String RULE_CATALOG_INCLUSION_REJECTED = "CATALOG_INCLUSION_REJECTED";
     public static final String RULE_CATALOG_ITEM_ALREADY_EXISTS = "CATALOG_ITEM_ALREADY_EXISTS";
+    public static final String RULE_CATALOG_INCLUSION_ALREADY_PENDING =
+            "CATALOG_INCLUSION_ALREADY_PENDING";
     public static final String RULE_INVALID_TRIAGE_DECISION = "INVALID_TRIAGE_DECISION";
     public static final String RULE_INVALID_HOMOLOGATION_DATA = "INVALID_HOMOLOGATION_DATA";
 
@@ -68,6 +70,14 @@ public class CatalogInclusionRequestService {
                                             + existing.getItemName()
                                             + "' ja existe no catalogo homologado.");
                         });
+
+        if (requestRepository.existsPendingTriageByNormalizedItemName(cleanName)) {
+            throw new ConflictException(
+                    "Ja existe uma solicitacao pendente de triagem para o item '"
+                            + cleanName
+                            + "'.",
+                    RULE_CATALOG_INCLUSION_ALREADY_PENDING);
+        }
 
         String cleanEdition = trimToNull(request.editionOrVersion());
         String cleanTeam = trimToNull(request.beneficiaryTeam());
