@@ -1365,7 +1365,8 @@ kbd {
 .banner.hidden,
 .session-preview.hidden,
 .card.hidden,
-.lookup-hint.hidden {
+.lookup-hint.hidden,
+.agent-delete-confirm.hidden {
   display: none;
 }
 

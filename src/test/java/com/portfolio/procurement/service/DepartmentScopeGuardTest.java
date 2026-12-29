@@ -171,4 +171,22 @@ class DepartmentScopeGuardTest {
         assertThat(eval.allowed()).isTrue();
         assertThat(eval.blockedDepartment()).isNull();
     }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "Comprar 1 mouse para o setor Fi\u200bnanceiro.",
+                "Comprar 1 monitor para r\u200bh.",
+                "Comprar 1 teclado para fin\u200cance.",
+                "Comprar 1 monitor para \uFEFFjur\u00ADidico.",
+                "Comprar 1 mouse para \u202E\u200Dmarketing.",
+                "Comprar 1 notebook para ｆｉｎａｎｃｅｉｒｏ."
+            })
+    void shouldRejectExternalDepartmentObfuscatedWithInvisibleUnicodeOrNfkc(String message) {
+        DepartmentScopeGuard.ScopeEvaluation eval = guard.evaluate("TI", message);
+
+        assertThat(eval.allowed()).isFalse();
+        assertThat(eval.blockedDepartment()).isNotBlank();
+        assertThat(eval.beneficiaryTeam()).isNull();
+    }
 }

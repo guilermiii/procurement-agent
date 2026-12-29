@@ -1,6 +1,7 @@
 package com.portfolio.procurement.agent;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.portfolio.procurement.agent.tools.ProcurementTools;
 import com.portfolio.procurement.agent.tools.TurnContextCollector;
@@ -662,6 +663,9 @@ public final class ProcurementAgent {
                     conversationId);
         }
         String beneficiaryTeam = scopeEvaluation.beneficiaryTeam();
+        if (beneficiaryTeam == null && history != null && !history.isEmpty()) {
+            beneficiaryTeam = resolveBeneficiaryTeamFromHistory(history);
+        }
 
         TurnContextCollector turnCollector = new TurnContextCollector(listener);
         listener.onStep("EXECUTING_AGENT", "Processando pedido com o assistente...", "IN_PROGRESS");
@@ -1568,6 +1572,45 @@ public final class ProcurementAgent {
                     e);
             return null;
         }
+    }
+
+    private String resolveBeneficiaryTeamFromHistory(List<AgentMessage> history) {
+        for (int i = history.size() - 1; i >= 0; i--) {
+            AgentMessage msg = history.get(i);
+            if (msg.getRole() != AgentMessageRole.ASSISTANT) {
+                continue;
+            }
+            String payload = msg.getStructuredPayload();
+            if (payload == null || payload.isBlank()) {
+                continue;
+            }
+            try {
+                JsonNode root = objectMapper.readTree(payload);
+                String direct = extractTextOrNull(root.get("beneficiaryTeam"));
+                String sanitized = DepartmentScopeGuard.sanitizeBeneficiaryTeam(direct);
+                if (sanitized != null) {
+                    return sanitized;
+                }
+                JsonNode previewNode = root.get("confirmationPreview");
+                if (previewNode != null && previewNode.isObject()) {
+                    String previewTeam = extractTextOrNull(previewNode.get("beneficiaryTeam"));
+                    String sanitizedPreview =
+                            DepartmentScopeGuard.sanitizeBeneficiaryTeam(previewTeam);
+                    if (sanitizedPreview != null) {
+                        return sanitizedPreview;
+                    }
+                }
+            } catch (JsonProcessingException e) {
+                log.debug(
+                        "Ignorando structured_payload invalido ao recuperar beneficiaryTeam id={}",
+                        msg.getId());
+            }
+        }
+        return null;
+    }
+
+    private static String extractTextOrNull(JsonNode node) {
+        return node != null && node.isTextual() ? node.asText() : null;
     }
 
     private static List<Message> buildConversationMessages(

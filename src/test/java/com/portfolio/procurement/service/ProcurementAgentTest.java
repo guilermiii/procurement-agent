@@ -1977,4 +1977,210 @@ class ProcurementAgentTest {
         verify(orderService).createOrder(eq("k-nfd-pos"), captor.capture(), eq("h-nfd-pos"));
         assertThat(captor.getValue().itemName()).isEqualTo("cabo hdmi");
     }
+
+    @Test
+    void shouldPreserveBeneficiaryTeamFromHistoryOnMultiTurnPreviewAndOrder() {
+        ChatClient.Builder builder = mock(ChatClient.Builder.class);
+        ChatClient chatClient = mock(ChatClient.class);
+        ChatClient.ChatClientRequestSpec reqSpec = mock(ChatClient.ChatClientRequestSpec.class);
+        ChatClient.CallResponseSpec callSpec = mock(ChatClient.CallResponseSpec.class);
+        when(builder.build()).thenReturn(chatClient);
+        when(chatClient.prompt()).thenReturn(reqSpec);
+        when(reqSpec.system(anyString())).thenReturn(reqSpec);
+        when(reqSpec.messages(anyList())).thenReturn(reqSpec);
+        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<java.util.Map<String, Object>> ctxCaptor =
+                ArgumentCaptor.forClass(java.util.Map.class);
+        when(reqSpec.toolContext(ctxCaptor.capture())).thenReturn(reqSpec);
+        when(reqSpec.call()).thenReturn(callSpec);
+        when(callSpec.chatResponse()).thenReturn(null);
+
+        UUID convId = UUID.randomUUID();
+        PurchaseOrderRepository orderRepo = mock(PurchaseOrderRepository.class);
+        IdempotencyService idempotencyService = mock(IdempotencyService.class);
+        AuditService auditService = mock(AuditService.class);
+        ConversationService conversationService = mock(ConversationService.class);
+        OrderService orderService = mock(OrderService.class);
+
+        AgentMessage turn1User =
+                new AgentMessage(
+                        convId,
+                        "k-turn1",
+                        AgentMessageRole.USER,
+                        "preciso de monitores para o time de engenharia",
+                        AgentResponseMode.TRANSACTION,
+                        null,
+                        null,
+                        0,
+                        0,
+                        BigDecimal.ZERO,
+                        OffsetDateTime.now(ZoneOffset.UTC));
+        AgentMessage turn1Assistant =
+                new AgentMessage(
+                        convId,
+                        "k-turn1",
+                        AgentMessageRole.ASSISTANT,
+                        "Quantas unidades de monitor 27 polegadas você precisa?",
+                        AgentResponseMode.CLARIFICATION,
+                        null,
+                        "{\"status\":\"NEEDS_CLARIFICATION\",\"beneficiaryTeam\":\"engenharia\"}",
+                        0,
+                        0,
+                        BigDecimal.ZERO,
+                        OffsetDateTime.now(ZoneOffset.UTC));
+
+        PurchaseOrder po =
+                new PurchaseOrder(
+                        "k-turn2",
+                        "alice",
+                        "TI",
+                        1L,
+                        "monitor 27 polegadas",
+                        2,
+                        null,
+                        10L,
+                        new BigDecimal("1500.00"),
+                        new BigDecimal("3000.00"),
+                        ExpenseType.CAPEX,
+                        OrderStatus.PENDING_APPROVAL,
+                        "MANAGER_APPROVAL_UP_TO_5000",
+                        null,
+                        OffsetDateTime.now(ZoneOffset.UTC));
+
+        String turn2Msg = "2 unidades de monitor 27 polegadas, sem pressa";
+        when(idempotencyService.computeAgentHash("alice", "TI", turn2Msg, convId, false))
+                .thenReturn("h-turn2");
+        when(idempotencyService.findAndValidate("k-turn2", "h-turn2")).thenReturn(Optional.empty());
+        when(conversationService.tryAcquireTurnLock(convId, "k-turn2")).thenReturn(true);
+        when(conversationService.loadRecentHistory(convId, "alice"))
+                .thenReturn(List.of(turn1User, turn1Assistant));
+        when(orderRepo.findByIdempotencyKey("k-turn2")).thenReturn(Optional.of(po));
+        when(conversationService.recordTurn(
+                        any(),
+                        anyString(),
+                        anyString(),
+                        anyString(),
+                        anyString(),
+                        anyString(),
+                        any(),
+                        any(),
+                        any(),
+                        anyInt(),
+                        anyInt(),
+                        any()))
+                .thenReturn(convId);
+        when(idempotencyService.saveResponsePayloadIfAbsent(
+                        eq("k-turn2"), eq("h-turn2"), anyString()))
+                .thenReturn(true);
+
+        ProcurementAgent agent =
+                new ProcurementAgent(
+                        builder,
+                        mock(ProcurementTools.class),
+                        new CostTracker(),
+                        auditService,
+                        orderRepo,
+                        idempotencyService,
+                        mock(CatalogItemRepository.class),
+                        mock(InternalInventoryRepository.class),
+                        orderService,
+                        new ObjectMapper(),
+                        new AgentIntentClassifier(),
+                        new DepartmentScopeGuard(),
+                        conversationService);
+
+        AgentOrderResponse response =
+                agent.handleRequest("k-turn2", "alice", "TI", turn2Msg, convId, false);
+
+        assertThat(ctxCaptor.getValue())
+                .containsEntry(ProcurementTools.CTX_BENEFICIARY_TEAM, "engenharia");
+        assertThat(response.beneficiaryTeam()).isEqualTo("engenharia");
+        assertThat(response.status()).isEqualTo(OrderStatus.PENDING_APPROVAL);
+    }
+
+    @Test
+    void shouldPreserveBeneficiaryTeamFromPreviewStructuredPayloadInHistory() {
+        ChatClient.Builder builder = mock(ChatClient.Builder.class);
+        ChatClient chatClient = mock(ChatClient.class);
+        ChatClient.ChatClientRequestSpec reqSpec = mock(ChatClient.ChatClientRequestSpec.class);
+        ChatClient.CallResponseSpec callSpec = mock(ChatClient.CallResponseSpec.class);
+        when(builder.build()).thenReturn(chatClient);
+        when(chatClient.prompt()).thenReturn(reqSpec);
+        when(reqSpec.system(anyString())).thenReturn(reqSpec);
+        when(reqSpec.messages(anyList())).thenReturn(reqSpec);
+        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<java.util.Map<String, Object>> ctxCaptor =
+                ArgumentCaptor.forClass(java.util.Map.class);
+        when(reqSpec.toolContext(ctxCaptor.capture())).thenReturn(reqSpec);
+        when(reqSpec.call()).thenReturn(callSpec);
+        when(callSpec.chatResponse()).thenReturn(null);
+
+        UUID convId = UUID.randomUUID();
+        PurchaseOrderRepository orderRepo = mock(PurchaseOrderRepository.class);
+        IdempotencyService idempotencyService = mock(IdempotencyService.class);
+        ConversationService conversationService = mock(ConversationService.class);
+
+        AgentMessage turn1Preview =
+                new AgentMessage(
+                        convId,
+                        "k-prev",
+                        AgentMessageRole.ASSISTANT,
+                        "Revise os dados",
+                        AgentResponseMode.CLARIFICATION,
+                        null,
+                        "{\"confirmationPreview\":{\"itemName\":\"monitor 27 polegadas\",\"beneficiaryTeam\":\"engenharia\"}}",
+                        0,
+                        0,
+                        BigDecimal.ZERO,
+                        OffsetDateTime.now(ZoneOffset.UTC));
+
+        String turn2Msg = "2 unidades de monitor 27 polegadas, sem pressa";
+        when(idempotencyService.computeAgentHash("alice", "TI", turn2Msg, convId, true))
+                .thenReturn("h-turn2-prev");
+        when(idempotencyService.findAndValidate("k-turn2-prev", "h-turn2-prev"))
+                .thenReturn(Optional.empty());
+        when(conversationService.tryAcquireTurnLock(convId, "k-turn2-prev")).thenReturn(true);
+        when(conversationService.loadRecentHistory(convId, "alice"))
+                .thenReturn(List.of(turn1Preview));
+        when(orderRepo.findByIdempotencyKey("k-turn2-prev")).thenReturn(Optional.empty());
+        when(conversationService.recordTurn(
+                        any(),
+                        anyString(),
+                        anyString(),
+                        anyString(),
+                        anyString(),
+                        anyString(),
+                        any(),
+                        any(),
+                        any(),
+                        anyInt(),
+                        anyInt(),
+                        any()))
+                .thenReturn(convId);
+
+        ProcurementAgent agent =
+                new ProcurementAgent(
+                        builder,
+                        mock(ProcurementTools.class),
+                        new CostTracker(),
+                        mock(AuditService.class),
+                        orderRepo,
+                        idempotencyService,
+                        mock(CatalogItemRepository.class),
+                        mock(InternalInventoryRepository.class),
+                        mock(OrderService.class),
+                        new ObjectMapper(),
+                        new AgentIntentClassifier(),
+                        new DepartmentScopeGuard(),
+                        conversationService);
+
+        AgentOrderResponse response =
+                agent.handleRequest("k-turn2-prev", "alice", "TI", turn2Msg, convId, true);
+
+        assertThat(ctxCaptor.getValue())
+                .containsEntry(ProcurementTools.CTX_BENEFICIARY_TEAM, "engenharia");
+        assertThat(response.beneficiaryTeam()).isEqualTo("engenharia");
+    }
 }
