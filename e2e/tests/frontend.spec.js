@@ -2151,25 +2151,25 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator(".confirmation-preview-card")).toContainText("IT_DIRECTOR");
     expect(sentRequirePreview).toBe(true);
 
-    // Price drift 409 shows inline error and keeps card visible
+    // Price drift 409 shows inline error, disables stale confirm button, and offers new preview
     forceConflict = true;
     await page.click('.confirmation-preview-card button:has-text("Confirmar envio")');
     await expect(page.locator(".confirmation-preview-feedback")).toContainText("PREVIEW_PRICE_CHANGED");
+    await expect(page.locator('.confirmation-preview-card button:has-text("Preview desatualizado")')).toBeDisabled();
     expect(confirmCalls).toBe(1);
     expect(confirmKeyHeader).toBeTruthy();
 
-    // Retry confirms successfully with same card
-    forceConflict = false;
-    await page.click('.confirmation-preview-card button:has-text("Confirmar envio")');
-    await expect(page.locator(".confirmation-preview-card")).toContainText("Pedido #901 confirmado");
-    expect(confirmCalls).toBe(2);
+    // Request new preview via "Solicitar novo preview" (does not call /confirm)
+    await page.click('.confirmation-preview-card button:has-text("Solicitar novo preview")');
+    await expect(page.locator(".confirmation-preview-card")).toContainText("Preview cancelado para ajuste");
+    expect(confirmCalls).toBe(1);
 
-    // Second preview: clicking "Ajustar" cancels without calling /confirm
+    // Second preview: confirms successfully with Idempotency-Key
+    forceConflict = false;
     await page.fill("#agent-message", "Mais 1 notebook");
     await page.click('#panel-agent button[type="submit"]');
-    await page.click('.confirmation-preview-card button:has-text("Ajustar")');
-    await expect(page.locator(".confirmation-preview-card").last()).toContainText("Preview cancelado para ajuste");
-    await expect(page.locator("#agent-message")).toHaveValue(/1 notebook/);
+    await page.click('.confirmation-preview-card button:has-text("Confirmar envio")');
+    await expect(page.locator(".confirmation-preview-card").last()).toContainText("Pedido #901 confirmado");
     expect(confirmCalls).toBe(2);
   });
 });

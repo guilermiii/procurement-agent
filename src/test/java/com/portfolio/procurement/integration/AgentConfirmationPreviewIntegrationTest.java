@@ -186,6 +186,62 @@ class AgentConfirmationPreviewIntegrationTest extends AbstractPostgresIntegratio
     }
 
     @Test
+    void confirmRejectsWith404BeforePersistingOrderWhenConversationNotOwnedOrMissing()
+            throws Exception {
+        String requester = "conv-check-" + UUID.randomUUID().toString().substring(0, 8);
+        String bearer = "Bearer " + TestJwtHelper.token(requester, "TI", List.of("EMPLOYEE"));
+        String idempKey = "confirm-badconv-" + UUID.randomUUID();
+        String body =
+                objectMapper.writeValueAsString(
+                        java.util.Map.of(
+                                "conversationId",
+                                UUID.randomUUID().toString(),
+                                "itemName",
+                                "monitor 27 polegadas",
+                                "quantity",
+                                1,
+                                "expectedUnitPrice",
+                                new BigDecimal("1800.00"),
+                                "expectedTotalAmount",
+                                new BigDecimal("1800.00")));
+
+        mockMvc.perform(
+                        post("/api/agent/orders/confirm")
+                                .header("Authorization", bearer)
+                                .header("Idempotency-Key", idempKey)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(body))
+                .andExpect(status().isNotFound());
+
+        assertEquals(0, orderRepository.findByIdempotencyKey(idempKey).stream().count());
+    }
+
+    @Test
+    void confirmRejectsNegativeExpectedPriceWith400() throws Exception {
+        String requester = "neg-price-" + UUID.randomUUID().toString().substring(0, 8);
+        String bearer = "Bearer " + TestJwtHelper.token(requester, "TI", List.of("EMPLOYEE"));
+        String body =
+                objectMapper.writeValueAsString(
+                        java.util.Map.of(
+                                "itemName",
+                                "monitor 27 polegadas",
+                                "quantity",
+                                1,
+                                "expectedUnitPrice",
+                                new BigDecimal("-10.00"),
+                                "expectedTotalAmount",
+                                new BigDecimal("-10.00")));
+
+        mockMvc.perform(
+                        post("/api/agent/orders/confirm")
+                                .header("Authorization", bearer)
+                                .header("Idempotency-Key", "neg-" + UUID.randomUUID())
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(body))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
     void confirmRequiresAuthentication() throws Exception {
         mockMvc.perform(
                         post("/api/agent/orders/confirm")

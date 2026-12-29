@@ -14,7 +14,7 @@ public record AgentOrderConfirmRequest(
         @NotNull @Positive Integer quantity,
         Long supplierId,
         Integer maxDeliveryDays,
-        @NotNull BigDecimal expectedUnitPrice,
-        @NotNull BigDecimal expectedTotalAmount,
+        @NotNull @Positive BigDecimal expectedUnitPrice,
+        @NotNull @Positive BigDecimal expectedTotalAmount,
         String beneficiaryTeam,
         String justification) {}

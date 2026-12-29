@@ -25,12 +25,10 @@ import com.portfolio.procurement.repository.InternalInventoryRepository;
 import com.portfolio.procurement.repository.PurchaseOrderRepository;
 import com.portfolio.procurement.service.AgentIntentClassifier;
 import com.portfolio.procurement.service.AuditService;
-import com.portfolio.procurement.service.ConflictException;
 import com.portfolio.procurement.service.ConversationService;
 import com.portfolio.procurement.service.DepartmentScopeGuard;
 import com.portfolio.procurement.service.IdempotencyService;
 import com.portfolio.procurement.service.OrderService;
-import com.portfolio.procurement.service.UnprocessableEntityException;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -65,8 +63,6 @@ public final class ProcurementAgent {
     private static final String READ_ONLY_QUERY_RULE = "READ_ONLY_QUERY";
     private static final String DEPARTMENT_NOT_ALLOWED_RULE = "DEPARTMENT_NOT_ALLOWED";
     private static final String CONFIRMATION_REQUIRED_RULE = "CONFIRMATION_REQUIRED";
-    private static final String PREVIEW_PRICE_CHANGED_RULE = "PREVIEW_PRICE_CHANGED";
-    private static final String PREVIEW_SUPPLIER_CHANGED_RULE = "PREVIEW_SUPPLIER_CHANGED";
     private static final int MAX_ITEM_HINT_LENGTH = 120;
     private static final Pattern EXPLICIT_QUANTITY_PATTERN =
             Pattern.compile(
@@ -280,11 +276,15 @@ public final class ProcurementAgent {
         String effectiveDepartment =
                 department != null && !department.isBlank() ? department.trim() : "TI";
         String requestHash =
-                conversationId == null
+                conversationId == null && !requireConfirmationPreview
                         ? idempotencyService.computeAgentHash(
                                 requester, effectiveDepartment, message)
                         : idempotencyService.computeAgentHash(
-                                requester, effectiveDepartment, message, conversationId);
+                                requester,
+                                effectiveDepartment,
+                                message,
+                                conversationId,
+                                requireConfirmationPreview);
 
         // Idempotencia na entrada (fora de @Transactional): evita gasto duplicado de tokens
         Optional<IdempotencyKeyRecord> existing =
@@ -354,6 +354,9 @@ public final class ProcurementAgent {
             lockAcquired = conversationService.tryAcquireTurnLock(conversationId, idempotencyKey);
         }
         try {
+            if (conversationId != null && conversationService != null) {
+                conversationService.loadRecentHistory(conversationId, requester);
+            }
             String trimmedRequester = requester.trim();
             CreateOrderRequest createReq =
                     new CreateOrderRequest(
@@ -369,34 +372,15 @@ public final class ProcurementAgent {
                             BigDecimal.ZERO,
                             request.beneficiaryTeam());
 
-            OrderConfirmationPreview revalidated = orderService.previewOrder(createReq, true);
-            if (revalidated.predictedStatus() == OrderStatus.REJECTED) {
-                throw new UnprocessableEntityException(
-                        revalidated.ruleTriggered(),
-                        revalidated.justification() != null
-                                ? revalidated.justification()
-                                : "Pedido nao pode ser confirmado pelas regras vigentes.");
-            }
-            if (revalidated.unitPrice().compareTo(request.expectedUnitPrice()) != 0
-                    || revalidated.totalAmount().compareTo(request.expectedTotalAmount()) != 0) {
-                throw new ConflictException(
-                        "Preco ou valor total divergente do preview (preview: R$ "
-                                + request.expectedTotalAmount()
-                                + ", atual: R$ "
-                                + revalidated.totalAmount()
-                                + "). Solicite um novo preview antes de confirmar.",
-                        PREVIEW_PRICE_CHANGED_RULE);
-            }
-            if (request.supplierId() != null
-                    && !request.supplierId().equals(revalidated.supplierId())) {
-                throw new ConflictException(
-                        "O fornecedor elegivel mudou desde o preview. Solicite um novo preview antes de confirmar.",
-                        PREVIEW_SUPPLIER_CHANGED_RULE);
-            }
-
+            OrderService.ExpectedPreview expectedPreview =
+                    new OrderService.ExpectedPreview(
+                            request.expectedUnitPrice(),
+                            request.expectedTotalAmount(),
+                            request.supplierId());
             PurchaseOrder po =
                     orderService
-                            .createOrderForAgent(idempotencyKey, createReq, requestHash)
+                            .confirmOrderForAgent(
+                                    idempotencyKey, createReq, requestHash, expectedPreview)
                             .order();
             String resolvedBeneficiary =
                     po.getBeneficiaryTeam() != null

@@ -77,6 +77,15 @@ public class IdempotencyService {
 
     public String computeAgentHash(
             String requester, String department, String message, UUID conversationId) {
+        return computeAgentHash(requester, department, message, conversationId, false);
+    }
+
+    public String computeAgentHash(
+            String requester,
+            String department,
+            String message,
+            UUID conversationId,
+            boolean requireConfirmationPreview) {
         String normalizedDept =
                 department != null && !department.isBlank()
                         ? department.trim().toUpperCase()
@@ -99,6 +108,9 @@ public class IdempotencyService {
                             normalizedDept,
                             conversationId.toString(),
                             message.trim());
+        }
+        if (requireConfirmationPreview) {
+            canonical = canonical + "|PREVIEW";
         }
         return sha256(canonical);
     }

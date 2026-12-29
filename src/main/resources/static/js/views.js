@@ -855,9 +855,18 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
         await loadOrdersTable({ isPostSubmitReload: true });
       } catch (err) {
         if (!isActive()) return;
-        confirmBtn.disabled = false;
+        const isStalePreview =
+          err?.status === 409 &&
+          (err?.ruleTriggered === "PREVIEW_PRICE_CHANGED" || err?.ruleTriggered === "PREVIEW_SUPPLIER_CHANGED");
         adjustBtn.disabled = false;
-        confirmBtn.textContent = "Confirmar envio";
+        if (isStalePreview) {
+          confirmBtn.disabled = true;
+          confirmBtn.textContent = "Preview desatualizado";
+          adjustBtn.textContent = "Solicitar novo preview";
+        } else {
+          confirmBtn.disabled = false;
+          confirmBtn.textContent = "Confirmar envio";
+        }
         const errText = err?.ruleTriggered
           ? `[${err.ruleTriggered}] ${err.message || "Falha na revalidação do pedido."}`
           : err?.message || "Erro ao confirmar pedido.";
@@ -881,7 +890,9 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
           text: "Nenhum pedido foi criado ou reservado. Edite a mensagem abaixo e envie novamente.",
         }),
       );
-      agentTextarea.value = `Quero ajustar o pedido de ${preview.quantity} ${preview.itemName}`;
+      if (!agentTextarea.value.trim()) {
+        agentTextarea.value = `Quero ajustar o pedido de ${preview.quantity} ${preview.itemName}`;
+      }
       agentTextarea.focus();
       notify("Preview cancelado. Ajuste os detalhes e envie novamente.", "info");
     });

@@ -419,10 +419,22 @@ public class OrderService {
         return createOrderInternal(idempotencyKey, request, overrideRequestHash, false);
     }
 
+    public record ExpectedPreview(BigDecimal unitPrice, BigDecimal totalAmount, Long supplierId) {}
+
     @Transactional
     public CreateOrderResult createOrderForAgent(
             String idempotencyKey, CreateOrderRequest request, String overrideRequestHash) {
-        return createOrderInternal(idempotencyKey, request, overrideRequestHash, true);
+        return createOrderInternal(idempotencyKey, request, overrideRequestHash, true, null);
+    }
+
+    @Transactional
+    public CreateOrderResult confirmOrderForAgent(
+            String idempotencyKey,
+            CreateOrderRequest request,
+            String overrideRequestHash,
+            ExpectedPreview expectedPreview) {
+        return createOrderInternal(
+                idempotencyKey, request, overrideRequestHash, true, expectedPreview);
     }
 
     private CreateOrderResult createOrderInternal(
@@ -430,6 +442,16 @@ public class OrderService {
             CreateOrderRequest request,
             String overrideRequestHash,
             boolean rejectMissingCatalogItem) {
+        return createOrderInternal(
+                idempotencyKey, request, overrideRequestHash, rejectMissingCatalogItem, null);
+    }
+
+    private CreateOrderResult createOrderInternal(
+            String idempotencyKey,
+            CreateOrderRequest request,
+            String overrideRequestHash,
+            boolean rejectMissingCatalogItem,
+            ExpectedPreview expectedPreview) {
         if (request.requester() == null || request.requester().isBlank()) {
             throw new IllegalArgumentException("Solicitante obrigatorio");
         }
@@ -482,7 +504,8 @@ public class OrderService {
                     "DEPARTMENT_NOT_ALLOWED",
                     "Apenas o departamento TI e permitido",
                     request,
-                    now);
+                    now,
+                    expectedPreview);
         }
 
         // Fase 1 — RN-02: Lookup no catalogo + Combate a Shadow IT
@@ -507,7 +530,8 @@ public class OrderService {
                         RULE_CATALOG_ITEM_NOT_FOUND,
                         "Item nao homologado no catalogo de TI: " + safeItemName,
                         request,
-                        now);
+                        now,
+                        expectedPreview);
             }
             throw new ResourceNotFoundException("Item nao encontrado no catalogo: " + itemName);
         }
@@ -539,7 +563,8 @@ public class OrderService {
                     "SHADOW_IT_UNSANCTIONED_TOOL",
                     reason,
                     request,
-                    now);
+                    now,
+                    expectedPreview);
         }
 
         // Fase 1 — RN-03: Estoque interno / Pool de licencas SaaS
@@ -558,7 +583,8 @@ public class OrderService {
                     "INTERNAL_STOCK_OR_LICENSE_AVAILABLE",
                     inventoryReason,
                     request,
-                    now);
+                    now,
+                    expectedPreview);
         }
 
         // Fase 2 — RN-04: Elegibilidade do fornecedor (quando informado)
@@ -586,7 +612,8 @@ public class OrderService {
                         "SUPPLIER_BLOCKED",
                         "Fornecedor bloqueado nao pode receber pedidos",
                         request,
-                        now);
+                        now,
+                        expectedPreview);
             }
             if (quoteRepository
                     .findBySupplierIdAndCatalogItemId(
@@ -605,7 +632,8 @@ public class OrderService {
                         "QUOTE_NOT_FOUND_FOR_SUPPLIER",
                         "Cotacao nao encontrada para o fornecedor informado",
                         request,
-                        now);
+                        now,
+                        expectedPreview);
             }
         }
 
@@ -627,7 +655,8 @@ public class OrderService {
                     "MINIMUM_THREE_QUOTES_REQUIRED",
                     "Minimo de 3 cotacoes de fornecedores ACTIVE obrigatorio",
                     request,
-                    now);
+                    now,
+                    expectedPreview);
         }
 
         // Fase 2 — RN-05: Gate InfoSec / SOC 2 / LGPD em UTC
@@ -663,7 +692,8 @@ public class OrderService {
                     "Fornecedor nao atende aos requisitos de InfoSec/SOC 2/LGPD para classificacao "
                             + catalogItem.getDataClassification(),
                     request,
-                    now);
+                    now,
+                    expectedPreview);
         }
 
         // Fase 2 — RN-07: SLA e melhor cotacao elegivel
@@ -684,7 +714,8 @@ public class OrderService {
                     selection.rejection().ruleTriggered(),
                     selection.rejection().reason(),
                     request,
-                    now);
+                    now,
+                    expectedPreview);
         }
 
         Quote selectedQuote = selection.selectedQuote();
@@ -697,6 +728,25 @@ public class OrderService {
                         unitPrice, catalogItem.getBillingCycle(), request.quantity());
         ExpenseType expenseType =
                 policyService.classifyExpenseType(catalogItem.getCategory(), unitPrice);
+
+        if (expectedPreview != null) {
+            if (unitPrice.compareTo(expectedPreview.unitPrice()) != 0
+                    || totalAmount.compareTo(expectedPreview.totalAmount()) != 0) {
+                throw new ConflictException(
+                        "Preco ou valor total divergente do preview (preview: R$ "
+                                + expectedPreview.totalAmount()
+                                + ", atual: R$ "
+                                + totalAmount
+                                + "). Solicite um novo preview antes de confirmar.",
+                        "PREVIEW_PRICE_CHANGED");
+            }
+            if (expectedPreview.supplierId() != null
+                    && !expectedPreview.supplierId().equals(selectedSupplier.getId())) {
+                throw new ConflictException(
+                        "O fornecedor elegivel mudou desde o preview. Solicite um novo preview antes de confirmar.",
+                        "PREVIEW_SUPPLIER_CHANGED");
+            }
+        }
 
         // Ordem global aciclica de locks: advisory lock por requester -> Budget(TI, expenseType)
         // FOR UPDATE
@@ -724,6 +774,14 @@ public class OrderService {
                         recentSpend24h,
                         request.quantity(),
                         activeQuotes.size());
+
+        if (expectedPreview != null && decision.status() == OrderStatus.REJECTED) {
+            throw new UnprocessableEntityException(
+                    decision.ruleTriggered(),
+                    decision.reason() != null
+                            ? decision.reason()
+                            : "Pedido nao pode ser confirmado pelas regras vigentes.");
+        }
 
         PurchaseOrder order =
                 new PurchaseOrder(
@@ -838,7 +896,15 @@ public class OrderService {
             String ruleTriggered,
             String reason,
             CreateOrderRequest request,
-            OffsetDateTime now) {
+            OffsetDateTime now,
+            ExpectedPreview expectedPreview) {
+        if (expectedPreview != null) {
+            throw new UnprocessableEntityException(
+                    ruleTriggered,
+                    reason != null
+                            ? reason
+                            : "Pedido nao pode ser confirmado pelas regras vigentes.");
+        }
         PurchaseOrder order =
                 new PurchaseOrder(
                         idempotencyKey,
