@@ -22,7 +22,6 @@ docs/
 | Documento | Descrição |
 | :--- | :--- |
 | [business-rules.md](product/business-rules.md) | **Fonte de verdade operacional** das regras determinísticas (`RN-00`..`RN-19`), precedência, locks, *Budget Hold*, RBAC e fronteira do agente. |
-| [execution-queue.md](product/execution-queue.md) | **Fila viva e ordenada** das issues `PROCU-*` pendentes (atualizada e enxugada a cada fechamento no Plane). |
 | [flows.md](product/flows.md) | Diagramas de fluxo ponta a ponta (API direta, agente conversacional V1–V3, SSE, preview/confirmação, inclusão no catálogo, aprovação humana HITL, expiração TTL/LGPD e cadastros mestres). |
 | [use-cases.md](product/use-cases.md) | Catálogo de casos de uso (`UC-01`..`UC-15`) com atores, pré-condições, fluxos principais/alternativos e regras `RN-*` vinculadas. |
 | [personas-and-roles.md](product/personas-and-roles.md) | Personas de produto × roles JWT (`SecurityConfig`), matriz de permissões por endpoint/view e regras de Segregação de Funções (SoD). |
