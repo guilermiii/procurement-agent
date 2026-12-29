@@ -1,6 +1,6 @@
 # ADR-0006: Evolução Incremental do Chat Guiado na UI Vanilla (sem SPA nem Streaming no V1)
 
-- **Status:** Accepted *(Estende o ADR-0001 para o V1 conversacional; implementado — streaming SSE entregue posteriormente via ADR-0007)*
+- **Status:** Accepted *(Estende o ADR-0001 para o V1 conversacional; implementado — streaming SSE via ADR-0007 e evolução para rota dedicada `#assistant` split-view 3 colunas + modularização em `js/views/assistant.js` entregues no redesign Obsidian `#0F172A`, PR #103/#104)*
 - **Data:** 2026-12-28
 - **Escopo:** Aba *Assistente IA* em `src/main/resources/static/` (`views.js`, `api.js`, `domain.js`, `styles.css`), cards estruturados, `quickReplies` e testes Playwright
 - **Referências:** [ADR-0001](0001-minimalist-frontend-stack.md), [prd/conversational-agent.md](../prd/conversational-agent.md), [frontend-standards.md](../../.agents/rules/frontend-standards.md) *(spec local: `docs/specs/conversational-agent-spec.md`)*
@@ -62,7 +62,7 @@ Além disso, o PRD (`RF-09`) prevê feedback progressivo por etapa (via SSE) com
 
 ### Negativas / Trade-offs aceitos
 - Durante chamadas mais longas ao LLM, o usuário vê apenas um indicador simples de espera (sem granularidade *"Consultando catálogo..."* → *"Verificando cotações..."* até o V2).
-- `views.js` tende a crescer em linhas; recomenda-se modularizar helpers de chat (ex.: `js/chat.js`) se o tamanho prejudicar legibilidade, mantendo ES Modules nativos.
+- `views.js` tende a crescer em linhas; recomenda-se modularizar helpers de chat (ex.: `js/chat.js`) se o tamanho prejudicar legibilidade, mantendo ES Modules nativos. *(Concluído no redesign Obsidian `#0F172A`: `views.js` removido e decomposto em `js/ui/*.js` + `js/views/{assistant,orders,approvals,resources,suppliers,audit}.js`.)*
 
 ### Mitigações
 - Cobertura E2E Playwright cobrindo Jornadas A/B/C, *"Nova conversa"*, payload malicioso XSS em texto/`quickReplies`/`beneficiaryTeam` e erros `404`/`409`.

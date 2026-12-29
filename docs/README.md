@@ -57,6 +57,7 @@ docs/
 
 | Arquivo local | Status | Escopo |
 | :--- | :--- | :--- |
+| `docs/specs/frontend-redesign-spec.md` | Implemented | Redesign clean Obsidian `#0F172A`, App Shell `236px`, modularização `styles/*` + `js/ui/*` + `js/views/*`, `#assistant` split-view 3 colunas, `#orders` 6 colunas, modais CRUD e hardening pós-Red-Team (`RED-01`..`RED-08`). |
 | `docs/specs/performance-optimization-spec.md` | Implemented | Otimização de desempenho `HIGH`/`MEDIUM`, `V15`, paginação retrocompatível e linters zero-dep (`PROCU-50`..`PROCU-54`). |
 | `docs/specs/conversational-agent-spec.md` | Implemented | Experiência conversacional V1 (`RF-01`..`RF-06` + correções Red-Team `RT-01`..`RT-08`). |
 | `docs/specs/frontend-ux-evolution-spec.md` | Implemented | Evolução UX do front-end e gestão de cadastros mestres (`PROCU-22`..`PROCU-27`). |
