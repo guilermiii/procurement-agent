@@ -28,8 +28,9 @@ Todo código e agente deste projeto deve seguir a separação em **3 camadas de 
 - **Execução:** `cd e2e && npx playwright test`.
 
 ## 2.2. Arquitetura, Cobertura e Mutation Testing
-- **ArchUnit (`ArchitectureTest.java`):** roda automaticamente no Maven garantindo invariantes do `AGENTS.md` (sem `System.out`/`System.err`, sem Lombok, DTOs em `record`, `controller` sem expor `@Entity` JPA, `controller` e `agent.tools` sem mutação direta em `repository`, `service` sem depender de `controller`).
-- **SpotBugs + FindSecBugs:** análise estática de bytecode e segurança na fase `verify` (falha o build em achados `Medium`/`High`).
+- **ArchUnit (`ArchitectureTest.java`):** roda automaticamente no Maven garantindo invariantes do `AGENTS.md` (sem `System.out`/`System.err`, sem Lombok, DTOs em `record`, `controller` sem expor `@Entity` JPA, `controller` e `agent.tools` sem mutação direta em `repository`, `service` sem depender de `controller`, sem `Pattern.compile` fora de `<clinit>` / allowlist, sem `findAll()` irrestrito em `service`/`agent` fora da allowlist e sem `ChatClient`/`RestClient` dentro de `@Transactional`).
+- **SpotBugs + FindSecBugs + `PERFORMANCE`:** análise estática de bytecode e segurança na fase `verify` (falha em `Medium`/`High` no gate global e em `Low`/`Medium`/`High` na categoria `PERFORMANCE` via `spotbugs-perf-check` / `target/spotbugs-perf.xml`).
+- **Biome (`performance`):** no job `frontend-lint`, aplica `linter.rules.performance` com `useTopLevelRegex: "error"` em `src/main/resources/static/js/`.
 - **JaCoCo:** gera relatório em `target/site/jacoco/` e impõe piso mínimo de cobertura em `service` e `security` na fase `verify`.
 - **PIT / Pitest (sob demanda):** profile opcional para *mutation testing* das regras financeiras/alçadas em `service/`:
   - `mvn test-compile pitest:mutationCoverage -Pmutation-testing` (fora do CI padrão para manter PRs rápidos).
