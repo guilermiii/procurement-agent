@@ -50,7 +50,19 @@ class AgentIntentClassifierTest {
                 "Oi, e se eu pedir 1 monitor?",
                 "Oi, e se pedir 1 cabo hdmi",
                 "simular compra de 1 monitor 27 polegadas",
-                "simulacao de compra de 2 mouses sem fio"
+                "simulacao de compra de 2 mouses sem fio",
+                "qt sai um monitor",
+                "qto custa um notebook",
+                "qnt fica 2 mouses",
+                "quanto tenho de verba",
+                "rola pegar trello de graca",
+                "da pra usar trello gratuito",
+                "da para comprar 1 mouse",
+                "to com qto de verba opex",
+                "estou com quanto de orcamento",
+                "verba de opex",
+                "saldo capex",
+                "saldo da ti"
             })
     void shouldClassifyQuestionsHypotheticalsAndReadOnlyLookupsAsQueryWithPrecedenceOverVerbs(
             String message) {
@@ -91,6 +103,8 @@ class AgentIntentClassifierTest {
                 "2 unidades, sem pressa",
                 "1 unidade de monitor 27 polegadas, sem pressa",
                 "Comprar 1 mouse sem fio",
+                "comprar 1 mouse sem fio",
+                "preciso de 2 monitores",
                 "Quero comprar 2 monitores para o time de engenharia",
                 "Comprar 1 monitor e se possivel entregar rapido",
                 "Comprar 1 monitor, e se possivel entregar rapido",
