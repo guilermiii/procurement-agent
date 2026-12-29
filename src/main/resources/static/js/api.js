@@ -122,6 +122,22 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  listCatalogInclusionRequests: (status) =>
+    request(
+      status
+        ? `/api/catalog/inclusion-requests?status=${encodeURIComponent(status)}`
+        : "/api/catalog/inclusion-requests",
+    ),
+  createCatalogInclusionRequest: (body) =>
+    request("/api/catalog/inclusion-requests", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  triageCatalogInclusionRequest: (id, body) =>
+    request(`/api/catalog/inclusion-requests/${encodeURIComponent(id)}/triage`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   listSupplierQuotes: (supplierId) => request(`/api/suppliers/${encodeURIComponent(supplierId)}/quotes`),
   createSupplierQuote: (supplierId, body) =>
     request(`/api/suppliers/${encodeURIComponent(supplierId)}/quotes`, {

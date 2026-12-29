@@ -74,6 +74,12 @@ const DATA_CLASSIFICATION_LABELS = {
   RESTRICTED_PII: { label: "Restrito (PII)", tone: "danger" },
 };
 
+const CATALOG_INCLUSION_STATUS_LABELS = {
+  PENDING_TRIAGE: { label: "Em triagem", tone: "warn" },
+  APPROVED: { label: "Homologado", tone: "ok" },
+  REJECTED: { label: "Rejeitado", tone: "danger" },
+};
+
 const RULE_TRIGGERED_LABELS = {
   READ_ONLY_QUERY: "Consulta somente leitura",
   CONVERSATION_EXPIRED: "Conversa expirada",
@@ -93,6 +99,10 @@ const RULE_TRIGGERED_LABELS = {
   SHADOW_IT_UNSANCTIONED_TOOL: "Shadow IT: ferramenta não homologada",
   DEPARTMENT_NOT_ALLOWED: "Departamento não autorizado",
   CATALOG_ITEM_NOT_FOUND: "Item não encontrado no catálogo",
+  CATALOG_INCLUSION_REQUESTED: "Solicitação de inclusão no catálogo aberta",
+  CATALOG_INCLUSION_APPROVED: "Inclusão homologada (exige 3 cotações ACTIVE para compra)",
+  CATALOG_INCLUSION_REJECTED: "Solicitação de inclusão rejeitada na triagem",
+  CATALOG_ITEM_ALREADY_EXISTS: "Item já existe no catálogo homologado",
   BUDGET_EXCEEDED: "Orçamento insuficiente",
   INSUFFICIENT_BUDGET: "Orçamento insuficiente",
   BUDGET_HOLD_EXPIRED: "Reserva de orçamento expirada",
@@ -183,6 +193,10 @@ export function describeBillingCycle(cycle) {
 
 export function describeDataClassification(classification) {
   return lookup(DATA_CLASSIFICATION_LABELS, classification);
+}
+
+export function describeCatalogInclusionStatus(status) {
+  return lookup(CATALOG_INCLUSION_STATUS_LABELS, status);
 }
 
 /**

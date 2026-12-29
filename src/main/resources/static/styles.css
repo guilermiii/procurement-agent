@@ -1588,3 +1588,38 @@ kbd {
   border-color: var(--primary);
   color: var(--primary);
 }
+
+/* Catalog Inclusion Requests (PROCU-34 / RF-07) */
+.inclusion-card-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.inclusion-queue-section {
+  margin-top: 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.inclusion-queue-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 0.75rem;
+}
+
+.inclusion-request-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.inclusion-triage-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--border);
+}

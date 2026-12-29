@@ -7,6 +7,7 @@ import {
   describeAuditActor,
   describeBillingCycle,
   describeBudgetState,
+  describeCatalogInclusionStatus,
   describeDataClassification,
   describeExpenseType,
   describeInventoryType,
@@ -590,6 +591,133 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     ]);
   }
 
+  function renderCatalogInclusionCard(resp) {
+    if (resp?.ruleTriggered !== "CATALOG_ITEM_NOT_FOUND") return null;
+
+    const itemInput = el("input", {
+      type: "text",
+      class: "inclusion-item-input",
+      placeholder: "Ex.: windows-server",
+      required: true,
+      maxlength: 200,
+    });
+    const editionInput = el("input", {
+      type: "text",
+      class: "inclusion-edition-input",
+      placeholder: "Ex.: 2022 Standard / Datacenter",
+      maxlength: 120,
+    });
+    const qtyInput = el("input", {
+      type: "number",
+      class: "inclusion-qty-input",
+      min: "1",
+      step: "1",
+      value: "1",
+      required: true,
+    });
+    const teamInput = el("input", {
+      type: "text",
+      class: "inclusion-team-input",
+      placeholder: "Ex.: engenharia",
+      maxlength: 100,
+      value: resp.beneficiaryTeam ? String(resp.beneficiaryTeam) : "",
+    });
+    const justInput = el("textarea", {
+      class: "inclusion-just-input",
+      rows: "2",
+      required: true,
+      maxlength: 1000,
+      placeholder: "Justifique a necessidade técnica/negócio...",
+    });
+    const feedbackHost = el("div", { class: "inclusion-feedback" });
+    const submitBtn = el("button", {
+      type: "submit",
+      class: "btn btn-primary btn-sm",
+      text: "Solicitar inclusão no catálogo",
+    });
+
+    const form = el(
+      "form",
+      {
+        class: "chat-struct-card inclusion-card-form",
+        onsubmit: async (ev) => {
+          ev.preventDefault();
+          const itemName = itemInput.value.trim();
+          const justification = justInput.value.trim();
+          const estimatedQuantity = Number(qtyInput.value);
+          if (!itemName || !justification || !Number.isInteger(estimatedQuantity) || estimatedQuantity < 1) {
+            feedbackHost.replaceChildren(
+              el("div", {
+                class: "callout callout--danger",
+                text: "Preencha nome do item, quantidade (>= 1) e justificativa.",
+              }),
+            );
+            return;
+          }
+          submitBtn.disabled = true;
+          submitBtn.textContent = "Enviando...";
+          feedbackHost.replaceChildren();
+          try {
+            const payload = {
+              itemName,
+              editionOrVersion: editionInput.value.trim() || null,
+              estimatedQuantity,
+              justification,
+              beneficiaryTeam: teamInput.value.trim() || null,
+              conversationId: resp.conversationId || activeConversationId || null,
+            };
+            const created = await api.createCatalogInclusionRequest(payload);
+            const st = describeCatalogInclusionStatus(created?.status);
+            form.replaceChildren(
+              el("div", { class: "chat-struct-card-header" }, [
+                el("strong", { text: `Solicitação #${created.id} registrada` }),
+                el("span", { class: `badge badge-${st.tone}`, text: st.label }),
+              ]),
+              el("p", {
+                class: "muted",
+                text: `Item: ${created.itemName} (qtd: ${created.estimatedQuantity}). Encaminhado para triagem de TI/Compras. A compra exige homologação e 3 cotações ACTIVE.`,
+              }),
+            );
+            notify(`Solicitação #${created.id} enviada para triagem.`, "ok");
+          } catch (err) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = "Solicitar inclusão no catálogo";
+            feedbackHost.replaceChildren(
+              el("div", {
+                class: "callout callout--danger",
+                text: err?.message || "Erro ao registrar solicitação de inclusão.",
+              }),
+            );
+            notify(err?.message || "Erro ao registrar solicitação.", "error", {
+              ruleTriggered: err?.ruleTriggered,
+            });
+          }
+        },
+      },
+      [
+        el("div", { class: "chat-struct-card-header" }, [
+          el("strong", { text: "Solicitar inclusão no catálogo" }),
+          el("span", { class: "badge badge-warn", text: "Fora do catálogo" }),
+        ]),
+        el("p", {
+          class: "muted",
+          text: "Item ainda não homologado. Abra uma solicitação estruturada para triagem de TI/Compras (não habilita compra sem 3 cotações ACTIVE).",
+        }),
+        el("div", { class: "form-grid" }, [
+          el("div", { class: "field" }, [el("label", { text: "Item desejado" }), itemInput]),
+          el("div", { class: "field" }, [el("label", { text: "Edição / versão (opcional)" }), editionInput]),
+          el("div", { class: "field" }, [el("label", { text: "Quantidade estimada" }), qtyInput]),
+          el("div", { class: "field" }, [el("label", { text: "Time beneficiário (opcional)" }), teamInput]),
+        ]),
+        el("div", { class: "field" }, [el("label", { text: "Justificativa" }), justInput]),
+        feedbackHost,
+        el("div", { class: "actions" }, [submitBtn]),
+      ],
+    );
+
+    return el("div", { class: "chat-cards-section" }, [form]);
+  }
+
   function appendAssistantBubble(resp) {
     const modeDesc = describeAgentResponseMode(resp.responseMode);
     const modeBadgeClass =
@@ -630,6 +758,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       renderCatalogCards(resp.catalogOptions),
       renderBudgetCards(resp.budgetSummaries),
       renderOrderCards(resp.orderSummaries),
+      renderCatalogInclusionCard(resp),
       quickRepliesRow,
     ]);
 
@@ -2588,7 +2717,9 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
 
   const topFormsHost = el("div", { id: "suppliers-top-forms" });
   const bodyHost = el("div", {});
-  wrapper.append(pageHeader, roleHint, topFormsHost, bodyHost);
+  const inclusionQueueHost = el("div", { id: "catalog-inclusion-queue-host" });
+  let inclusionRequests = [];
+  wrapper.append(pageHeader, roleHint, topFormsHost, bodyHost, inclusionQueueHost);
   root.append(wrapper);
 
   function renderTopForms() {
@@ -3210,14 +3341,175 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
     }
   }
 
+  function renderInclusionQueue() {
+    const header = el("div", { class: "section-header" }, [
+      el("h3", { text: "Solicitações de inclusão no catálogo" }),
+      el("span", {
+        class: "muted",
+        text: isAdminUx
+          ? "Homologar cria o item com 0 cotações (exige 3 cotações ACTIVE antes de compra)."
+          : "Suas solicitações de itens ainda não homologados.",
+      }),
+    ]);
+
+    if (!Array.isArray(inclusionRequests) || inclusionRequests.length === 0) {
+      inclusionQueueHost.replaceChildren(
+        el("section", { class: "card inclusion-queue-section" }, [
+          header,
+          el("p", { class: "muted", text: "Nenhuma solicitação de inclusão encontrada." }),
+        ]),
+      );
+      return;
+    }
+
+    const cards = inclusionRequests.map((reqItem) => {
+      const st = describeCatalogInclusionStatus(reqItem.status);
+      const actionHost = el("div", { class: "inclusion-triage-actions" });
+
+      if (isAdminUx && reqItem.status === "PENDING_TRIAGE") {
+        const capInput = el("input", {
+          type: "text",
+          placeholder: "ex.: os_windows_server",
+          maxlength: 100,
+          value: String(reqItem.itemName || "")
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, "_")
+            .replace(/^_|_$/g, ""),
+        });
+        const catSelect = el("select", {}, [
+          el("option", { value: "SAAS", text: "SaaS" }),
+          el("option", { value: "HARDWARE", text: "Hardware" }),
+          el("option", { value: "PERIPHERAL", text: "Periférico" }),
+          el("option", { value: "CLOUD", text: "Cloud" }),
+          el("option", { value: "SERVICE", text: "Serviço" }),
+        ]);
+        const cycleSelect = el("select", {}, [
+          el("option", { value: "ANNUAL", text: "Anual" }),
+          el("option", { value: "MONTHLY", text: "Mensal" }),
+          el("option", { value: "ONE_TIME", text: "Único" }),
+        ]);
+        const dataSelect = el("select", {}, [
+          el("option", { value: "INTERNAL", text: "Interno" }),
+          el("option", { value: "PUBLIC", text: "Público" }),
+          el("option", { value: "CONFIDENTIAL", text: "Confidencial" }),
+          el("option", { value: "RESTRICTED_PII", text: "Restrito (PII)" }),
+        ]);
+        const notesInput = el("input", {
+          type: "text",
+          placeholder: "Observações de triagem (opcional)",
+          maxlength: 1000,
+        });
+        const approveBtn = el("button", {
+          type: "button",
+          class: "btn btn-primary btn-sm",
+          text: "Homologar item",
+          onclick: async () => {
+            approveBtn.disabled = true;
+            try {
+              await api.triageCatalogInclusionRequest(reqItem.id, {
+                decision: "APPROVED",
+                triageNotes: notesInput.value.trim() || null,
+                category: catSelect.value,
+                capabilityKey: capInput.value.trim(),
+                billingCycle: cycleSelect.value,
+                dataClassification: dataSelect.value,
+                sanctioned: true,
+              });
+              notify(`Solicitação #${reqItem.id} homologada no catálogo.`, "ok");
+              await loadAll({ preserveSelection: true });
+            } catch (err) {
+              approveBtn.disabled = false;
+              notify(err?.message || "Erro ao homologar solicitação.", "error", {
+                ruleTriggered: err?.ruleTriggered,
+              });
+            }
+          },
+        });
+        const rejectBtn = el("button", {
+          type: "button",
+          class: "btn btn-danger btn-sm",
+          text: "Rejeitar",
+          onclick: async () => {
+            rejectBtn.disabled = true;
+            try {
+              await api.triageCatalogInclusionRequest(reqItem.id, {
+                decision: "REJECTED",
+                triageNotes: notesInput.value.trim() || null,
+              });
+              notify(`Solicitação #${reqItem.id} rejeitada.`, "ok");
+              await loadAll({ preserveSelection: true });
+            } catch (err) {
+              rejectBtn.disabled = false;
+              notify(err?.message || "Erro ao rejeitar solicitação.", "error", {
+                ruleTriggered: err?.ruleTriggered,
+              });
+            }
+          },
+        });
+
+        actionHost.append(
+          el("div", { class: "form-grid" }, [
+            el("div", { class: "field" }, [el("label", { text: "Categoria" }), catSelect]),
+            el("div", { class: "field" }, [el("label", { text: "Capability key" }), capInput]),
+            el("div", { class: "field" }, [el("label", { text: "Ciclo" }), cycleSelect]),
+            el("div", { class: "field" }, [el("label", { text: "Dados" }), dataSelect]),
+          ]),
+          el("div", { class: "field" }, [el("label", { text: "Observações" }), notesInput]),
+          el("div", { class: "actions" }, [approveBtn, rejectBtn]),
+        );
+      }
+
+      return el("div", { class: "chat-struct-card inclusion-request-card" }, [
+        el("div", { class: "chat-struct-card-header" }, [
+          el("strong", { text: `#${reqItem.id} · ${reqItem.itemName}` }),
+          el("span", { class: `badge badge-${st.tone}`, text: st.label }),
+        ]),
+        el("div", { class: "chat-struct-card-row" }, [
+          el("span", { text: `Solicitante: ${reqItem.requesterSub || "-"} (${reqItem.department || "-"})` }),
+          el("span", { class: "num", text: `Qtd: ${reqItem.estimatedQuantity ?? "-"}` }),
+        ]),
+        reqItem.editionOrVersion
+          ? el("div", { class: "muted", text: `Edição/versão: ${reqItem.editionOrVersion}` })
+          : null,
+        reqItem.beneficiaryTeam
+          ? el("div", { class: "muted", text: `Time beneficiário: ${reqItem.beneficiaryTeam}` })
+          : null,
+        el("p", { class: "chat-bubble-text", text: reqItem.justification || "-" }),
+        reqItem.triageNotes
+          ? el("div", { class: "muted", text: `Triagem (${reqItem.decidedBy || "-"}): ${reqItem.triageNotes}` })
+          : null,
+        reqItem.createdCatalogItemId
+          ? el("div", {
+              class: "muted",
+              text: `Item de catálogo criado: #${reqItem.createdCatalogItemId} (requer 3 cotações ACTIVE para compra).`,
+            })
+          : null,
+        actionHost,
+      ]);
+    });
+
+    inclusionQueueHost.replaceChildren(
+      el("section", { class: "card inclusion-queue-section" }, [
+        header,
+        el("div", { class: "inclusion-queue-grid" }, cards),
+      ]),
+    );
+  }
+
   async function loadAll({ preserveSelection = false } = {}) {
     const seq = ++listSeq;
     bodyHost.replaceChildren(skeletonLoader());
     try {
-      const [supList, catList] = await Promise.all([api.listSuppliers(), api.listCatalog()]);
+      const [supList, catList, reqList] = await Promise.all([
+        api.listSuppliers(),
+        api.listCatalog(),
+        api.listCatalogInclusionRequests().catch(() => []),
+      ]);
       if (!isActive() || seq !== listSeq) return;
       suppliers = Array.isArray(supList) ? supList : [];
       catalogItems = Array.isArray(catList) ? catList : [];
+      inclusionRequests = Array.isArray(reqList) ? reqList : [];
+      renderInclusionQueue();
       if (!preserveSelection || !suppliers.some((s) => s.id === selectedId)) {
         selectedId = suppliers[0]?.id ?? null;
       }
