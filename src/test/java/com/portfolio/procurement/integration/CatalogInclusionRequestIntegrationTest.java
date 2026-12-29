@@ -37,7 +37,7 @@ class CatalogInclusionRequestIntegrationTest extends AbstractPostgresIntegration
                 "Bearer " + TestJwtHelper.token("dir_user", "TI", List.of("IT_DIRECTOR"));
         String adminBearer = "Bearer " + TestJwtHelper.token("admin_user", "TI", List.of("ADMIN"));
 
-        String uniqueItem = "windows-server-" + UUID.randomUUID().toString().substring(0, 8);
+        String uniqueItem = "enterprise-bi-suite-" + UUID.randomUUID().toString().substring(0, 8);
         String rejectedItem = "legacy-tool-" + UUID.randomUUID().toString().substring(0, 8);
 
         // 401 without JWT
