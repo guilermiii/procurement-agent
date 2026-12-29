@@ -1017,6 +1017,14 @@ class ProcurementToolsTest {
                 List.of(
                         "equipamento",
                         "equipamentos",
+                        "equipamentos de TI",
+                        "equipamento de ti",
+                        "equipamento ti",
+                        "itens para o time",
+                        "periféricos pro squad",
+                        "material de informatica",
+                        "ferramentas da empresa",
+                        "equipamentos de ti para o squad",
                         "material",
                         "materiais",
                         "item",
@@ -1054,6 +1062,9 @@ class ProcurementToolsTest {
             var result = procurementTools.searchCatalog(term, null, ctx);
 
             assertThat(result.found()).as("umbrella term '%s' found", term).isFalse();
+            assertThat(result.similarSoftwareItems())
+                    .as("umbrella term '%s' must NOT return unrelated similar software", term)
+                    .isEmpty();
             assertThat(collector.isUncatalogedItemNotFound())
                     .as("umbrella term '%s' must NOT mark uncatalogedItemNotFound", term)
                     .isFalse();
@@ -1061,7 +1072,15 @@ class ProcurementToolsTest {
         assertThat(ProcurementTools.isGenericUmbrellaQuery(null)).isTrue();
 
         for (String specificMissing :
-                List.of("windows-server", "windows server", "photoshop", "slack")) {
+                List.of(
+                        "windows-server",
+                        "windows server",
+                        "photoshop",
+                        "slack",
+                        "software de design",
+                        "ferramenta de crm",
+                        "notebook ti",
+                        "equipamento de rede")) {
             when(catalogLookupService.normalizeSearchTerm(specificMissing))
                     .thenReturn(specificMissing.replace("-", " "));
             when(catalogLookupService.searchCatalogScored(
