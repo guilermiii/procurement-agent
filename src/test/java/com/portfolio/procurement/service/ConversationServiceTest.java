@@ -317,4 +317,63 @@ class ConversationServiceTest {
 
         assertThat(resolved).isEqualTo(winnerConvId);
     }
+
+    @Test
+    void shouldListConversationsWithPaginationAndClampedLimit() {
+        when(conversationRepository.findByOwnerSubNormalizedOrderByUpdatedAtDesc(
+                        eq("alice"), any(Pageable.class)))
+                .thenReturn(List.of());
+
+        conversationService.listConversations("alice", 5, 2);
+
+        ArgumentCaptor<Pageable> pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
+        verify(conversationRepository)
+                .findByOwnerSubNormalizedOrderByUpdatedAtDesc(
+                        eq("alice"), pageableCaptor.capture());
+        assertThat(pageableCaptor.getValue().getPageSize()).isEqualTo(5);
+        assertThat(pageableCaptor.getValue().getPageNumber()).isEqualTo(2);
+    }
+
+    @Test
+    void shouldDeleteOwnedConversation() {
+        UUID convId = UUID.randomUUID();
+        AgentConversation conv =
+                new AgentConversation(
+                        convId,
+                        "alice",
+                        "TI",
+                        AgentConversationStatus.ACTIVE,
+                        FIXED_NOW.plusDays(10),
+                        FIXED_NOW);
+        when(conversationRepository.findByIdAndOwnerSubNormalizedForUpdate(convId, "alice"))
+                .thenReturn(Optional.of(conv));
+
+        conversationService.deleteConversation(convId, " alice ");
+
+        verify(conversationRepository).delete(conv);
+        verify(conversationRepository).flush();
+    }
+
+    @Test
+    void shouldThrowNotFoundWhenDeletingMissingOrUnownedConversation() {
+        UUID convId = UUID.randomUUID();
+        when(conversationRepository.findByIdAndOwnerSubNormalizedForUpdate(convId, "bob"))
+                .thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> conversationService.deleteConversation(convId, "bob"))
+                .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void shouldThrowConflictWhenDeletingConversationWithActiveTurnLock() {
+        UUID convId = UUID.randomUUID();
+        assertThat(conversationService.tryAcquireTurnLock(convId, "key-in-flight")).isTrue();
+        try {
+            assertThatThrownBy(() -> conversationService.deleteConversation(convId, "alice"))
+                    .isInstanceOf(ConflictException.class)
+                    .hasMessageContaining(ConversationService.RULE_CONVERSATION_TURN_IN_PROGRESS);
+        } finally {
+            conversationService.releaseTurnLock(convId, "key-in-flight");
+        }
+    }
 }

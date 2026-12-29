@@ -2417,4 +2417,156 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator('#panel-agent button[type="submit"]')).toBeEnabled();
     await expect(page.locator("#agent-cancel-stream-btn")).toBeHidden();
   });
+
+  test("PROCU-38: conversation history sidebar switches, resumes after reload, handles expired state and deletes with inline confirmation", async ({
+    page,
+  }) => {
+    const activeId = "11111111-1111-4111-8111-111111111111";
+    const expiredId = "22222222-2222-4222-8222-222222222222";
+    const futureExpiry = new Date(Date.now() + 20 * 24 * 60 * 60 * 1000).toISOString();
+    const pastExpiry = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
+    const deletedIds = [];
+
+    let conversations = [
+      {
+        conversationId: activeId,
+        department: "TI",
+        status: "ACTIVE",
+        expiresAt: futureExpiry,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+      {
+        conversationId: expiredId,
+        department: "TI",
+        status: "EXPIRED",
+        expiresAt: pastExpiry,
+        createdAt: pastExpiry,
+        updatedAt: pastExpiry,
+      },
+    ];
+
+    const detailsById = {
+      [activeId]: {
+        conversationId: activeId,
+        department: "TI",
+        status: "ACTIVE",
+        expiresAt: futureExpiry,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        messages: [
+          {
+            id: 1,
+            role: "USER",
+            content: "Preciso de um mouse sem fio.",
+            responseMode: null,
+            structuredPayload: null,
+          },
+          {
+            id: 2,
+            role: "ASSISTANT",
+            content: "Encontrei 1 unidade disponível no estoque interno.",
+            responseMode: "QUERY",
+            structuredPayload: JSON.stringify({ responseMode: "QUERY" }),
+          },
+        ],
+      },
+      [expiredId]: {
+        conversationId: expiredId,
+        department: "TI",
+        status: "EXPIRED",
+        expiresAt: pastExpiry,
+        createdAt: pastExpiry,
+        updatedAt: pastExpiry,
+        messages: [
+          {
+            id: 3,
+            role: "USER",
+            content: "Conversa antiga arquivada.",
+            responseMode: null,
+            structuredPayload: null,
+          },
+        ],
+      },
+    };
+
+    await page.route("**/api/orders", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/agent/conversations?*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(conversations),
+      }),
+    );
+    await page.route("**/api/agent/conversations/*", async (route) => {
+      const method = route.request().method();
+      const id = route.request().url().split("/").pop();
+      if (method === "DELETE") {
+        deletedIds.push(id);
+        conversations = conversations.filter((c) => c.conversationId !== id);
+        return route.fulfill({ status: 204 });
+      }
+      const detail = detailsById[id];
+      if (!detail || deletedIds.includes(id)) {
+        return route.fulfill({ status: 404, contentType: "application/json", body: "{}" });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(detail),
+      });
+    });
+
+    await page.goto("/#new-order");
+    await connectSession(page, SAMPLE_JWT);
+    await page.click('button:has-text("Assistente IA")');
+
+    // LGPD retention policy and history sidebar render
+    await expect(page.locator("#agent-lgpd-retention-text")).toContainText("LGPD");
+    await expect(page.locator("#agent-lgpd-retention-text")).toContainText("audit_logs");
+    await expect(page.locator("#agent-history-list .agent-history-item")).toHaveCount(2);
+    await expect(page.locator(`#agent-history-list button[data-conversation-id="${activeId}"]`)).toContainText("Ativa");
+    await expect(page.locator(`#agent-history-list button[data-conversation-id="${expiredId}"]`)).toContainText(
+      "Expirada",
+    );
+
+    // Open active conversation
+    await page.click(`#agent-history-list button[data-conversation-id="${activeId}"]`);
+    await expect(page.locator("#agent-chat-thread")).toContainText("Preciso de um mouse sem fio.");
+    await expect(page.locator("#agent-chat-thread")).toContainText("Encontrei 1 unidade disponível");
+    await expect(page.locator("#agent-message")).toBeEnabled();
+
+    // Reload resumes active conversation from cross-session storage
+    await page.reload();
+    await page.click('button:has-text("Assistente IA")');
+    await expect(page.locator("#agent-chat-thread")).toContainText("Preciso de um mouse sem fio.");
+
+    // Switch to expired conversation -> read-only hint & disabled composer
+    await page.click(`#agent-history-list button[data-conversation-id="${expiredId}"]`);
+    await expect(page.locator("#agent-chat-thread")).toContainText("Conversa antiga arquivada.");
+    await expect(page.locator("#agent-expired-hint")).toBeVisible();
+    await expect(page.locator("#agent-message")).toBeDisabled();
+    await expect(page.locator('#panel-agent button[type="submit"]')).toBeDisabled();
+
+    // Switch back to active conversation and delete with inline confirmation
+    await page.click(`#agent-history-list button[data-conversation-id="${activeId}"]`);
+    await expect(page.locator("#agent-delete-conversation-btn")).toBeVisible();
+    await page.click("#agent-delete-conversation-btn");
+    await expect(page.locator("#agent-delete-confirm")).toBeVisible();
+    await expect(page.locator("#agent-delete-confirm")).toContainText("audit_logs");
+    await page.click("#agent-delete-confirm-btn");
+
+    await expect.poll(() => deletedIds).toContain(activeId);
+    await expect(page.locator(`#agent-history-list button[data-conversation-id="${activeId}"]`)).toHaveCount(0);
+    await expect(page.locator("#agent-chat-thread")).toBeEmpty();
+    await expect(page.locator("#banner-content")).toContainText("Conversa excluída");
+  });
 });
