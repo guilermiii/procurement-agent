@@ -71,6 +71,7 @@ public class CatalogLookupService {
                     Map.entry("cadeiras", "cadeira"),
                     Map.entry("estacoes", "estacao"),
                     Map.entry("contas", "conta"),
+                    Map.entry("itens", "item"),
                     Map.entry("unidades", "unidade"),
                     Map.entry("displays", "display"),
                     Map.entry("telas", "tela"),
