@@ -10,6 +10,8 @@ import com.portfolio.procurement.model.CatalogInclusionStatus;
 import com.portfolio.procurement.repository.AgentConversationRepository;
 import com.portfolio.procurement.repository.CatalogInclusionRequestRepository;
 import com.portfolio.procurement.repository.CatalogItemRepository;
+import com.portfolio.procurement.rules.BusinessRule;
+import com.portfolio.procurement.rules.RuleCode;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
@@ -21,18 +23,39 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
+@BusinessRule(
+        id = "RN-26",
+        title = "Solicitacao, deduplicacao e triagem de inclusao no catalogo",
+        phase = "CATALOG_INCLUSION",
+        summary =
+                "Deduplica PENDING_TRIAGE por item normalizado (409), exige FOR UPDATE na triagem e sanctioned=true explicito ao aprovar.",
+        codes = {
+            RuleCode.CATALOG_INCLUSION_REQUESTED,
+            RuleCode.CATALOG_INCLUSION_APPROVED,
+            RuleCode.CATALOG_INCLUSION_REJECTED,
+            RuleCode.CATALOG_ITEM_ALREADY_EXISTS,
+            RuleCode.CATALOG_INCLUSION_ALREADY_PENDING,
+            RuleCode.INVALID_TRIAGE_DECISION,
+            RuleCode.INVALID_HOMOLOGATION_DATA
+        })
 public class CatalogInclusionRequestService {
 
     private static final Logger log = LoggerFactory.getLogger(CatalogInclusionRequestService.class);
 
-    public static final String RULE_CATALOG_INCLUSION_REQUESTED = "CATALOG_INCLUSION_REQUESTED";
-    public static final String RULE_CATALOG_INCLUSION_APPROVED = "CATALOG_INCLUSION_APPROVED";
-    public static final String RULE_CATALOG_INCLUSION_REJECTED = "CATALOG_INCLUSION_REJECTED";
-    public static final String RULE_CATALOG_ITEM_ALREADY_EXISTS = "CATALOG_ITEM_ALREADY_EXISTS";
+    public static final String RULE_CATALOG_INCLUSION_REQUESTED =
+            RuleCode.CATALOG_INCLUSION_REQUESTED.code();
+    public static final String RULE_CATALOG_INCLUSION_APPROVED =
+            RuleCode.CATALOG_INCLUSION_APPROVED.code();
+    public static final String RULE_CATALOG_INCLUSION_REJECTED =
+            RuleCode.CATALOG_INCLUSION_REJECTED.code();
+    public static final String RULE_CATALOG_ITEM_ALREADY_EXISTS =
+            RuleCode.CATALOG_ITEM_ALREADY_EXISTS.code();
     public static final String RULE_CATALOG_INCLUSION_ALREADY_PENDING =
-            "CATALOG_INCLUSION_ALREADY_PENDING";
-    public static final String RULE_INVALID_TRIAGE_DECISION = "INVALID_TRIAGE_DECISION";
-    public static final String RULE_INVALID_HOMOLOGATION_DATA = "INVALID_HOMOLOGATION_DATA";
+            RuleCode.CATALOG_INCLUSION_ALREADY_PENDING.code();
+    public static final String RULE_INVALID_TRIAGE_DECISION =
+            RuleCode.INVALID_TRIAGE_DECISION.code();
+    public static final String RULE_INVALID_HOMOLOGATION_DATA =
+            RuleCode.INVALID_HOMOLOGATION_DATA.code();
 
     private final CatalogInclusionRequestRepository requestRepository;
     private final CatalogItemRepository catalogItemRepository;

@@ -1,6 +1,8 @@
 package com.portfolio.procurement.security;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.portfolio.procurement.rules.BusinessRule;
+import com.portfolio.procurement.rules.RuleCode;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -33,9 +35,16 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * Lightweight, thread-safe, memory-bounded per-user fixed-window rate limiter protecting the
  * LLM-backed {@code POST /api/agent/orders*} endpoints.
  */
+@BusinessRule(
+        id = "RN-25",
+        title = "Rate limit por usuario nos endpoints do agente",
+        phase = "SSE",
+        summary =
+                "Limita requisicoes POST /api/agent/orders* em janela fixa com buckets limitados e resposta 429 UTF-8.",
+        codes = {RuleCode.RATE_LIMIT_EXCEEDED})
 public class AgentRateLimitFilter extends OncePerRequestFilter {
 
-    public static final String RULE_RATE_LIMIT_EXCEEDED = "RATE_LIMIT_EXCEEDED";
+    public static final String RULE_RATE_LIMIT_EXCEEDED = RuleCode.RATE_LIMIT_EXCEEDED.code();
     private static final int DEFAULT_MAX_BUCKETS = 10_000;
 
     private static final Set<String> PROTECTED_PATHS =

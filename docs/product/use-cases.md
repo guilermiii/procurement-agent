@@ -96,7 +96,7 @@ Catálogo estruturado de casos de uso cobrindo todo o escopo **as-built** (`UC-0
 
 ### `UC-09` — Consultar Orçamento, Estoque, Pedidos e Auditoria (REST)
 - **Ator:** qualquer usuário autenticado (`GET /api/budgets`, `/api/inventory`, `/api/orders`, `/api/audit/**`, `/api/catalog`, `/api/suppliers`).
-- **Observação:** `GET /api/orders` atualmente tem escopo global (não filtrado por `jwt.sub`); no V1, a tool `listMyOrders` do agente filtrará estritamente pelo solicitante do JWT.
+- **Observação:** `GET /api/orders`, `GET /api/orders/{id}`, `GET /api/audit` e `GET /api/audit/orders/{orderId}` aplicam escopo por `jwt.sub` para usuários comuns (`404` anti-IDOR), com leitura global restrita a papéis privilegiados (`IT_MANAGER`, `IT_DIRECTOR`, `ADMIN`, `OPS`). `GET /api/budgets?department=` impõe escopo por `department_id` (`403` para outro departamento em usuários comuns). A tool `listMyOrders` do agente filtra estritamente pelo solicitante do JWT.
 
 ### `UC-10` — Esclarecer Pedido Ambíguo *Multi-Turn* *(Implementado — V1)*
 - **Ator:** Colaborador de TI.

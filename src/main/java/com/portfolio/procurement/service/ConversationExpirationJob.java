@@ -3,6 +3,7 @@ package com.portfolio.procurement.service;
 import com.portfolio.procurement.model.AgentConversation;
 import com.portfolio.procurement.repository.AgentConversationRepository;
 import com.portfolio.procurement.repository.IdempotencyKeyRepository;
+import com.portfolio.procurement.rules.BusinessRule;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.OffsetDateTime;
@@ -68,6 +69,12 @@ public class ConversationExpirationJob {
 
     @Scheduled(fixedDelayString = "${procurement.conversation.sweep-interval:PT1H}")
     @Transactional
+    @BusinessRule(
+            id = "RN-27",
+            title = "Retencao e expurgo LGPD automatico em 3 estagios",
+            phase = "LGPD",
+            summary =
+                    "Expira conversas ACTIVE vencidas (P30D), purga EXPIRED apos P7D preservando POs/audit_logs e remove chaves idempotentes sem PO apos P37D.")
     public int expireAndPurgeConversations() {
         if (!enabled) {
             return 0;

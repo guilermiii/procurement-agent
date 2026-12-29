@@ -1,5 +1,7 @@
 package com.portfolio.procurement.service;
 
+import com.portfolio.procurement.rules.BusinessRule;
+import com.portfolio.procurement.rules.RuleCode;
 import java.net.SocketTimeoutException;
 import java.net.http.HttpTimeoutException;
 import java.util.Collections;
@@ -10,14 +12,21 @@ import org.springframework.ai.retry.TransientAiException;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClientException;
 
+@BusinessRule(
+        id = "RN-25",
+        title = "Classificacao de falhas upstream de IA",
+        phase = "SSE",
+        summary =
+                "Mapeia timeouts de LLM para 504 LLM_TIMEOUT e indisponibilidade transitoria para 502 LLM_UNAVAILABLE.",
+        codes = {RuleCode.LLM_TIMEOUT, RuleCode.LLM_UNAVAILABLE})
 public final class UpstreamAiFailureSupport {
 
     public static final String SAFE_LLM_TIMEOUT_MESSAGE =
             "O assistente de IA excedeu o tempo limite. Tente novamente.";
     public static final String SAFE_LLM_UNAVAILABLE_MESSAGE =
             "Serviço de IA temporariamente indisponível. Tente novamente em instantes.";
-    public static final String RULE_LLM_TIMEOUT = "LLM_TIMEOUT";
-    public static final String RULE_LLM_UNAVAILABLE = "LLM_UNAVAILABLE";
+    public static final String RULE_LLM_TIMEOUT = RuleCode.LLM_TIMEOUT.code();
+    public static final String RULE_LLM_UNAVAILABLE = RuleCode.LLM_UNAVAILABLE.code();
 
     private UpstreamAiFailureSupport() {}
 

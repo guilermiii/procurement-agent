@@ -5,6 +5,10 @@ import com.portfolio.procurement.repository.InternalInventoryRepository;
 import com.portfolio.procurement.security.JwtClaimExtractor;
 import com.portfolio.procurement.service.PaginationSupport;
 import com.portfolio.procurement.service.PolicyService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import java.util.List;
 import org.springframework.data.domain.Sort;
 import org.springframework.security.access.AccessDeniedException;
@@ -16,6 +20,9 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping("/api/inventory")
+@Tag(
+        name = "Estoque Interno",
+        description = "Consulta de lotes HARDWARE_STOCK e pools SAAS_LICENSE_POOL (RN-03).")
 public class InventoryController {
 
     private final InternalInventoryRepository inventoryRepository;
@@ -28,6 +35,15 @@ public class InventoryController {
     }
 
     @GetMapping
+    @Operation(
+            summary = "Listar estoque interno e pool de licencas SaaS",
+            description =
+                    "Usuarios nao privilegiados fora de TI recebem 403 Forbidden (RN-01, RN-03).")
+    @ApiResponses({
+        @ApiResponse(responseCode = "200", description = "Lotes paginados de estoque"),
+        @ApiResponse(responseCode = "401", description = "JWT ausente ou invalido"),
+        @ApiResponse(responseCode = "403", description = "Departamento sem acesso ao estoque de TI")
+    })
     public List<InventoryResponse> listAll(
             @RequestParam(defaultValue = "" + PaginationSupport.DEFAULT_LIST_LIMIT) int limit,
             @RequestParam(defaultValue = "0") int page,

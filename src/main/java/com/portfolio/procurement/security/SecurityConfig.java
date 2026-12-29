@@ -1,6 +1,7 @@
 package com.portfolio.procurement.security;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.portfolio.procurement.rules.BusinessRule;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
@@ -49,6 +50,12 @@ import org.springframework.security.web.util.matcher.RequestMatcher;
 @Configuration
 @EnableWebSecurity
 @EnableMethodSecurity
+@BusinessRule(
+        id = "RN-00",
+        title = "Autenticacao OAuth2/JWT stateless e RBAC",
+        phase = "SECURITY",
+        summary =
+                "Exige JWT valido em /api/**, aplica RBAC para aprovacoes, cadastros e Prometheus, e mantem CSP restritiva.")
 public class SecurityConfig {
 
     private static final Logger log = LoggerFactory.getLogger(SecurityConfig.class);
