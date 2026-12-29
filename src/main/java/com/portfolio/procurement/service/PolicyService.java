@@ -96,8 +96,7 @@ public class PolicyService {
             String slaReason =
                     maxDeliveryDays != null
                             ? "Nenhuma cotacao elegivel atende ao prazo maximo de entrega de "
-                                    + maxDeliveryDays
-                                    + " dias"
+                                    + diasLabel(maxDeliveryDays)
                             : "Nenhuma cotacao elegivel encontrada para o item solicitado";
             return new QuoteSelectionResult(
                     null,
@@ -135,8 +134,7 @@ public class PolicyService {
                             null,
                             "SLA_DELIVERY_EXCEEDED",
                             "Cotacao do fornecedor informado excede o prazo maximo de "
-                                    + maxDeliveryDays
-                                    + " dias"));
+                                    + diasLabel(maxDeliveryDays)));
         }
 
         boolean samePrice = requested.getUnitPrice().compareTo(best.getUnitPrice()) == 0;
@@ -153,11 +151,15 @@ public class PolicyService {
                                     + ", R$ "
                                     + best.getUnitPrice()
                                     + ", "
-                                    + best.getDeliveryDays()
-                                    + " dias)"));
+                                    + diasLabel(best.getDeliveryDays())
+                                    + ")"));
         }
 
         return new QuoteSelectionResult(requested, null);
+    }
+
+    private static String diasLabel(int days) {
+        return days == 1 ? "1 dia" : days + " dias";
     }
 
     public PolicyDecision evaluate(
