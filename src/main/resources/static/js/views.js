@@ -364,6 +364,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
   let activeConversationId = sessionStorage.getItem(AGENT_CONVERSATION_STORAGE_KEY) || null;
   let agentSending = false;
   let activeStreamController = null;
+  let conversationResetGeneration = 0;
   let agentKey = newIdempotencyKey();
 
   function setActiveConversationId(nextId) {
@@ -401,6 +402,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     class: "btn btn-secondary",
     text: "Nova conversa",
     onclick: () => {
+      conversationResetGeneration += 1;
       if (activeStreamController) {
         activeStreamController.abort();
       }
@@ -1033,6 +1035,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
 
     agentSending = true;
     activeStreamController = new AbortController();
+    const turnGeneration = conversationResetGeneration;
     const originalText = agentSubmitBtn.textContent;
     agentSubmitBtn.disabled = true;
     agentSubmitBtn.textContent = "Enviando...";
@@ -1118,7 +1121,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       }
     } catch (err) {
       progress.remove();
-      if (isActive()) {
+      if (isActive() && turnGeneration === conversationResetGeneration) {
         if (err?.code === "USER_ABORT") {
           notify("Solicitação cancelada.", "info");
           appendInfoBubble("Solicitação cancelada", "A execução em andamento foi cancelada pelo usuário.");
