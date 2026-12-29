@@ -916,3 +916,109 @@
     height: calc(100dvh - 52px);
   }
 }
+
+/* Lean #orders View & Shared Manual Order Modal (Slice 3) */
+.orders-subtitle {
+  margin: 0.15rem 0 0;
+  font-size: 0.84rem;
+}
+
+.orders-count-title {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.orders-result-actions {
+  margin-top: 0.65rem;
+}
+
+.orders-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.65rem;
+}
+
+.pill-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.2rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg);
+}
+
+.pill-tab {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 0.28rem 0.7rem;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background 0.12s ease,
+    color 0.12s ease;
+}
+
+.pill-tab:hover {
+  color: var(--text);
+  background: var(--surface-subtle);
+}
+
+.pill-tab.is-active {
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-weight: 600;
+}
+
+.orders-cell-main {
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.3;
+}
+
+.orders-cell-sub {
+  font-size: 0.74rem;
+  color: var(--muted);
+  margin-top: 0.1rem;
+}
+
+.orders-cell-total {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.orders-cell-date {
+  white-space: nowrap;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.orders-budget-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.15rem;
+}
+
+.col-num {
+  text-align: right;
+}
+
+.manual-order-dialog {
+  width: min(620px, calc(100vw - 2rem));
+}
+
+.manual-order-card {
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+}
+
+#manual-order-feedback.hidden {
+  display: none;
+}

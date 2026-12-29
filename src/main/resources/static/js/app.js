@@ -2,6 +2,7 @@ import { clearConversationStorageForSubject, getToken, setToken } from "./api.js
 import { decodeJwtSession, describeApproverRole } from "./domain.js";
 import { el } from "./ui/dom.js";
 import { createBannerController } from "./ui/feedback.js";
+import { createManualOrderModal } from "./ui/manual-order-modal.js";
 import { cleanupApprovalsListeners, renderApprovalsView } from "./views/approvals.js";
 import { cleanupAssistantListeners, renderAssistantView } from "./views/assistant.js";
 import { renderAuditView } from "./views/audit.js";
@@ -159,17 +160,25 @@ const currentHashQuery = () => {
   return qIdx >= 0 ? new URLSearchParams(raw.slice(qIdx + 1)) : new URLSearchParams();
 };
 
+const manualOrderModal = createManualOrderModal({
+  notify,
+  navigate: (route) => navigate(route),
+});
+
 const VIEWS = {
   assistant: (ctx) =>
     renderAssistantView(root, notify, openSessionDialog, {
       onPendingCountChange: updateApprovalsBadge,
       isActive: ctx.isActive,
       navigate: (route) => navigate(route),
+      openManualOrderModal: manualOrderModal.open,
     }),
   orders: (ctx) =>
     renderOrdersView(root, notify, openSessionDialog, {
       onPendingCountChange: updateApprovalsBadge,
       isActive: ctx.isActive,
+      navigate: (route) => navigate(route),
+      openManualOrderModal: manualOrderModal.open,
     }),
   approvals: (ctx) =>
     renderApprovalsView(root, notify, openSessionDialog, {

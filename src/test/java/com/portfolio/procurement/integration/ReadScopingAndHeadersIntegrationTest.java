@@ -255,6 +255,7 @@ class ReadScopingAndHeadersIntegrationTest extends AbstractPostgresIntegrationTe
                     "/styles/layout.css",
                     "/styles/components.css",
                     "/styles/views.css",
+                    "/js/ui/manual-order-modal.js",
                     "/js/views/assistant.js",
                     "/js/views/orders.js",
                     "/js/views/approvals.js",

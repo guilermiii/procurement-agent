@@ -130,6 +130,7 @@ function resolveBudgetMetric(budget, keys) {
 export async function renderAssistantView(root, notify, onOpenSession, options = {}) {
   const isActive = options.isActive || (() => true);
   const navigate = typeof options.navigate === "function" ? options.navigate : () => {};
+  const openManualOrderModal = typeof options.openManualOrderModal === "function" ? options.openManualOrderModal : null;
   cleanupAssistantListeners();
   root.replaceChildren();
 
@@ -412,13 +413,18 @@ export async function renderAssistantView(root, notify, onOpenSession, options =
     },
   });
 
-  // Slice 2 delegates manual form navigation to #orders until Slice 3 extracts js/ui/manual-order-modal.js.
   const preferFormBtn = el("button", {
     id: "agent-prefer-form-btn",
     type: "button",
     class: "btn btn-secondary btn-sm",
     text: "Prefere formulário?",
-    onclick: () => navigate("orders"),
+    onclick: () => {
+      if (openManualOrderModal) {
+        openManualOrderModal();
+      } else {
+        navigate("orders");
+      }
+    },
   });
 
   const agentChatHeader = el("div", { class: "assistant-header" }, [
@@ -1266,7 +1272,20 @@ export async function renderAssistantView(root, notify, onOpenSession, options =
       type: "button",
       class: "btn btn-secondary btn-sm",
       text: "Editar no formulário",
-      onclick: () => navigate("orders"),
+      onclick: () => {
+        if (openManualOrderModal) {
+          openManualOrderModal({
+            prefill: {
+              itemName: preview.itemName,
+              quantity: preview.quantity,
+              supplierId: preview.supplierId ?? null,
+              maxDeliveryDays: preview.maxDeliveryDays ?? null,
+            },
+          });
+        } else {
+          navigate("orders");
+        }
+      },
     });
 
     const approverText = preview.expectedApproverRole

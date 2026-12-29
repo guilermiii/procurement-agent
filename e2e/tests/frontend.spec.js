@@ -159,11 +159,17 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await page.click("#session-close-btn");
   });
 
-  test("3. Intake tabs default to Assistant IA with example chips; Structured tab auto-fills JWT read-only, uses progressive disclosure, sends Idempotency-Key, and renders unified result card", async ({
+  test("3. Orders view opens shared manual order modal with JWT read-only fields, progressive disclosure, Idempotency-Key, and unified result card", async ({
     page,
   }) => {
     let capturedIdempotencyKey = null;
 
+    await page.route("**/api/catalog*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
     await page.route("**/api/orders", async (route) => {
       if (route.request().method() === "POST") {
         capturedIdempotencyKey = route.request().headers()["idempotency-key"];
@@ -194,30 +200,13 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await page.goto("/#orders");
     await connectSession(page, SAMPLE_JWT);
 
-    // Assistant IA tab is active by default with 4 clickable example chips
-    const agentTab = page.getByRole("tab", { name: "Assistente IA" });
-    const structuredTab = page.getByRole("tab", { name: "Pedido Estruturado" });
-    await expect(agentTab).toHaveAttribute("aria-selected", "true");
-    await expect(structuredTab).toHaveAttribute("aria-selected", "false");
-    await expect(page.locator("#panel-agent")).toBeVisible();
-    await expect(page.locator("#panel-structured")).toBeHidden();
+    await expect(page.locator("#orders-manual-btn")).toBeVisible();
+    await expect(page.locator("#orders-new-assistant-btn")).toBeVisible();
+    await expect(page.locator("#agent-chat-thread")).toHaveCount(0);
 
-    for (const chipName of ["Estoque interno", "Shadow IT", "3 cotações", "InfoSec"]) {
-      await expect(page.locator(".example-chips").getByRole("button", { name: chipName })).toBeVisible();
-    }
-    await page.locator(".example-chips").getByRole("button", { name: "Shadow IT" }).click();
-    await expect(page.locator("#agent-message")).toHaveValue(/Trello/i);
-
-    // Read-only JWT-derived identity fields
-    await expect(page.locator("#agent-requester")).toHaveValue("joao");
-    await expect(page.locator("#agent-requester")).toHaveAttribute("readonly", "");
-    await expect(page.locator("#agent-department")).toHaveValue("TI");
-    await expect(page.locator("#agent-department")).toHaveAttribute("readonly", "");
-
-    // Switch to Structured Order tab and verify progressive disclosure
-    await structuredTab.click();
-    await expect(structuredTab).toHaveAttribute("aria-selected", "true");
-    await expect(page.locator("#panel-structured")).toBeVisible();
+    await page.click("#orders-manual-btn");
+    const modal = page.locator("#manual-order-dialog");
+    await expect(modal).toBeVisible();
     await expect(page.locator("#direct-requester")).toHaveValue("joao");
     await expect(page.locator("#direct-requester")).toHaveAttribute("readonly", "");
     await expect(page.locator("#direct-department")).toHaveValue("TI");
@@ -225,11 +214,11 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator("#direct-supplier")).toBeHidden();
     await expect(page.locator("#direct-sla")).toBeHidden();
 
-    await page.locator("#panel-structured summary").click();
+    await page.locator("#manual-order-advanced summary").click();
     await expect(page.locator("#direct-supplier")).toBeVisible();
     await expect(page.locator("#direct-sla")).toBeVisible();
 
-    const directForm = page.locator("#structured-order-form");
+    const directForm = page.locator("#order-form");
     await directForm.locator('input[name="itemName"]').fill("Mouse Ergonomico");
     await directForm.locator('input[name="quantity"]').fill("1");
     const submitBtn = directForm.locator('button[type="submit"]');
@@ -237,6 +226,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(submitBtn).toBeDisabled();
 
     expect(capturedIdempotencyKey).toBeTruthy();
+    await expect(modal).toBeHidden();
     const resultCard = page.locator(".result-card");
     await expect(resultCard).toBeVisible();
     await expect(resultCard).toContainText("Aprovado");
@@ -250,12 +240,19 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     );
   });
 
-  test("3b. Orders table filters by search/status/expenseType, preserves rejected form, and opens lateral detail drawer closeable by Esc", async ({
+  test("3b. Orders table shows 6 columns, filters by search/status tabs/expenseType, preserves rejected modal, and opens detail drawer closeable by Esc", async ({
     page,
   }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
     let detailCalled = false;
     let drawerAuditCalled = false;
     const xssReason = '<img src=x onerror="window.__xssDrawer=1">Use Jira Software.';
+    await page.route("**/api/catalog*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
     await page.route("**/api/orders/55", (route) => {
       detailCalled = true;
       return route.fulfill({
@@ -348,6 +345,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
           {
             id: 56,
             requester: "maria",
+            beneficiaryTeam: "Plataforma",
             itemName: "MacBook Pro",
             quantity: 1,
             unitPrice: 12000,
@@ -368,19 +366,20 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await page.goto("/#orders");
     await connectSession(page, SAMPLE_JWT);
 
-    // Search and filter enriched orders table
+    // Exactly 6 table columns on desktop
+    await expect(page.locator("table thead th")).toHaveCount(6);
     await expect(page.locator("table")).toContainText("maria");
+    await expect(page.locator("table")).toContainText("Plataforma");
     await expect(page.locator("table")).toContainText("CAPEX");
     await expect(page.locator("table")).toContainText("Reservado");
     await expect(page.locator("table")).toContainText("12.000,00");
-    await expect(page.locator("table")).toContainText("Diretor de TI");
-    await expect(page.locator("table")).toContainText("diretor");
     await expect(page.locator("table")).toContainText("2026");
+
     await page.selectOption("#orders-expense-filter", "CAPEX");
     await expect(page.locator("table tbody tr")).toHaveCount(1);
     await expect(page.locator("table")).toContainText("MacBook Pro");
 
-    await page.selectOption("#orders-status-filter", "REJECTED");
+    await page.locator('#orders-status-tabs button[data-status="REJECTED"]').click();
     await expect(page.locator("table")).toContainText("Nenhum pedido encontrado");
     await page.getByRole("button", { name: "Limpar filtros" }).click();
     await expect(page.locator("table tbody tr")).toHaveCount(2);
@@ -389,21 +388,23 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator("table tbody tr")).toHaveCount(1);
     await expect(page.locator("table")).toContainText("Trello");
 
-    // Submit rejected structured order and confirm form values are preserved
-    await page.getByRole("tab", { name: "Pedido Estruturado" }).click();
-    const directForm = page.locator("#structured-order-form");
+    // Submit rejected structured order in modal and confirm modal stays open preserving fields
+    await page.click("#orders-manual-btn");
+    const directForm = page.locator("#order-form");
     await directForm.locator('input[name="itemName"]').fill("Trello");
     await directForm.locator('button[type="submit"]').click();
 
     const banner = page.locator("#banner");
     await expect(banner).toHaveClass(/error/);
     await expect(banner).toContainText("Use Jira Software.");
-    await expect(page.locator(".result-card")).toContainText("Use Jira Software.");
+    await expect(page.locator("#manual-order-dialog")).toBeVisible();
     await expect(directForm.locator('input[name="itemName"]')).toHaveValue("Trello");
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#manual-order-dialog")).toBeHidden();
 
-    // Clicking the table row opens the native modal lateral detail drawer with inline audit trail
-    const rowTriggerBtn = page.locator("table tbody tr").first().getByRole("button", { name: "Ver detalhe" });
-    await page.locator("table tbody tr").first().click();
+    // Clicking the table row opens the native modal lateral detail drawer with collapsible technical details
+    const firstRow = page.locator("table tbody tr").first();
+    await firstRow.click();
     expect(detailCalled).toBe(true);
     expect(drawerAuditCalled).toBe(true);
     const drawer = page.locator("#order-drawer");
@@ -412,18 +413,21 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(drawer).toContainText("2. Análise de política");
     await expect(drawer).toContainText("Sem reserva");
     await expect(drawer).toContainText("Use Jira Software.");
+    await expect(drawer.getByRole("button", { name: "Fechar detalhe do pedido" })).toBeFocused();
+    await expect(page.locator("#order-tech-details")).not.toHaveAttribute("open", "");
+    await page.locator("#order-tech-details > summary").click();
+    await expect(drawer).toContainText("SHADOW_IT_UNSANCTIONED_TOOL");
     await expect(drawer).toContainText("Alternativa homologada disponível: Jira Software.");
     await expect(drawer.getByRole("link", { name: "Ver trilha de auditoria" })).toHaveAttribute(
       "href",
       "#audit?orderId=55",
     );
     expect(await page.evaluate(() => Boolean(window.__xssDrawer))).toBe(false);
-    await expect(drawer.getByRole("button", { name: "Fechar detalhe do pedido" })).toBeFocused();
 
-    // Pressing Esc closes the drawer and restores focus to the row trigger button
+    // Pressing Esc closes the drawer and restores focus to the row
     await page.keyboard.press("Escape");
     await expect(drawer).toBeHidden();
-    await expect(rowTriggerBtn).toBeFocused();
+    await expect(firstRow).toBeFocused();
   });
 
   test("3c. Guided intake uses catalog autocomplete with stock/price hints and supplier dropdown with InfoSec badges", async ({
@@ -519,7 +523,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
 
     await page.goto("/#orders");
     await connectSession(page, SAMPLE_JWT);
-    await page.getByRole("tab", { name: "Pedido Estruturado" }).click();
+    await page.click("#orders-manual-btn");
 
     await expect(page.locator("#direct-item-list option")).toHaveCount(2);
     const itemHint = page.locator("#direct-item-hint");
@@ -536,7 +540,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(itemHint).toHaveClass(/lookup-hint--danger/);
     await page.fill("#direct-item", "Notebook Dell");
 
-    await page.locator("#panel-structured summary").click();
+    await page.locator("#manual-order-advanced summary").click();
     const supplierSelect = page.locator("#direct-supplier");
     const supplierHint = page.locator("#direct-supplier-hint");
     await expect(supplierHint).toBeHidden();
@@ -554,19 +558,21 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(supplierHint).toContainText("InfoSec válido");
     await expect(supplierHint).toContainText("DPA assinado");
 
-    await page.locator('#structured-order-form button[type="submit"]').click();
+    await page.locator('#order-form button[type="submit"]').click();
     await expect.poll(() => submittedPayload?.supplierId).toBe(7);
     expect(submittedPayload.itemName).toBe("Notebook Dell");
-    await expect(itemHint).toBeHidden();
-    await expect(supplierHint).toBeHidden();
+    await expect(page.locator("#manual-order-dialog")).toBeHidden();
   });
 
-  test("4. Agent order form sends Idempotency-Key to /api/agent/orders and shows unified result card with cost/audit link", async ({
+  test("4. Agent order form sends Idempotency-Key to /api/agent/orders from #assistant and shows status with audit link", async ({
     page,
   }) => {
     let capturedKey = null;
-    await page.route("**/api/orders", (route) =>
+    await page.route("**/api/agent/conversations*", (route) =>
       route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/agent/orders/stream", (route) =>
+      route.fulfill({ status: 501, contentType: "application/json", body: "{}" }),
     );
     await page.route("**/api/agent/orders", (route) => {
       capturedKey = route.request().headers()["idempotency-key"];
@@ -588,7 +594,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       });
     });
 
-    await page.goto("/#orders");
+    await page.goto("/#assistant");
     await connectSession(page, SAMPLE_JWT);
 
     const agentForm = page.locator("#agent-order-form");
@@ -596,19 +602,12 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await agentForm.locator('button[type="submit"]').click();
 
     await expect(page.locator("#banner")).toHaveClass(/error/);
+    await expect(page.locator("#banner")).toContainText("SHADOW_IT_UNSANCTIONED_TOOL");
     expect(capturedKey).toBeTruthy();
-    const resultCard = page.locator(".result-card");
-    await expect(resultCard).toBeVisible();
-    await expect(resultCard).toContainText("Shadow IT");
-    await expect(resultCard).toContainText("Rejeitado");
-    await expect(resultCard).toContainText("Custeio (OPEX)");
-    await expect(resultCard).toContainText("99");
-    await expect(resultCard).toContainText("120");
-    await expect(resultCard).toContainText("$0.000066");
-    await expect(resultCard.getByRole("link", { name: "Ver trilha de auditoria" })).toHaveAttribute(
-      "href",
-      "#audit?orderId=99",
-    );
+    const thread = page.locator("#agent-chat-thread");
+    await expect(thread).toContainText("Shadow IT detectado: use Jira Software.");
+    await expect(thread).toContainText("Rejeitado");
+    await expect(thread.getByRole("link", { name: "Pedido #99" })).toHaveAttribute("href", "#audit?orderId=99");
   });
 
   test("5. Unauthorized UX shows guided 401 empty state across all 6 views without JWT", async ({ page }) => {
@@ -644,15 +643,24 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       return route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
     });
 
+    await page.route("**/api/catalog*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
     await page.goto("/#orders");
     await connectSession(page, SAMPLE_JWT);
 
-    await page.getByRole("tab", { name: "Pedido Estruturado" }).click();
-    const directForm = page.locator("#structured-order-form");
+    await page.click("#orders-manual-btn");
+    const directForm = page.locator("#order-form");
     await directForm.locator('input[name="itemName"]').fill("Trello");
     await directForm.locator('input[name="quantity"]').fill("1");
     await directForm.locator('button[type="submit"]').click();
 
+    await expect(page.locator("#manual-order-dialog")).toBeVisible();
+    await expect(directForm.locator('input[name="itemName"]')).toHaveValue("Trello");
+    await expect(page.locator("#manual-order-feedback")).toContainText("SHADOW_IT_UNSANCTIONED_TOOL");
     const banner = page.locator("#banner");
     await expect(banner).toBeVisible();
     await expect(banner).toHaveAttribute("role", "alert");
@@ -661,6 +669,9 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(banner).toContainText("Shadow IT: ferramenta não homologada");
     await expect(banner).toContainText("SHADOW_IT_UNSANCTIONED_TOOL");
 
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#manual-order-dialog")).toBeHidden();
+    await expect(banner).toContainText("SHADOW_IT_UNSANCTIONED_TOOL");
     await page.click("#banner-dismiss");
     await expect(banner).toHaveClass(/hidden/);
   });
@@ -3819,5 +3830,151 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(panel).toHaveClass(/is-open/);
     await page.locator(".agent-history-close-btn").click();
     await expect(panel).not.toHaveClass(/is-open/);
+  });
+
+  test("Slice 3: Editar no formulário in #assistant opens #manual-order-dialog prefilled with lookups loaded on demand", async ({
+    page,
+  }) => {
+    let catalogCalls = 0;
+    let supplierCalls = 0;
+    await page.route("**/api/agent/conversations*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/budgets*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog*", (route) => {
+      catalogCalls += 1;
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([
+          {
+            id: 1,
+            itemName: "Notebook Dell",
+            sanctioned: true,
+            referenceUnitPrice: 6000,
+            expenseType: "CAPEX",
+            availableInternalQuantity: 1,
+          },
+        ]),
+      });
+    });
+    await page.route("**/api/suppliers*", (route) => {
+      supplierCalls += 1;
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([
+          {
+            id: 10,
+            name: "TechCorp Brasil",
+            status: "ACTIVE",
+            infosecCertified: true,
+            infosecValid: true,
+            dpaSigned: true,
+          },
+        ]),
+      });
+    });
+    await page.route("**/api/agent/orders/stream", (route) =>
+      route.fulfill({ status: 501, contentType: "application/json", body: "{}" }),
+    );
+    await page.route("**/api/agent/orders", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          conversationId: "conv-prefill-1",
+          responseMode: "CLARIFICATION",
+          ruleTriggered: "CONFIRMATION_REQUIRED",
+          justification: "Revise os dados.",
+          confirmationPreview: {
+            itemName: "Notebook Dell",
+            quantity: 2,
+            supplierId: 10,
+            supplierName: "TechCorp Brasil",
+            maxDeliveryDays: 7,
+            unitPrice: 6000,
+            totalAmount: 12000,
+            expenseType: "CAPEX",
+            expectedApproverRole: "IT_DIRECTOR",
+            predictedStatus: "PENDING_APPROVAL",
+          },
+          quickReplies: [],
+          catalogOptions: [],
+          orderSummaries: [],
+          budgetSummaries: [],
+        }),
+      }),
+    );
+
+    await page.goto("/#assistant");
+    await connectSession(page, SAMPLE_JWT);
+    expect(catalogCalls).toBe(0);
+    await page.fill("#agent-message", "2 notebooks");
+    await page.click('#agent-order-form button[type="submit"]');
+    await page.click('#agent-artifact-pane button:has-text("Editar no formulário")');
+
+    await expect(page.locator("#manual-order-dialog")).toBeVisible();
+    await expect(page.locator("#direct-item")).toHaveValue("Notebook Dell");
+    await expect(page.locator("#direct-quantity")).toHaveValue("2");
+    await expect(page.locator("#direct-sla")).toHaveValue("7");
+    await expect.poll(() => catalogCalls).toBeGreaterThan(0);
+    await expect.poll(() => supplierCalls).toBeGreaterThan(0);
+    await expect(page.locator("#direct-supplier")).toHaveValue("10");
+  });
+
+  test("Slice 3: manual order modal reuses Idempotency-Key on recoverable 500 retry", async ({ page }) => {
+    const keys = [];
+    let attempt = 0;
+    await page.route("**/api/catalog*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/orders", (route) => {
+      if (route.request().method() === "POST") {
+        attempt += 1;
+        keys.push(route.request().headers()["idempotency-key"]);
+        if (attempt === 1) {
+          return route.fulfill({
+            status: 500,
+            contentType: "application/problem+json",
+            body: JSON.stringify({ detail: "Falha temporária no servidor." }),
+          });
+        }
+        return route.fulfill({
+          status: 201,
+          contentType: "application/json",
+          body: JSON.stringify({
+            id: 505,
+            itemName: "Monitor 27",
+            quantity: 1,
+            totalAmount: 1400,
+            expenseType: "CAPEX",
+            budgetState: "RESERVED",
+            status: "PENDING_APPROVAL",
+          }),
+        });
+      }
+      return route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+    });
+
+    await page.goto("/#orders");
+    await connectSession(page, SAMPLE_JWT);
+    await page.click("#orders-manual-btn");
+    await page.fill("#direct-item", "Monitor 27");
+    await page.click('#order-form button[type="submit"]');
+    await expect(page.locator("#manual-order-feedback")).toContainText("Falha temporária");
+    await expect(page.locator("#manual-order-dialog")).toBeVisible();
+
+    await page.click('#order-form button[type="submit"]');
+    await expect(page.locator("#manual-order-dialog")).toBeHidden();
+    await expect(page.locator(".result-card")).toContainText("#505");
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
   });
 });

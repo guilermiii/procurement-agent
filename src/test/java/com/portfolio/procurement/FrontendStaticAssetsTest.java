@@ -38,6 +38,7 @@ class FrontendStaticAssetsTest extends AbstractPostgresIntegrationTest {
                     "/js/app.js",
                     "/js/ui/dom.js",
                     "/js/ui/feedback.js",
+                    "/js/ui/manual-order-modal.js",
                     "/js/views/assistant.js",
                     "/js/views/orders.js",
                     "/js/views/approvals.js",
