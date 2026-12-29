@@ -1,6 +1,6 @@
 # ADR-0005: Separação entre Departamento Orçamentário, Time Beneficiário e Escopo Corporativo
 
-- **Status:** Accepted *(Decisão arquitetural consolidada para o V1; pendente de implementação)*
+- **Status:** Accepted *(Implementado no V1)*
 - **Data:** 2026-12-28
 - **Escopo:** `DepartmentScopeGuard`, `ProcurementTools` (`getDepartmentBudgets`, `submitPurchaseOrder`), `PurchaseOrder` (`beneficiary_team`), `OrderResponse` e `ProcurementEvalRunnerTest`
 - **Referências:** [prd/conversational-agent.md](../prd/conversational-agent.md), [ADR-0002](0002-backend-stack-and-architecture.md), [product/business-rules.md](../product/business-rules.md) *(spec local: `docs/specs/conversational-agent-spec.md`)*

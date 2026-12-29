@@ -1,6 +1,6 @@
 # ADR-0006: Evolução Incremental do Chat Guiado na UI Vanilla (sem SPA nem Streaming no V1)
 
-- **Status:** Accepted *(Estende o ADR-0001 para o V1 conversacional; pendente de implementação)*
+- **Status:** Accepted *(Estende o ADR-0001 para o V1 conversacional; implementado — streaming SSE entregue posteriormente via ADR-0007)*
 - **Data:** 2026-12-28
 - **Escopo:** Aba *Assistente IA* em `src/main/resources/static/` (`views.js`, `api.js`, `domain.js`, `styles.css`), cards estruturados, `quickReplies` e testes Playwright
 - **Referências:** [ADR-0001](0001-minimalist-frontend-stack.md), [prd/conversational-agent.md](../prd/conversational-agent.md), [frontend-standards.md](../../.agents/rules/frontend-standards.md) *(spec local: `docs/specs/conversational-agent-spec.md`)*

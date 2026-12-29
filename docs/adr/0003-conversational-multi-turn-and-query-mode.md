@@ -1,6 +1,6 @@
 # ADR-0003: Conversa Multi-Turn Persistida, Separação Consulta vs Transação e Contrato Unificado
 
-- **Status:** Accepted *(Decisão arquitetural consolidada para o V1; pendente de implementação)*
+- **Status:** Accepted *(Implementado no V1)*
 - **Data:** 2026-12-28
 - **Escopo:** `ProcurementAgent`, `AgentController`, `AgentConversationController`, Persistência `V11` (`agent_conversations`, `agent_messages`) e `IdempotencyService`
 - **Referências:** [prd/conversational-agent.md](../prd/conversational-agent.md), [ADR-0002](0002-backend-stack-and-architecture.md), [product/business-rules.md](../product/business-rules.md) *(spec local: `docs/specs/conversational-agent-spec.md`)*
@@ -52,7 +52,7 @@ Para suportar a evolução conversacional **V1** preservando os invariantes do [
    - Tabelas `agent_conversations` (`id UUID`, `owner_sub`, `department`, `status` em `ACTIVE`/`COMPLETED`/`EXPIRED`, `expires_at`) e `agent_messages` (`conversation_id FK`, `idempotency_key`, `role`, `content`, `response_mode`, `purchase_order_id FK NULL ON DELETE SET NULL`, `structured_payload JSONB`, tokens e custo).
    - Mapeamento Hibernate 6 explícito com `@JdbcTypeCode(SqlTypes.JSON)` e `columnDefinition = "jsonb"` (obrigatório sob `ddl-auto: validate`).
    - Janela deslizante configurável (`max-history-messages`, padrão `10`) para controlar latência e custo de tokens.
-   - `ConversationExpirationJob` (`@Scheduled`, `Clock` UTC, `FOR UPDATE SKIP LOCKED`) transiciona para `EXPIRED` no TTL (`P30D`) e só executa expurgo físico após janela de carência (`P7D`) sem `idempotency_keys` ativa.
+   - `ConversationExpirationJob` (`@Scheduled`, `Clock` UTC, `FOR UPDATE SKIP LOCKED`) opera em 3 estágios: (1) transiciona `ACTIVE` vencidas (`expires_at <= now`) para `EXPIRED` com drenagem limitada (máx. `10` lotes por ciclo); (2) seleciona conversas já `EXPIRED` com `updated_at <= now - P7D`, limpa `idempotency_keys.response_payload` preservando chaves fiscais com `purchase_order_id IS NOT NULL` e `audit_logs`, e expurga fisicamente `agent_conversations` (`agent_messages` em cascata); (3) remove apenas `idempotency_keys` sem PO mais antigas que `procurement.idempotency.ttl` (`P37D`).
 2. **Evoluir `POST /api/agent/orders` de forma retrocompatível** (sem criar `/api/agent/chat`), expondo apenas leituras auxiliares em `GET /api/agent/conversations` e `GET /api/agent/conversations/{id}`:
    - `conversationId` opcional na requisição; `requester` legado no body é sempre ignorado em favor de `jwt.sub`.
    - Campos aditivos na resposta: `conversationId`, `responseMode` (`QUERY` | `TRANSACTION` | `CLARIFICATION`), `beneficiaryTeam`, `quickReplies`, `catalogOptions`, `orderSummaries`, `budgetSummaries`.
@@ -83,6 +83,7 @@ Para suportar a evolução conversacional **V1** preservando os invariantes do [
 ### Negativas / Trade-offs aceitos
 - Crescimento adicional de tabelas (`agent_conversations`, `agent_messages`) e de `idempotency_keys.response_payload` (mitigado por TTL + carência + `ConversationExpirationJob`).
 - Rejeição conservadora (`409 CONVERSATION_TURN_IN_PROGRESS`) caso o mesmo usuário envie dois turnos distintos simultaneamente no mesmo thread.
+- `activeTurnLocks` em `ConversationService` (`ConcurrentHashMap<UUID, String>`) é **local à JVM** (*trade-off single-node*): em deploy multi-réplica, dois turnos simultâneos roteados para instâncias diferentes não compartilham o lock em memória — embora integridade e unicidade continuem protegidas no PostgreSQL por `FOR UPDATE` em `agent_conversations` e `uk_agent_messages_idempotency_role`.
 - Classificador léxico (`AgentIntentClassifier`) exige manutenção de padrões e cobertura de *evals* para expressões atípicas.
 
 ### Mitigações
