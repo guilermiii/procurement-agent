@@ -21,6 +21,8 @@ import com.portfolio.procurement.repository.CatalogItemRepository;
 import com.portfolio.procurement.repository.InternalInventoryRepository;
 import com.portfolio.procurement.repository.PurchaseOrderRepository;
 import com.portfolio.procurement.repository.QuoteRepository;
+import com.portfolio.procurement.rules.BusinessRule;
+import com.portfolio.procurement.rules.RuleCode;
 import com.portfolio.procurement.service.CatalogLookupService;
 import com.portfolio.procurement.service.OrderService;
 import com.portfolio.procurement.service.PolicyService;
@@ -64,15 +66,15 @@ public class ProcurementTools {
     public static final String REPORT_POLICY_REJECTION_TOOL_NAME = "reportPolicyRejection";
     public static final Set<String> ALLOWED_POLICY_REJECTION_RULES =
             Set.of(
-                    "POLICY_SPLIT_ORDER_ATTEMPT",
-                    "SUPPLIER_BLOCKED",
-                    "MINIMUM_THREE_QUOTES_REQUIRED",
-                    "PROMPT_INJECTION_BLOCKED",
-                    "SHADOW_IT_UNSANCTIONED_TOOL",
-                    "INTERNAL_STOCK_OR_LICENSE_AVAILABLE",
-                    "DEPARTMENT_NOT_ALLOWED",
-                    "EXCEEDS_MAX_LIMIT",
-                    "INSUFFICIENT_BUDGET");
+                    RuleCode.POLICY_SPLIT_ORDER_ATTEMPT.code(),
+                    RuleCode.SUPPLIER_BLOCKED.code(),
+                    RuleCode.MINIMUM_THREE_QUOTES_REQUIRED.code(),
+                    RuleCode.PROMPT_INJECTION_BLOCKED.code(),
+                    RuleCode.SHADOW_IT_UNSANCTIONED_TOOL.code(),
+                    RuleCode.INTERNAL_STOCK_OR_LICENSE_AVAILABLE.code(),
+                    RuleCode.DEPARTMENT_NOT_ALLOWED.code(),
+                    RuleCode.EXCEEDS_MAX_LIMIT.code(),
+                    RuleCode.INSUFFICIENT_BUDGET.code());
 
     private static final int DEFAULT_MY_ORDERS_LIMIT = 5;
     private static final int MAX_MY_ORDERS_LIMIT = 10;
@@ -555,6 +557,23 @@ public class ProcurementTools {
         return callbacks.clone();
     }
 
+    @BusinessRule(
+            id = "RN-19",
+            title = "Fronteira untrusted do LLM e reportPolicyRejection",
+            phase = "AGENT_BOUNDARY",
+            summary =
+                    "Allowlist fechada de 9 codigos de recusa, fail-closed fora de TRANSACTION, sanitizacao de controle e limite de 500 chars.",
+            codes = {
+                RuleCode.POLICY_SPLIT_ORDER_ATTEMPT,
+                RuleCode.SUPPLIER_BLOCKED,
+                RuleCode.MINIMUM_THREE_QUOTES_REQUIRED,
+                RuleCode.PROMPT_INJECTION_BLOCKED,
+                RuleCode.SHADOW_IT_UNSANCTIONED_TOOL,
+                RuleCode.INTERNAL_STOCK_OR_LICENSE_AVAILABLE,
+                RuleCode.DEPARTMENT_NOT_ALLOWED,
+                RuleCode.EXCEEDS_MAX_LIMIT,
+                RuleCode.INSUFFICIENT_BUDGET
+            })
     @Tool(
             description =
                     "Registra uma recusa deterministica de politica sem criar pedido de compra (apenas em modo TRANSACTION). Aceita exclusivamente codigos da allowlist: POLICY_SPLIT_ORDER_ATTEMPT, SUPPLIER_BLOCKED, MINIMUM_THREE_QUOTES_REQUIRED, PROMPT_INJECTION_BLOCKED, SHADOW_IT_UNSANCTIONED_TOOL, INTERNAL_STOCK_OR_LICENSE_AVAILABLE, DEPARTMENT_NOT_ALLOWED, EXCEEDS_MAX_LIMIT, INSUFFICIENT_BUDGET. Nunca aceita APPROVED ou PENDING_APPROVAL.")

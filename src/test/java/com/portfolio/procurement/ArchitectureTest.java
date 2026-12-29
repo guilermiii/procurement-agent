@@ -5,6 +5,9 @@ import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.methods;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 
 import com.portfolio.procurement.agent.ProcurementAgent;
+import com.portfolio.procurement.docs.BusinessRuleCatalogGenerator;
+import com.portfolio.procurement.docs.BusinessRuleCatalogGenerator.BusinessRuleData;
+import com.portfolio.procurement.service.PolicyService;
 import com.tngtech.archunit.base.DescribedPredicate;
 import com.tngtech.archunit.core.domain.JavaCall;
 import com.tngtech.archunit.core.domain.JavaClass;
@@ -25,7 +28,10 @@ import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 import org.springframework.transaction.annotation.Transactional;
 
-class ArchitectureTest {
+public class ArchitectureTest {
+
+    private static final Pattern BUSINESS_RULE_ID_PATTERN =
+            Pattern.compile("^RN-\\d{2}(\\.\\d+)?$");
 
     // Permanent allowlist: static helper invoked exclusively from <clinit>
     private static final Set<String> PATTERN_COMPILE_PERMANENT_ALLOWLIST =
@@ -176,6 +182,169 @@ class ArchitectureTest {
                         .resideInAnyPackage("..service..", "..agent..")
                         .should(notCallUnboundedRepositoryFindAll());
         rule.check(CLASSES);
+    }
+
+    @Test
+    void policyServicePublicMethodsShouldHaveBusinessRule() {
+        ArchRule rule =
+                methods()
+                        .that()
+                        .areDeclaredIn(PolicyService.class)
+                        .and()
+                        .arePublic()
+                        .and()
+                        .areNotStatic()
+                        .should(haveAtLeastOneBusinessRule());
+        rule.check(CLASSES);
+    }
+
+    @Test
+    void businessRuleIdsShouldFollowConvention() {
+        ArchRule rule = classes().should(haveValidBusinessRuleAnnotations());
+        rule.check(CLASSES);
+    }
+
+    @Test
+    void controllersShouldHaveOpenApiTag() {
+        ArchRule rule =
+                classes()
+                        .that()
+                        .resideInAPackage("..controller..")
+                        .and()
+                        .areAnnotatedWith(
+                                org.springframework.web.bind.annotation.RestController.class)
+                        .should(haveNonBlankOpenApiTag());
+        rule.check(CLASSES);
+    }
+
+    @Test
+    void controllerEndpointsShouldHaveOpenApiOperation() {
+        ArchRule rule =
+                methods()
+                        .that()
+                        .areDeclaredInClassesThat()
+                        .resideInAPackage("..controller..")
+                        .and()
+                        .arePublic()
+                        .and(isHttpMappingMethod())
+                        .should(haveNonBlankOpenApiOperation());
+        rule.check(CLASSES);
+    }
+
+    private static DescribedPredicate<JavaMethod> isHttpMappingMethod() {
+        return new DescribedPredicate<>("annotated with HTTP mapping annotation") {
+            @Override
+            public boolean test(JavaMethod method) {
+                return method.isAnnotatedWith(
+                                org.springframework.web.bind.annotation.GetMapping.class)
+                        || method.isAnnotatedWith(
+                                org.springframework.web.bind.annotation.PostMapping.class)
+                        || method.isAnnotatedWith(
+                                org.springframework.web.bind.annotation.PutMapping.class)
+                        || method.isAnnotatedWith(
+                                org.springframework.web.bind.annotation.PatchMapping.class)
+                        || method.isAnnotatedWith(
+                                org.springframework.web.bind.annotation.DeleteMapping.class);
+            }
+        };
+    }
+
+    private static ArchCondition<JavaClass> haveNonBlankOpenApiTag() {
+        return new ArchCondition<>("be annotated with @Tag having a non-blank name") {
+            @Override
+            public void check(JavaClass item, ConditionEvents events) {
+                var tagOpt =
+                        item.tryGetAnnotationOfType(io.swagger.v3.oas.annotations.tags.Tag.class);
+                if (tagOpt.isEmpty() || tagOpt.get().name().isBlank()) {
+                    events.add(
+                            SimpleConditionEvent.violated(
+                                    item,
+                                    item.getName()
+                                            + " must declare @Tag(name = \"...\") with non-blank name"));
+                }
+            }
+        };
+    }
+
+    private static ArchCondition<JavaMethod> haveNonBlankOpenApiOperation() {
+        return new ArchCondition<>("be annotated with @Operation having a non-blank summary") {
+            @Override
+            public void check(JavaMethod method, ConditionEvents events) {
+                var opOpt =
+                        method.tryGetAnnotationOfType(
+                                io.swagger.v3.oas.annotations.Operation.class);
+                if (opOpt.isEmpty() || opOpt.get().summary().isBlank()) {
+                    events.add(
+                            SimpleConditionEvent.violated(
+                                    method,
+                                    method.getFullName()
+                                            + " must declare @Operation(summary = \"...\")"));
+                }
+            }
+        };
+    }
+
+    private static ArchCondition<JavaMethod> haveAtLeastOneBusinessRule() {
+        return new ArchCondition<>("have at least one @BusinessRule (direct or repeatable)") {
+            @Override
+            public void check(JavaMethod method, ConditionEvents events) {
+                var rules =
+                        BusinessRuleCatalogGenerator.extractBusinessRules(method.getAnnotations());
+                if (rules.isEmpty()) {
+                    events.add(
+                            SimpleConditionEvent.violated(
+                                    method,
+                                    method.getFullName() + " is missing @BusinessRule annotation"));
+                }
+            }
+        };
+    }
+
+    public static ArchCondition<JavaClass> haveValidBusinessRuleAnnotations() {
+        return new ArchCondition<>(
+                "have valid @BusinessRule metadata (direct or unwrapped from @BusinessRules)") {
+            @Override
+            public void check(JavaClass item, ConditionEvents events) {
+                validateRuleData(
+                        item.getName(),
+                        BusinessRuleCatalogGenerator.extractBusinessRules(item.getAnnotations()),
+                        item,
+                        events);
+                for (JavaMethod method : item.getMethods()) {
+                    validateRuleData(
+                            item.getName() + "#" + method.getName(),
+                            BusinessRuleCatalogGenerator.extractBusinessRules(
+                                    method.getAnnotations()),
+                            method,
+                            events);
+                }
+            }
+        };
+    }
+
+    private static void validateRuleData(
+            String target,
+            java.util.List<BusinessRuleData> rules,
+            Object location,
+            ConditionEvents events) {
+        for (BusinessRuleData data : rules) {
+            if (!BUSINESS_RULE_ID_PATTERN.matcher(data.id()).matches()) {
+                events.add(
+                        SimpleConditionEvent.violated(
+                                location,
+                                target + " has invalid @BusinessRule id='" + data.id() + "'"));
+            }
+            if (data.title().isBlank()) {
+                events.add(
+                        SimpleConditionEvent.violated(
+                                location, target + " has blank @BusinessRule title"));
+            }
+            if (data.summary().isBlank()) {
+                events.add(
+                        SimpleConditionEvent.violated(
+                                location, target + " has blank @BusinessRule summary"));
+            }
+        }
     }
 
     private static ArchCondition<JavaClass> notCallPatternCompileOutsideStaticInitializers() {

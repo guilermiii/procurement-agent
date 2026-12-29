@@ -11,6 +11,8 @@ import com.portfolio.procurement.model.AgentResponseMode;
 import com.portfolio.procurement.repository.AgentConversationRepository;
 import com.portfolio.procurement.repository.AgentMessageRepository;
 import com.portfolio.procurement.repository.IdempotencyKeyRepository;
+import com.portfolio.procurement.rules.BusinessRule;
+import com.portfolio.procurement.rules.RuleCode;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
@@ -35,13 +37,21 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
+@BusinessRule(
+        id = "RN-23",
+        title = "Conversa multi-turn, Anti-IDOR e lock por turno",
+        phase = "AGENT_BOUNDARY",
+        summary =
+                "Valida ownership (404 antes do lock), impede turnos simultaneos na mesma conversa (409) e expira apos TTL.",
+        codes = {RuleCode.CONVERSATION_EXPIRED, RuleCode.CONVERSATION_TURN_IN_PROGRESS})
 public class ConversationService {
 
     public static final int DEFAULT_MAX_HISTORY_MESSAGES = 10;
     public static final int DEFAULT_LIST_LIMIT = 20;
     public static final int MAX_LIST_LIMIT = 100;
-    public static final String RULE_CONVERSATION_EXPIRED = "CONVERSATION_EXPIRED";
-    public static final String RULE_CONVERSATION_TURN_IN_PROGRESS = "CONVERSATION_TURN_IN_PROGRESS";
+    public static final String RULE_CONVERSATION_EXPIRED = RuleCode.CONVERSATION_EXPIRED.code();
+    public static final String RULE_CONVERSATION_TURN_IN_PROGRESS =
+            RuleCode.CONVERSATION_TURN_IN_PROGRESS.code();
 
     private static final Logger log = LoggerFactory.getLogger(ConversationService.class);
 

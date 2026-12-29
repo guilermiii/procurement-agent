@@ -2,6 +2,7 @@ package com.portfolio.procurement.service;
 
 import com.portfolio.procurement.model.AuditLog;
 import com.portfolio.procurement.repository.AuditLogRepository;
+import com.portfolio.procurement.rules.BusinessRule;
 import java.math.BigDecimal;
 import java.util.List;
 import org.slf4j.Logger;
@@ -10,6 +11,12 @@ import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 
 @Service
+@BusinessRule(
+        id = "RN-16",
+        title = "Registro imutavel de auditoria e custo LLM",
+        phase = "GOVERNANCE",
+        summary =
+                "Persiste decisao, ruleTriggered, justificativa, tokens e custo USD em audit_logs.")
 public class AuditService {
 
     private static final Logger log = LoggerFactory.getLogger(AuditService.class);

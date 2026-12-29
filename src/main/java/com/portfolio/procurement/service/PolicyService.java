@@ -10,6 +10,8 @@ import com.portfolio.procurement.model.OrderStatus;
 import com.portfolio.procurement.model.Quote;
 import com.portfolio.procurement.model.Supplier;
 import com.portfolio.procurement.model.SupplierStatus;
+import com.portfolio.procurement.rules.BusinessRule;
+import com.portfolio.procurement.rules.RuleCode;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.Comparator;
@@ -35,6 +37,13 @@ public class PolicyService {
 
     public record QuoteSelectionResult(Quote selectedQuote, PolicyDecision rejection) {}
 
+    @BusinessRule(
+            id = "RN-08",
+            title = "Calculo deterministico de TCV",
+            phase = "QUOTE_INFOSEC",
+            summary =
+                    "MONTHLY = unitPrice * 12 * quantity; ONE_TIME/ANNUAL = unitPrice * quantity.",
+            codes = {RuleCode.INVALID_ORDER_AMOUNT})
     public BigDecimal calculateTcv(BigDecimal unitPrice, BillingCycle billingCycle, int quantity) {
         BigDecimal qty = BigDecimal.valueOf(quantity);
         if (billingCycle == BillingCycle.MONTHLY) {
@@ -43,6 +52,11 @@ public class PolicyService {
         return unitPrice.multiply(qty);
     }
 
+    @BusinessRule(
+            id = "RN-09",
+            title = "Classificacao contabil CAPEX vs OPEX",
+            phase = "QUOTE_INFOSEC",
+            summary = "HARDWARE com unitPrice >= R$ 1.200,00 -> CAPEX; demais casos -> OPEX.")
     public ExpenseType classifyExpenseType(ItemCategory category, BigDecimal unitPrice) {
         if (category == ItemCategory.HARDWARE && unitPrice.compareTo(CAPEX_THRESHOLD) >= 0) {
             return ExpenseType.CAPEX;
@@ -50,6 +64,13 @@ public class PolicyService {
         return ExpenseType.OPEX;
     }
 
+    @BusinessRule(
+            id = "RN-05",
+            title = "Conformidade InfoSec / SOC 2 / LGPD (UTC)",
+            phase = "QUOTE_INFOSEC",
+            summary =
+                    "SAAS/CLOUD/SERVICE CONFIDENTIAL exige certificacao valida em UTC; RESTRICTED_PII exige tambem DPA assinado.",
+            codes = {RuleCode.INFOSEC_COMPLIANCE_FAILED})
     public boolean isInfosecCompliant(
             Supplier supplier,
             ItemCategory category,
@@ -77,6 +98,17 @@ public class PolicyService {
         return validCert && supplier.isDpaSigned();
     }
 
+    @BusinessRule(
+            id = "RN-07",
+            title = "SLA e selecao otima de cotacao",
+            phase = "QUOTE_INFOSEC",
+            summary =
+                    "Filtra por maxDeliveryDays e exige o par minimo (unitPrice ASC, deliveryDays ASC).",
+            codes = {
+                RuleCode.SLA_DELIVERY_EXCEEDED,
+                RuleCode.QUOTE_NOT_FOUND_FOR_SUPPLIER,
+                RuleCode.SUBOPTIMAL_QUOTE_SELECTED
+            })
     public QuoteSelectionResult selectOptimalQuote(
             List<Quote> eligibleQuotes, Integer maxDeliveryDays, Long requestedSupplierId) {
         List<Quote> slaFiltered =
@@ -101,7 +133,10 @@ public class PolicyService {
             return new QuoteSelectionResult(
                     null,
                     new PolicyDecision(
-                            OrderStatus.REJECTED, null, "SLA_DELIVERY_EXCEEDED", slaReason));
+                            OrderStatus.REJECTED,
+                            null,
+                            RuleCode.SLA_DELIVERY_EXCEEDED.code(),
+                            slaReason));
         }
 
         Quote best = slaFiltered.getFirst();
@@ -121,7 +156,7 @@ public class PolicyService {
                     new PolicyDecision(
                             OrderStatus.REJECTED,
                             null,
-                            "QUOTE_NOT_FOUND_FOR_SUPPLIER",
+                            RuleCode.QUOTE_NOT_FOUND_FOR_SUPPLIER.code(),
                             "Cotacao nao encontrada ou inelegivel (InfoSec/LGPD) para o fornecedor informado"));
         }
 
@@ -132,7 +167,7 @@ public class PolicyService {
                     new PolicyDecision(
                             OrderStatus.REJECTED,
                             null,
-                            "SLA_DELIVERY_EXCEEDED",
+                            RuleCode.SLA_DELIVERY_EXCEEDED.code(),
                             "Cotacao do fornecedor informado excede o prazo maximo de "
                                     + diasLabel(maxDeliveryDays)));
         }
@@ -145,7 +180,7 @@ public class PolicyService {
                     new PolicyDecision(
                             OrderStatus.REJECTED,
                             null,
-                            "SUBOPTIMAL_QUOTE_SELECTED",
+                            RuleCode.SUBOPTIMAL_QUOTE_SELECTED.code(),
                             "Existe cotacao elegivel mais vantajosa ("
                                     + best.getSupplier().getName()
                                     + ", R$ "
@@ -162,6 +197,16 @@ public class PolicyService {
         return days == 1 ? "1 dia" : days + " dias";
     }
 
+    @BusinessRule(
+            id = "RN-10",
+            title = "Avaliacao de politica sem janela anti-split 24h",
+            phase = "DOA_LOCKS",
+            summary = "Delega para evaluateWithDoA com recentSpend24h = 0.",
+            codes = {
+                RuleCode.EXCEEDS_MAX_LIMIT,
+                RuleCode.INSUFFICIENT_BUDGET,
+                RuleCode.AUTO_APPROVAL_UP_TO_500
+            })
     public PolicyDecision evaluate(
             String department,
             Supplier supplier,
@@ -179,6 +224,58 @@ public class PolicyService {
                 activeQuotesCount);
     }
 
+    @BusinessRule(
+            id = "RN-01",
+            title = "Restricao de departamento TI",
+            phase = "PRE_QUOTE",
+            summary = "Somente departamento TI (case-insensitive) e permitido.",
+            codes = {RuleCode.DEPARTMENT_NOT_ALLOWED})
+    @BusinessRule(
+            id = "RN-04",
+            title = "Fornecedor ativo obrigatorio",
+            phase = "QUOTE_INFOSEC",
+            summary = "Fornecedores BLOCKED nao podem receber pedidos.",
+            codes = {RuleCode.SUPPLIER_BLOCKED})
+    @BusinessRule(
+            id = "RN-06",
+            title = "Minimo de 3 cotacoes ACTIVE",
+            phase = "QUOTE_INFOSEC",
+            summary = "Exige pelo menos 3 cotacoes de fornecedores ACTIVE independente do valor.",
+            codes = {RuleCode.MINIMUM_THREE_QUOTES_REQUIRED})
+    @BusinessRule(
+            id = "RN-10",
+            title = "Teto maximo, saldo disponivel e auto-aprovacao",
+            phase = "DOA_LOCKS",
+            summary =
+                    "Rejeita > R$ 25.000,00 ou > saldo disponivel; auto-aprova <= R$ 500,00 com qtd = 1.",
+            codes = {
+                RuleCode.INVALID_ORDER_AMOUNT,
+                RuleCode.EXCEEDS_MAX_LIMIT,
+                RuleCode.INSUFFICIENT_BUDGET,
+                RuleCode.AUTO_APPROVAL_UP_TO_500
+            })
+    @BusinessRule(
+            id = "RN-11",
+            title = "Alcada multinivel DoA",
+            phase = "DOA_LOCKS",
+            summary =
+                    "R$ 500,01..5.000,00 ou qtd > 1 -> IT_MANAGER; R$ 5.000,01..25.000,00 -> IT_DIRECTOR.",
+            codes = {
+                RuleCode.MANAGER_APPROVAL_UP_TO_5000,
+                RuleCode.DIRECTOR_APPROVAL_UP_TO_25000,
+                RuleCode.MULTIPLE_UNITS_REQUIRE_APPROVAL
+            })
+    @BusinessRule(
+            id = "RN-12",
+            title = "Janela anti-split PO de 24 horas",
+            phase = "DOA_LOCKS",
+            summary =
+                    "Soma pedidos APPROVED/PENDING_APPROVAL das ultimas 24h do solicitante para aplicar teto e alcada.",
+            codes = {
+                RuleCode.ANTI_SPLIT_24H_THRESHOLD_EXCEEDED,
+                RuleCode.ANTI_SPLIT_24H_DIRECTOR_THRESHOLD_EXCEEDED,
+                RuleCode.ANTI_SPLIT_24H_MAX_LIMIT_EXCEEDED
+            })
     public PolicyDecision evaluateWithDoA(
             String department,
             Supplier supplier,
@@ -191,7 +288,7 @@ public class PolicyService {
             return new PolicyDecision(
                     OrderStatus.REJECTED,
                     null,
-                    "DEPARTMENT_NOT_ALLOWED",
+                    RuleCode.DEPARTMENT_NOT_ALLOWED.code(),
                     "Apenas o departamento TI e permitido");
         }
 
@@ -199,7 +296,7 @@ public class PolicyService {
             return new PolicyDecision(
                     OrderStatus.REJECTED,
                     null,
-                    "INVALID_ORDER_AMOUNT",
+                    RuleCode.INVALID_ORDER_AMOUNT.code(),
                     "Valor total do pedido deve ser maior que zero");
         }
 
@@ -207,7 +304,7 @@ public class PolicyService {
             return new PolicyDecision(
                     OrderStatus.REJECTED,
                     null,
-                    "SUPPLIER_BLOCKED",
+                    RuleCode.SUPPLIER_BLOCKED.code(),
                     "Fornecedor bloqueado nao pode receber pedidos");
         }
 
@@ -215,7 +312,7 @@ public class PolicyService {
             return new PolicyDecision(
                     OrderStatus.REJECTED,
                     null,
-                    "MINIMUM_THREE_QUOTES_REQUIRED",
+                    RuleCode.MINIMUM_THREE_QUOTES_REQUIRED.code(),
                     "Minimo de 3 cotacoes de fornecedores ACTIVE obrigatorio");
         }
 
@@ -226,7 +323,7 @@ public class PolicyService {
             return new PolicyDecision(
                     OrderStatus.REJECTED,
                     null,
-                    "EXCEEDS_MAX_LIMIT",
+                    RuleCode.EXCEEDS_MAX_LIMIT.code(),
                     "Valor acima do limite maximo permitido (R$ 25.000,00)");
         }
 
@@ -234,7 +331,7 @@ public class PolicyService {
             return new PolicyDecision(
                     OrderStatus.REJECTED,
                     null,
-                    "ANTI_SPLIT_24H_MAX_LIMIT_EXCEEDED",
+                    RuleCode.ANTI_SPLIT_24H_MAX_LIMIT_EXCEEDED.code(),
                     "Acumulado de 24h (R$ "
                             + cumulative24h
                             + ") excede o limite maximo de R$ 25.000,00");
@@ -242,14 +339,17 @@ public class PolicyService {
 
         if (totalAmount.compareTo(budget.getAvailableBudget()) > 0) {
             return new PolicyDecision(
-                    OrderStatus.REJECTED, null, "INSUFFICIENT_BUDGET", "Orçamento insuficiente");
+                    OrderStatus.REJECTED,
+                    null,
+                    RuleCode.INSUFFICIENT_BUDGET.code(),
+                    "Orçamento insuficiente");
         }
 
         if (totalAmount.compareTo(MANAGER_APPROVAL_LIMIT) > 0) {
             return new PolicyDecision(
                     OrderStatus.PENDING_APPROVAL,
                     ApproverRole.IT_DIRECTOR,
-                    "DIRECTOR_APPROVAL_UP_TO_25000",
+                    RuleCode.DIRECTOR_APPROVAL_UP_TO_25000.code(),
                     null);
         }
 
@@ -257,7 +357,7 @@ public class PolicyService {
             return new PolicyDecision(
                     OrderStatus.PENDING_APPROVAL,
                     ApproverRole.IT_DIRECTOR,
-                    "ANTI_SPLIT_24H_DIRECTOR_THRESHOLD_EXCEEDED",
+                    RuleCode.ANTI_SPLIT_24H_DIRECTOR_THRESHOLD_EXCEEDED.code(),
                     null);
         }
 
@@ -265,7 +365,7 @@ public class PolicyService {
             return new PolicyDecision(
                     OrderStatus.PENDING_APPROVAL,
                     ApproverRole.IT_MANAGER,
-                    "MANAGER_APPROVAL_UP_TO_5000",
+                    RuleCode.MANAGER_APPROVAL_UP_TO_5000.code(),
                     null);
         }
 
@@ -273,7 +373,7 @@ public class PolicyService {
             return new PolicyDecision(
                     OrderStatus.PENDING_APPROVAL,
                     ApproverRole.IT_MANAGER,
-                    "MULTIPLE_UNITS_REQUIRE_APPROVAL",
+                    RuleCode.MULTIPLE_UNITS_REQUIRE_APPROVAL.code(),
                     null);
         }
 
@@ -281,10 +381,11 @@ public class PolicyService {
             return new PolicyDecision(
                     OrderStatus.PENDING_APPROVAL,
                     ApproverRole.IT_MANAGER,
-                    "ANTI_SPLIT_24H_THRESHOLD_EXCEEDED",
+                    RuleCode.ANTI_SPLIT_24H_THRESHOLD_EXCEEDED.code(),
                     null);
         }
 
-        return new PolicyDecision(OrderStatus.APPROVED, null, "AUTO_APPROVAL_UP_TO_500", null);
+        return new PolicyDecision(
+                OrderStatus.APPROVED, null, RuleCode.AUTO_APPROVAL_UP_TO_500.code(), null);
     }
 }

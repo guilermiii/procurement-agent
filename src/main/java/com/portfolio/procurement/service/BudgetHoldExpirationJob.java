@@ -6,6 +6,8 @@ import com.portfolio.procurement.model.PurchaseOrder;
 import com.portfolio.procurement.observability.ProcurementMetrics;
 import com.portfolio.procurement.repository.BudgetRepository;
 import com.portfolio.procurement.repository.PurchaseOrderRepository;
+import com.portfolio.procurement.rules.BusinessRule;
+import com.portfolio.procurement.rules.RuleCode;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.OffsetDateTime;
@@ -76,6 +78,13 @@ public class BudgetHoldExpirationJob {
 
     @Scheduled(fixedDelayString = "${procurement.budget-hold.sweep-interval:PT5M}")
     @Transactional
+    @BusinessRule(
+            id = "RN-17",
+            title = "Expiracao automatica de Budget Hold por TTL",
+            phase = "TTL_JOB",
+            summary =
+                    "Varre reservas vencidas com FOR UPDATE SKIP LOCKED, agrupa por bucket em ordem deterministica, libera saldo e audita EXPIRED.",
+            codes = {RuleCode.BUDGET_HOLD_EXPIRED})
     public int expireDueHolds() {
         if (!enabled) {
             return 0;

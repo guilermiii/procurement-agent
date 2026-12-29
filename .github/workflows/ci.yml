@@ -6,7 +6,6 @@ on:
       - develop
       - main
     paths-ignore:
-      - 'docs/**'
       - '*.md'
       - '.agents/**'
   pull_request:
@@ -14,7 +13,6 @@ on:
       - develop
       - main
     paths-ignore:
-      - 'docs/**'
       - '*.md'
       - '.agents/**'
 

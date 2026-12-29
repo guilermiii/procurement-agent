@@ -4,6 +4,8 @@ import com.portfolio.procurement.dto.AgentOrderConfirmRequest;
 import com.portfolio.procurement.dto.CreateOrderRequest;
 import com.portfolio.procurement.model.IdempotencyKeyRecord;
 import com.portfolio.procurement.repository.IdempotencyKeyRepository;
+import com.portfolio.procurement.rules.BusinessRule;
+import com.portfolio.procurement.rules.RuleCode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -19,6 +21,13 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
+@BusinessRule(
+        id = "RN-15",
+        title = "Idempotencia SHA-256 insert-only",
+        phase = "GOVERNANCE",
+        summary =
+                "Valida Idempotency-Key em tempo constante (MessageDigest.isEqual); replay 200 OK, payload divergente 409 Conflict.",
+        codes = {RuleCode.IDEMPOTENT_REPLAY})
 public class IdempotencyService {
 
     private final IdempotencyKeyRepository idempotencyKeyRepository;

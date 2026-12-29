@@ -3,6 +3,8 @@ package com.portfolio.procurement.agent;
 import com.portfolio.procurement.dto.AgentOrderResponse;
 import com.portfolio.procurement.dto.AgentStepEvent;
 import com.portfolio.procurement.dto.AgentStreamErrorEvent;
+import com.portfolio.procurement.rules.BusinessRule;
+import com.portfolio.procurement.rules.RuleCode;
 import com.portfolio.procurement.service.ConflictException;
 import com.portfolio.procurement.service.ResourceNotFoundException;
 import com.portfolio.procurement.service.UnprocessableEntityException;
@@ -26,10 +28,18 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 @Service
+@BusinessRule(
+        id = "RN-25",
+        title = "Resiliencia SSE e controle de concorrencia",
+        phase = "SSE",
+        summary =
+                "Limita streams simultaneos por Semaphore (503 STREAM_CAPACITY_EXCEEDED), sincroniza sink atomico e emite 504 GATEWAY_TIMEOUT em timeout.",
+        codes = {RuleCode.STREAM_CAPACITY_EXCEEDED, RuleCode.LLM_TIMEOUT, RuleCode.LLM_UNAVAILABLE})
 public class AgentStepStreamService {
 
     public static final int DEFAULT_MAX_CONCURRENT_STREAMS = 32;
-    public static final String RULE_STREAM_CAPACITY_EXCEEDED = "STREAM_CAPACITY_EXCEEDED";
+    public static final String RULE_STREAM_CAPACITY_EXCEEDED =
+            RuleCode.STREAM_CAPACITY_EXCEEDED.code();
 
     private static final Logger log = LoggerFactory.getLogger(AgentStepStreamService.class);
     private static final String TRACE_ID_KEY = "traceId";

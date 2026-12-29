@@ -1,12 +1,21 @@
 package com.portfolio.procurement.service;
 
 import com.portfolio.procurement.model.AgentResponseMode;
+import com.portfolio.procurement.rules.BusinessRule;
+import com.portfolio.procurement.rules.RuleCode;
 import java.text.Normalizer;
 import java.util.Locale;
 import java.util.regex.Pattern;
 import org.springframework.stereotype.Service;
 
 @Service
+@BusinessRule(
+        id = "RN-21",
+        title = "Classificacao QUERY vs TRANSACTION",
+        phase = "AGENT_BOUNDARY",
+        summary =
+                "Perguntas informativas/hipoteticas entram em QUERY read-only; locucoes operacionais permanecem em TRANSACTION.",
+        codes = {RuleCode.READ_ONLY_QUERY})
 public class AgentIntentClassifier {
 
     private static final Pattern COMBINING_MARKS = Pattern.compile("\\p{M}+");

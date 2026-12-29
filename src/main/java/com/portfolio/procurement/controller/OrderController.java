@@ -6,6 +6,10 @@ import com.portfolio.procurement.model.OrderStatus;
 import com.portfolio.procurement.security.JwtClaimExtractor;
 import com.portfolio.procurement.service.OrderService;
 import com.portfolio.procurement.service.PaginationSupport;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
@@ -27,6 +31,10 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/orders")
 @Validated
+@Tag(
+        name = "Pedidos de Compra",
+        description =
+                "Criacao deterministica direta e consulta com escopo por jwt.sub (RN-00..RN-12, RN-15).")
 public class OrderController {
 
     private final OrderService orderService;
@@ -38,6 +46,27 @@ public class OrderController {
     }
 
     @PostMapping
+    @Operation(
+            summary = "Criar pedido de compra deterministico",
+            description =
+                    "Pipeline bifasico com locks ordenados, DoA, anti-split 24h e idempotencia SHA-256 (201 criado, 200 replay, 409 hash divergente).")
+    @ApiResponses({
+        @ApiResponse(responseCode = "200", description = "Replay idempotente de pedido existente"),
+        @ApiResponse(
+                responseCode = "201",
+                description =
+                        "Pedido avaliado e persistido (APPROVED, PENDING_APPROVAL ou REJECTED)"),
+        @ApiResponse(
+                responseCode = "400",
+                description = "Header Idempotency-Key ou payload invalido"),
+        @ApiResponse(responseCode = "401", description = "JWT ausente ou invalido"),
+        @ApiResponse(
+                responseCode = "404",
+                description = "Item de catalogo ou fornecedor inexistente"),
+        @ApiResponse(
+                responseCode = "409",
+                description = "Idempotency-Key reutilizada com payload divergente")
+    })
     public ResponseEntity<OrderResponse> createOrder(
             @RequestHeader("Idempotency-Key") @NotBlank @Size(max = 100) String idempotencyKey,
             @Valid @RequestBody CreateOrderRequest request,
@@ -70,6 +99,15 @@ public class OrderController {
     }
 
     @GetMapping("/{id}")
+    @Operation(
+            summary = "Consultar pedido por ID",
+            description =
+                    "Usuarios comuns so acessam proprios pedidos (404 Anti-IDOR); papeis privilegiados tem visao global.")
+    @ApiResponses({
+        @ApiResponse(responseCode = "200", description = "Pedido encontrado"),
+        @ApiResponse(responseCode = "401", description = "JWT ausente ou invalido"),
+        @ApiResponse(responseCode = "404", description = "Pedido nao encontrado")
+    })
     public OrderResponse getById(@PathVariable Long id, JwtAuthenticationToken authentication) {
         if (jwtClaimExtractor.hasPrivilegedReadAccess(authentication)) {
             return OrderResponse.from(orderService.findById(id));
@@ -79,6 +117,14 @@ public class OrderController {
     }
 
     @GetMapping
+    @Operation(
+            summary = "Listar pedidos",
+            description =
+                    "Suporta filtro por status e paginacao; usuarios comuns veem apenas proprios pedidos (jwt.sub).")
+    @ApiResponses({
+        @ApiResponse(responseCode = "200", description = "Lista paginada de pedidos"),
+        @ApiResponse(responseCode = "401", description = "JWT ausente ou invalido")
+    })
     public List<OrderResponse> listAll(
             @RequestParam(required = false) OrderStatus status,
             @RequestParam(defaultValue = "" + PaginationSupport.DEFAULT_LIST_LIMIT) int limit,
