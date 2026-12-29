@@ -46,7 +46,11 @@ class AgentIntentClassifierTest {
                 "meus pedidos",
                 "meu pedido 10",
                 "status do pedido 42",
-                "meu orcamento disponivel"
+                "meu orcamento disponivel",
+                "Oi, e se eu pedir 1 monitor?",
+                "Oi, e se pedir 1 cabo hdmi",
+                "simular compra de 1 monitor 27 polegadas",
+                "simulacao de compra de 2 mouses sem fio"
             })
     void shouldClassifyQuestionsHypotheticalsAndReadOnlyLookupsAsQueryWithPrecedenceOverVerbs(
             String message) {
@@ -85,7 +89,9 @@ class AgentIntentClassifierTest {
                 "preciso de monitores para o time de engenharia",
                 "preciso de licencas de windows-server",
                 "2 unidades, sem pressa",
-                "1 unidade de monitor 27 polegadas, sem pressa"
+                "1 unidade de monitor 27 polegadas, sem pressa",
+                "Comprar 1 mouse sem fio",
+                "Quero comprar 2 monitores para o time de engenharia"
             })
     void shouldClassifyImperativeAndAmbiguousPurchaseRequestsAsTransaction(String message) {
         assertThat(classifier.classify(message)).isEqualTo(AgentResponseMode.TRANSACTION);
