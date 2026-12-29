@@ -10,9 +10,10 @@ Mapa central da documentação de produto, arquitetura e especificações técni
 docs/
 ├── README.md        # Este índice
 ├── adr/             # Architecture Decision Records (decisões e trade-offs duráveis)
+├── architecture/    # Modelo de dados, ERD (V1..V15) e ordem de locks
 ├── prd/             # Product Requirements Documents (problema, KPIs, MoSCoW, jornadas)
 ├── specs/           # Specs técnicas locais (local-only, ignoradas no .gitignore)
-└── product/         # Regras de negócio, fluxos, casos de uso, personas/RBAC e glossário
+└── product/         # Regras de negócio, catálogo vivo gerado, matrizes, tools, fluxos e glossário
 ```
 
 ---
@@ -21,7 +22,11 @@ docs/
 
 | Documento | Descrição |
 | :--- | :--- |
-| [business-rules.md](product/business-rules.md) | **Fonte de verdade operacional** das regras determinísticas (`RN-00`..`RN-19`), precedência, locks, *Budget Hold*, RBAC e fronteira do agente. |
+| [business-rules.md](product/business-rules.md) | **Fonte de verdade operacional** das regras determinísticas (`RN-00`..`RN-27`), precedência, locks, *Budget Hold*, RBAC e fronteira do agente. |
+| [rule-catalog.md](product/rule-catalog.md) | **Catálogo vivo gerado automaticamente** (`@BusinessRule` / `@BusinessRules` × `RuleCode`, 54 códigos), validado por `BusinessRuleCatalogTest` no CI. |
+| [decision-tables.md](product/decision-tables.md) | Tabelas de decisão explícitas (DoA/Anti-Split 24h, TCV/CAPEX/OPEX, InfoSec/LGPD, Estoque Interno, `AgentIntentClassifier` e `DepartmentScopeGuard`). |
+| [agent-tools.md](product/agent-tools.md) | Catálogo das **7 `@Tool`s** do agente (`ProcurementTools.java`), separando `@ToolParam` (LLM) de `ToolContext` (backend) e *allowlist* fechada. |
+| [data-model.md](architecture/data-model.md) | ERD completo, constraints, índices e ordem canônica de locks do schema `V1..V15` (PostgreSQL 17 + `pgvector`). |
 | [flows.md](product/flows.md) | Diagramas de fluxo ponta a ponta (API direta, agente conversacional V1–V3, SSE, preview/confirmação, inclusão no catálogo, aprovação humana HITL, expiração TTL/LGPD e cadastros mestres). |
 | [use-cases.md](product/use-cases.md) | Catálogo de casos de uso (`UC-01`..`UC-16`) com atores, pré-condições, fluxos principais/alternativos e regras `RN-*` vinculadas. |
 | [personas-and-roles.md](product/personas-and-roles.md) | Personas de produto × roles JWT (`SecurityConfig`), matriz de permissões por endpoint/view e regras de Segregação de Funções (SoD). |
