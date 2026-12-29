@@ -1,5 +1,6 @@
 package com.portfolio.procurement.agent.tools;
 
+import com.portfolio.procurement.agent.AgentStepListener;
 import com.portfolio.procurement.dto.CatalogLookupResponse;
 import com.portfolio.procurement.dto.OrderConfirmationPreview;
 import java.util.LinkedHashMap;
@@ -19,8 +20,21 @@ public final class TurnContextCollector {
             new LinkedHashMap<>();
     private final Map<String, ProcurementTools.BudgetSummary> budgetSummariesByKey =
             new LinkedHashMap<>();
+    private final AgentStepListener stepListener;
     private boolean uncatalogedItemNotFound;
     private OrderConfirmationPreview confirmationPreview;
+
+    public TurnContextCollector() {
+        this(AgentStepListener.NOOP);
+    }
+
+    public TurnContextCollector(AgentStepListener stepListener) {
+        this.stepListener = stepListener != null ? stepListener : AgentStepListener.NOOP;
+    }
+
+    public void emitStep(String step, String label, String status) {
+        stepListener.onStep(step, label, status);
+    }
 
     public synchronized void setConfirmationPreview(OrderConfirmationPreview preview) {
         this.confirmationPreview = preview;

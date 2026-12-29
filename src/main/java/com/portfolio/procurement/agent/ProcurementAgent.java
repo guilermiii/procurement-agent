@@ -273,6 +273,25 @@ public final class ProcurementAgent {
             String message,
             UUID conversationId,
             boolean requireConfirmationPreview) {
+        return handleRequest(
+                idempotencyKey,
+                requester,
+                department,
+                message,
+                conversationId,
+                requireConfirmationPreview,
+                AgentStepListener.NOOP);
+    }
+
+    public AgentOrderResponse handleRequest(
+            String idempotencyKey,
+            String requester,
+            String department,
+            String message,
+            UUID conversationId,
+            boolean requireConfirmationPreview,
+            AgentStepListener stepListener) {
+        AgentStepListener listener = stepListener != null ? stepListener : AgentStepListener.NOOP;
         String effectiveDepartment =
                 department != null && !department.isBlank() ? department.trim() : "TI";
         String requestHash =
@@ -286,11 +305,17 @@ public final class ProcurementAgent {
                                 conversationId,
                                 requireConfirmationPreview);
 
+        listener.onStep(
+                "VALIDATING_IDEMPOTENCY", "Validando idempotência da requisição...", "IN_PROGRESS");
         // Idempotencia na entrada (fora de @Transactional): evita gasto duplicado de tokens
         Optional<IdempotencyKeyRecord> existing =
                 idempotencyService.findAndValidate(idempotencyKey, requestHash);
         if (existing.isPresent()) {
-            return replayExistingResponse(idempotencyKey, existing.get());
+            listener.onStep(
+                    "REPLAYING_RESPONSE", "Recuperando resposta idempotente...", "IN_PROGRESS");
+            AgentOrderResponse replayed = replayExistingResponse(idempotencyKey, existing.get());
+            listener.onStep("COMPLETED", "Processamento concluído.", "COMPLETED");
+            return replayed;
         }
 
         boolean lockAcquired = false;
@@ -300,31 +325,43 @@ public final class ProcurementAgent {
         try {
             List<AgentMessage> history = List.of();
             if (conversationId != null && conversationService != null) {
+                listener.onStep(
+                        "LOADING_HISTORY", "Carregando histórico da conversa...", "IN_PROGRESS");
                 history = conversationService.loadRecentHistory(conversationId, requester);
             }
 
+            listener.onStep(
+                    "CLASSIFYING_INTENT", "Analisando intenção da solicitação...", "IN_PROGRESS");
             AgentResponseMode intentMode = intentClassifier.classify(message);
             if (intentMode == AgentResponseMode.QUERY) {
-                return handleReadOnlyQuery(
-                        idempotencyKey,
-                        requester,
-                        effectiveDepartment,
-                        message,
-                        requestHash,
-                        conversationId,
-                        history);
+                AgentOrderResponse queryResp =
+                        handleReadOnlyQuery(
+                                idempotencyKey,
+                                requester,
+                                effectiveDepartment,
+                                message,
+                                requestHash,
+                                conversationId,
+                                history,
+                                listener);
+                listener.onStep("COMPLETED", "Processamento concluído.", "COMPLETED");
+                return queryResp;
             }
 
-            return handleTransactionTurn(
-                    idempotencyKey,
-                    requester,
-                    effectiveDepartment,
-                    message,
-                    requestHash,
-                    intentMode,
-                    conversationId,
-                    history,
-                    requireConfirmationPreview);
+            AgentOrderResponse txResp =
+                    handleTransactionTurn(
+                            idempotencyKey,
+                            requester,
+                            effectiveDepartment,
+                            message,
+                            requestHash,
+                            intentMode,
+                            conversationId,
+                            history,
+                            requireConfirmationPreview,
+                            listener);
+            listener.onStep("COMPLETED", "Processamento concluído.", "COMPLETED");
+            return txResp;
         } finally {
             if (lockAcquired) {
                 conversationService.releaseTurnLock(conversationId, idempotencyKey);
@@ -454,8 +491,11 @@ public final class ProcurementAgent {
             String message,
             String requestHash,
             UUID conversationId,
-            List<AgentMessage> history) {
-        TurnContextCollector turnCollector = new TurnContextCollector();
+            List<AgentMessage> history,
+            AgentStepListener listener) {
+        TurnContextCollector turnCollector = new TurnContextCollector(listener);
+        listener.onStep(
+                "EXECUTING_AGENT", "Processando consulta com o assistente...", "IN_PROGRESS");
         Map<String, Object> queryToolContext =
                 Map.of(
                         ProcurementTools.CTX_RESPONSE_MODE,
@@ -550,7 +590,9 @@ public final class ProcurementAgent {
             AgentResponseMode intentMode,
             UUID conversationId,
             List<AgentMessage> history,
-            boolean requireConfirmationPreview) {
+            boolean requireConfirmationPreview,
+            AgentStepListener listener) {
+        listener.onStep("CHECKING_SCOPE", "Verificando escopo do departamento...", "IN_PROGRESS");
         DepartmentScopeGuard.ScopeEvaluation scopeEvaluation =
                 departmentScopeGuard.evaluate(effectiveDepartment, message);
         if (!scopeEvaluation.allowed()) {
@@ -565,7 +607,8 @@ public final class ProcurementAgent {
         }
         String beneficiaryTeam = scopeEvaluation.beneficiaryTeam();
 
-        TurnContextCollector turnCollector = new TurnContextCollector();
+        TurnContextCollector turnCollector = new TurnContextCollector(listener);
+        listener.onStep("EXECUTING_AGENT", "Processando pedido com o assistente...", "IN_PROGRESS");
         Map<String, Object> toolContext = new HashMap<>();
         toolContext.put(ProcurementTools.CTX_RESPONSE_MODE, AgentResponseMode.TRANSACTION);
         toolContext.put(ProcurementTools.CTX_IDEMPOTENCY_KEY, idempotencyKey);
@@ -603,6 +646,8 @@ public final class ProcurementAgent {
         Optional<PurchaseOrder> createdOrder = orderRepository.findByIdempotencyKey(idempotencyKey);
         OrderConfirmationPreview pendingPreview = turnCollector.confirmationPreview();
         if (createdOrder.isEmpty() && pendingPreview != null) {
+            listener.onStep(
+                    "PREPARING_PREVIEW", "Preparando resumo para confirmação...", "IN_PROGRESS");
             String previewSummary = buildConfirmationSummaryText(pendingPreview);
             AgentOrderResponse previewResponse =
                     new AgentOrderResponse(

@@ -169,6 +169,7 @@ public class ProcurementTools {
 
         TurnContextCollector collector = extractCollector(toolContext);
         if (collector != null) {
+            collector.emitStep("SEARCHING_CATALOG", "Consultando catálogo de TI...", "IN_PROGRESS");
             matches.forEach(collector::addCatalogOption);
         }
 
@@ -192,6 +193,12 @@ public class ProcurementTools {
             @ToolParam(description = "Nome do item a consultar") String itemName,
             ToolContext toolContext) {
         TurnContextCollector collector = extractCollector(toolContext);
+        if (collector != null) {
+            collector.emitStep(
+                    "CHECKING_INVENTORY",
+                    "Verificando estoque interno e licenças...",
+                    "IN_PROGRESS");
+        }
         Optional<CatalogItem> itemOpt = catalogItemRepository.findByNormalizedItemName(itemName);
         CatalogLookupResponse matchedDto = null;
 
@@ -348,6 +355,10 @@ public class ProcurementTools {
     public List<BudgetSummary> getDepartmentBudgets(ToolContext toolContext) {
         String department = requireContextValue(toolContext, CTX_DEPARTMENT, "department");
         TurnContextCollector collector = extractCollector(toolContext);
+        if (collector != null) {
+            collector.emitStep(
+                    "CHECKING_BUDGET", "Consultando saldo orçamentário...", "IN_PROGRESS");
+        }
         List<Budget> budgets =
                 budgetRepository.findByDepartmentIgnoreCaseOrderByExpenseTypeAsc(department.trim());
         List<BudgetSummary> summaries =
@@ -379,6 +390,9 @@ public class ProcurementTools {
             ToolContext toolContext) {
         String requester = requireContextValue(toolContext, CTX_REQUESTER, "requester");
         TurnContextCollector collector = extractCollector(toolContext);
+        if (collector != null) {
+            collector.emitStep("CHECKING_ORDERS", "Consultando seus pedidos...", "IN_PROGRESS");
+        }
 
         List<PurchaseOrder> orders;
         if (orderId != null) {
@@ -513,6 +527,11 @@ public class ProcurementTools {
             }
         }
 
+        TurnContextCollector submitCollector = extractCollector(toolContext);
+        if (submitCollector != null) {
+            submitCollector.emitStep(
+                    "SUBMITTING_ORDER", "Validando e registrando pedido...", "IN_PROGRESS");
+        }
         OrderService.CreateOrderResult result =
                 orderService.createOrderForAgent(idempotencyKey, request, requestHash);
         return OrderResponse.from(result.order());
