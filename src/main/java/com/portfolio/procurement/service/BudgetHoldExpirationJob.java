@@ -1,6 +1,7 @@
 package com.portfolio.procurement.service;
 
 import com.portfolio.procurement.model.Budget;
+import com.portfolio.procurement.model.ExpenseType;
 import com.portfolio.procurement.model.PurchaseOrder;
 import com.portfolio.procurement.observability.ProcurementMetrics;
 import com.portfolio.procurement.repository.BudgetRepository;
@@ -8,7 +9,11 @@ import com.portfolio.procurement.repository.PurchaseOrderRepository;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -82,44 +87,83 @@ public class BudgetHoldExpirationJob {
             return 0;
         }
 
+        // Group by canonical (UPPER(department), expenseType) and lock in deterministic ascending
+        // order to prevent cross-transaction deadlocks on budgets.
+        Map<BudgetBucketKey, List<PurchaseOrder>> byBucket = new TreeMap<>();
         for (PurchaseOrder order : expiredOrders) {
-            String department =
-                    order.getDepartment() != null && !order.getDepartment().isBlank()
-                            ? order.getDepartment().trim()
-                            : PolicyService.ALLOWED_DEPARTMENT;
+            BudgetBucketKey key =
+                    new BudgetBucketKey(
+                            normalizeDepartment(order.getDepartment()), order.getExpenseType());
+            byBucket.computeIfAbsent(key, ignored -> new ArrayList<>()).add(order);
+        }
+
+        for (Map.Entry<BudgetBucketKey, List<PurchaseOrder>> entry : byBucket.entrySet()) {
+            BudgetBucketKey bucketKey = entry.getKey();
+            List<PurchaseOrder> bucketOrders = entry.getValue();
+
             Budget budget =
                     budgetRepository
                             .findByDepartmentAndExpenseTypeForUpdate(
-                                    department, order.getExpenseType())
+                                    bucketKey.department(), bucketKey.expenseType())
                             .orElseThrow(
                                     () ->
                                             new ResourceNotFoundException(
                                                     "Orcamento do departamento "
-                                                            + department
+                                                            + bucketKey.department()
                                                             + "/"
-                                                            + order.getExpenseType()
+                                                            + bucketKey.expenseType()
                                                             + " nao encontrado"));
 
-            budget.releaseReservation(order.getTotalAmount());
+            BigDecimal totalToRelease =
+                    bucketOrders.stream()
+                            .map(PurchaseOrder::getTotalAmount)
+                            .reduce(BigDecimal.ZERO, BigDecimal::add);
+            budget.releaseReservation(totalToRelease);
             budgetRepository.save(budget);
 
-            order.markExpiredHold(EXPIRATION_REASON, OrderService.RULE_BUDGET_HOLD_EXPIRED, now);
-            orderRepository.save(order);
+            for (PurchaseOrder order : bucketOrders) {
+                order.markExpiredHold(
+                        EXPIRATION_REASON, OrderService.RULE_BUDGET_HOLD_EXPIRED, now);
+                orderRepository.save(order);
 
-            auditService.record(
-                    order.getId(),
-                    SYSTEM_REQUESTER,
-                    order.getSupplierId(),
-                    DECISION_EXPIRED,
-                    OrderService.RULE_BUDGET_HOLD_EXPIRED,
-                    EXPIRATION_REASON,
-                    0,
-                    0,
-                    BigDecimal.ZERO);
-            metrics.recordBudgetHoldExpired();
+                auditService.record(
+                        order.getId(),
+                        SYSTEM_REQUESTER,
+                        order.getSupplierId(),
+                        DECISION_EXPIRED,
+                        OrderService.RULE_BUDGET_HOLD_EXPIRED,
+                        EXPIRATION_REASON,
+                        0,
+                        0,
+                        BigDecimal.ZERO);
+                metrics.recordBudgetHoldExpired();
+            }
         }
 
-        log.info("Expired {} overdue budget hold(s)", expiredOrders.size());
+        log.info(
+                "Expired {} overdue budget hold(s) across {} bucket(s)",
+                expiredOrders.size(),
+                byBucket.size());
         return expiredOrders.size();
+    }
+
+    private static String normalizeDepartment(String rawDepartment) {
+        String trimmed =
+                rawDepartment != null && !rawDepartment.isBlank()
+                        ? rawDepartment.trim()
+                        : PolicyService.ALLOWED_DEPARTMENT;
+        return trimmed.toUpperCase(Locale.ROOT);
+    }
+
+    private record BudgetBucketKey(String department, ExpenseType expenseType)
+            implements Comparable<BudgetBucketKey> {
+        @Override
+        public int compareTo(BudgetBucketKey other) {
+            int deptCompare = this.department.compareTo(other.department);
+            if (deptCompare != 0) {
+                return deptCompare;
+            }
+            return this.expenseType.name().compareTo(other.expenseType.name());
+        }
     }
 }

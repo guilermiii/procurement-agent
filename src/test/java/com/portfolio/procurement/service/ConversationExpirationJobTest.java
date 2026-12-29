@@ -87,32 +87,43 @@ class ConversationExpirationJobTest {
                         AgentConversationStatus.ACTIVE,
                         FIXED_NOW.minusMinutes(1),
                         FIXED_NOW.minusDays(31));
-        UUID purgeableId = UUID.randomUUID();
-        AgentConversation purgeable =
-                new AgentConversation(
-                        purgeableId,
-                        "bob",
-                        "TI",
-                        AgentConversationStatus.EXPIRED,
-                        FIXED_NOW.minusDays(8),
-                        FIXED_NOW.minusDays(38));
+        UUID purgeableId1 = UUID.randomUUID();
+        UUID purgeableId2 = UUID.randomUUID();
+        UUID purgeableId3 = UUID.randomUUID();
+        UUID purgeableId4 = UUID.randomUUID();
+        UUID purgeableId5 = UUID.randomUUID();
+        List<UUID> purgeableIds =
+                List.of(purgeableId1, purgeableId2, purgeableId3, purgeableId4, purgeableId5);
+        List<AgentConversation> purgeable =
+                purgeableIds.stream()
+                        .map(
+                                id ->
+                                        new AgentConversation(
+                                                id,
+                                                "bob",
+                                                "TI",
+                                                AgentConversationStatus.EXPIRED,
+                                                FIXED_NOW.minusDays(8),
+                                                FIXED_NOW.minusDays(38)))
+                        .toList();
 
         when(conversationRepository.findExpiredActiveForUpdateSkipLocked(FIXED_NOW, 50))
                 .thenReturn(List.of(dueActive));
+        when(conversationRepository.markExpiredByIds(List.of(dueActive.getId()), FIXED_NOW))
+                .thenReturn(1);
         when(conversationRepository.findPurgeableExpiredForUpdateSkipLocked(
                         FIXED_NOW.minusDays(7), 50))
-                .thenReturn(List.of(purgeable));
-        when(idempotencyKeyRepository.clearResponsePayloadByConversationId(purgeableId))
+                .thenReturn(purgeable);
+        when(idempotencyKeyRepository.clearResponsePayloadByConversationIds(purgeableIds))
                 .thenReturn(2);
         when(idempotencyKeyRepository.deleteExpiredWithoutOrder(FIXED_NOW.minusDays(37), 50))
                 .thenReturn(3);
 
         int total = job.expireAndPurgeConversations();
 
-        assertThat(total).isEqualTo(2);
-        assertThat(dueActive.getStatus()).isEqualTo(AgentConversationStatus.EXPIRED);
-        assertThat(dueActive.getUpdatedAt()).isEqualTo(FIXED_NOW);
-        verify(conversationRepository).saveAllAndFlush(List.of(dueActive));
+        assertThat(total).isEqualTo(6);
+        verify(conversationRepository).markExpiredByIds(List.of(dueActive.getId()), FIXED_NOW);
+        verify(conversationRepository, never()).saveAllAndFlush(any());
 
         ArgumentCaptor<OffsetDateTime> cutoffCaptor = ArgumentCaptor.forClass(OffsetDateTime.class);
         verify(conversationRepository)
@@ -120,8 +131,10 @@ class ConversationExpirationJobTest {
         assertThat(cutoffCaptor.getValue()).isEqualTo(FIXED_NOW.minusDays(7));
 
         InOrder order = inOrder(idempotencyKeyRepository, conversationRepository);
-        order.verify(idempotencyKeyRepository).clearResponsePayloadByConversationId(purgeableId);
-        order.verify(conversationRepository).deleteAllById(List.of(purgeableId));
+        order.verify(idempotencyKeyRepository, times(1))
+                .clearResponsePayloadByConversationIds(purgeableIds);
+        verify(idempotencyKeyRepository, never()).clearResponsePayloadByConversationId(any());
+        order.verify(conversationRepository).deleteAllById(purgeableIds);
         order.verify(idempotencyKeyRepository)
                 .deleteExpiredWithoutOrder(FIXED_NOW.minusDays(37), 50);
     }
@@ -154,8 +167,10 @@ class ConversationExpirationJobTest {
                                 AgentConversationStatus.ACTIVE,
                                 FIXED_NOW.minusMinutes(2),
                                 FIXED_NOW.minusDays(31)));
+        List<UUID> fullBatchIds = fullBatch.stream().map(AgentConversation::getId).toList();
         when(conversationRepository.findExpiredActiveForUpdateSkipLocked(FIXED_NOW, 2))
                 .thenReturn(fullBatch);
+        when(conversationRepository.markExpiredByIds(fullBatchIds, FIXED_NOW)).thenReturn(2);
         when(conversationRepository.findPurgeableExpiredForUpdateSkipLocked(
                         FIXED_NOW.minusDays(7), 2))
                 .thenReturn(List.of());
@@ -167,6 +182,7 @@ class ConversationExpirationJobTest {
         assertThat(total).isEqualTo(20);
         verify(conversationRepository, times(10))
                 .findExpiredActiveForUpdateSkipLocked(FIXED_NOW, 2);
-        verify(conversationRepository, times(10)).saveAllAndFlush(fullBatch);
+        verify(conversationRepository, times(10)).markExpiredByIds(fullBatchIds, FIXED_NOW);
+        verify(conversationRepository, never()).saveAllAndFlush(any());
     }
 }

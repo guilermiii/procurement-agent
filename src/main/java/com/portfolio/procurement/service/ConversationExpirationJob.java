@@ -1,7 +1,6 @@
 package com.portfolio.procurement.service;
 
 import com.portfolio.procurement.model.AgentConversation;
-import com.portfolio.procurement.model.AgentConversationStatus;
 import com.portfolio.procurement.repository.AgentConversationRepository;
 import com.portfolio.procurement.repository.IdempotencyKeyRepository;
 import java.time.Clock;
@@ -88,11 +87,8 @@ public class ConversationExpirationJob {
             if (due.isEmpty()) {
                 break;
             }
-            for (AgentConversation conversation : due) {
-                conversation.markStatus(AgentConversationStatus.EXPIRED, now);
-            }
-            conversationRepository.saveAllAndFlush(due);
-            totalExpired += due.size();
+            List<UUID> dueIds = due.stream().map(AgentConversation::getId).toList();
+            totalExpired += conversationRepository.markExpiredByIds(dueIds, now);
             if (due.size() < batchSize) {
                 break;
             }
@@ -113,12 +109,9 @@ public class ConversationExpirationJob {
         }
         List<UUID> purgeableIds = purgeable.stream().map(AgentConversation::getId).toList();
         int scrubbedPayloads = 0;
-        if (idempotencyKeyRepository != null) {
-            for (UUID conversationId : purgeableIds) {
-                scrubbedPayloads +=
-                        idempotencyKeyRepository.clearResponsePayloadByConversationId(
-                                conversationId);
-            }
+        if (idempotencyKeyRepository != null && !purgeableIds.isEmpty()) {
+            scrubbedPayloads =
+                    idempotencyKeyRepository.clearResponsePayloadByConversationIds(purgeableIds);
         }
         conversationRepository.deleteAllById(purgeableIds);
         log.info(
