@@ -565,4 +565,179 @@ class OrderServiceTest {
         assertThat(result.order().getItemName()).hasSize(200);
         assertThat(result.order().getRejectionReason()).hasSize(39 + 200);
     }
+
+    @Test
+    void shouldReuseActiveQuotesWithoutSupplierOrSingleQuoteLookupWhenSupplierIsActiveAndQuoted() {
+        CatalogItem notebook =
+                new CatalogItem(
+                        "notebook",
+                        ItemCategory.HARDWARE,
+                        "hardware_laptop",
+                        BillingCycle.ONE_TIME,
+                        DataClassification.INTERNAL,
+                        true);
+        setId(notebook, 1L);
+
+        Supplier s1 = new Supplier("TechA", SupplierStatus.ACTIVE);
+        Supplier s2 = new Supplier("TechB", SupplierStatus.ACTIVE);
+        Supplier s3 = new Supplier("TechC", SupplierStatus.ACTIVE);
+        setId(s1, 10L);
+        setId(s2, 11L);
+        setId(s3, 12L);
+
+        Quote q1 = new Quote(s1, notebook, "notebook", new BigDecimal("400.00"), 3);
+        Quote q2 = new Quote(s2, notebook, "notebook", new BigDecimal("450.00"), 3);
+        Quote q3 = new Quote(s3, notebook, "notebook", new BigDecimal("480.00"), 3);
+
+        Budget opex = new Budget("TI", ExpenseType.OPEX, new BigDecimal("10000.00"));
+        CreateOrderRequest req =
+                new CreateOrderRequest(
+                        "alice", "TI", "notebook", 1, 10L, null, "ok", 0, 0, BigDecimal.ZERO);
+
+        when(idempotencyService.computeHash(req)).thenReturn("hash-active-sup");
+        when(idempotencyService.findAndValidate("key-active-sup", "hash-active-sup"))
+                .thenReturn(Optional.empty());
+        when(catalogItemRepository.findByNormalizedItemName("notebook"))
+                .thenReturn(Optional.of(notebook));
+        when(inventoryRepository.findByCatalogItemIdAndInventoryTypeAndAvailableQuantityGreaterThan(
+                        1L, InventoryType.HARDWARE_STOCK, 0))
+                .thenReturn(List.of());
+        when(quoteRepository.findByCatalogItemIdAndSupplierStatus(1L, SupplierStatus.ACTIVE))
+                .thenReturn(List.of(q1, q2, q3));
+        when(budgetRepository.findByDepartmentAndExpenseTypeForUpdate("TI", ExpenseType.OPEX))
+                .thenReturn(Optional.of(opex));
+        when(orderRepository.sumRecentSpend24h(eq("alice"), any())).thenReturn(BigDecimal.ZERO);
+        when(orderRepository.save(any(PurchaseOrder.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        OrderService.CreateOrderResult result = orderService.createOrder("key-active-sup", req);
+
+        assertThat(result.order().getStatus()).isEqualTo(OrderStatus.APPROVED);
+        assertThat(result.order().getSupplierId()).isEqualTo(10L);
+        verify(supplierRepository, never()).findById(any());
+        verify(quoteRepository, never()).findBySupplierIdAndCatalogItemId(any(), any());
+    }
+
+    @Test
+    void shouldPreserveSupplierBlockedPrecedenceWhenFewerThanThreeActiveQuotes() {
+        CatalogItem notebook =
+                new CatalogItem(
+                        "notebook",
+                        ItemCategory.HARDWARE,
+                        "hardware_laptop",
+                        BillingCycle.ONE_TIME,
+                        DataClassification.INTERNAL,
+                        true);
+        setId(notebook, 1L);
+
+        Supplier active = new Supplier("TechA", SupplierStatus.ACTIVE);
+        Supplier blocked = new Supplier("BlockedCorp", SupplierStatus.BLOCKED);
+        setId(active, 10L);
+        setId(blocked, 99L);
+
+        Quote q1 = new Quote(active, notebook, "notebook", new BigDecimal("400.00"), 3);
+        CreateOrderRequest req =
+                new CreateOrderRequest(
+                        "alice", "TI", "notebook", 1, 99L, null, "blocked", 0, 0, BigDecimal.ZERO);
+
+        when(idempotencyService.computeHash(req)).thenReturn("hash-blocked-sup");
+        when(idempotencyService.findAndValidate("key-blocked-sup", "hash-blocked-sup"))
+                .thenReturn(Optional.empty());
+        when(catalogItemRepository.findByNormalizedItemName("notebook"))
+                .thenReturn(Optional.of(notebook));
+        when(inventoryRepository.findByCatalogItemIdAndInventoryTypeAndAvailableQuantityGreaterThan(
+                        1L, InventoryType.HARDWARE_STOCK, 0))
+                .thenReturn(List.of());
+        when(quoteRepository.findByCatalogItemIdAndSupplierStatus(1L, SupplierStatus.ACTIVE))
+                .thenReturn(List.of(q1));
+        when(supplierRepository.findById(99L)).thenReturn(Optional.of(blocked));
+        when(orderRepository.save(any(PurchaseOrder.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        OrderService.CreateOrderResult result = orderService.createOrder("key-blocked-sup", req);
+
+        assertThat(result.order().getStatus()).isEqualTo(OrderStatus.REJECTED);
+        assertThat(result.order().getRuleTriggered()).isEqualTo("SUPPLIER_BLOCKED");
+        verify(quoteRepository, never()).findBySupplierIdAndCatalogItemId(any(), any());
+    }
+
+    @Test
+    void shouldThrowNotFoundForMissingSupplierOnDirectCreateOrder() {
+        CatalogItem notebook =
+                new CatalogItem(
+                        "notebook",
+                        ItemCategory.HARDWARE,
+                        "hardware_laptop",
+                        BillingCycle.ONE_TIME,
+                        DataClassification.INTERNAL,
+                        true);
+        setId(notebook, 1L);
+
+        CreateOrderRequest req =
+                new CreateOrderRequest(
+                        "alice",
+                        "TI",
+                        "notebook",
+                        1,
+                        999999L,
+                        null,
+                        "missing sup",
+                        0,
+                        0,
+                        BigDecimal.ZERO);
+
+        when(idempotencyService.computeHash(req)).thenReturn("hash-missing-sup");
+        when(idempotencyService.findAndValidate("key-missing-sup", "hash-missing-sup"))
+                .thenReturn(Optional.empty());
+        when(catalogItemRepository.findByNormalizedItemName("notebook"))
+                .thenReturn(Optional.of(notebook));
+        when(inventoryRepository.findByCatalogItemIdAndInventoryTypeAndAvailableQuantityGreaterThan(
+                        1L, InventoryType.HARDWARE_STOCK, 0))
+                .thenReturn(List.of());
+        when(quoteRepository.findByCatalogItemIdAndSupplierStatus(1L, SupplierStatus.ACTIVE))
+                .thenReturn(List.of());
+        when(supplierRepository.findById(999999L)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> orderService.createOrder("key-missing-sup", req))
+                .isInstanceOf(ResourceNotFoundException.class)
+                .hasMessageContaining("999999");
+        verify(orderRepository, never()).save(any());
+        verify(quoteRepository, never()).findBySupplierIdAndCatalogItemId(any(), any());
+    }
+
+    @Test
+    void shouldRejectActiveSupplierWithoutQuoteAbsentFromActiveQuotesWithoutExtraQuoteQuery() {
+        CatalogItem notebook =
+                new CatalogItem(
+                        "notebook",
+                        ItemCategory.HARDWARE,
+                        "hardware_laptop",
+                        BillingCycle.ONE_TIME,
+                        DataClassification.INTERNAL,
+                        true);
+        setId(notebook, 1L);
+
+        Supplier activeNoQuote = new Supplier("NoQuoteCorp", SupplierStatus.ACTIVE);
+        setId(activeNoQuote, 55L);
+        CreateOrderRequest req =
+                new CreateOrderRequest(
+                        "alice", "TI", "notebook", 1, 55L, null, "no quote", 0, 0, BigDecimal.ZERO);
+
+        when(idempotencyService.computeHash(req)).thenReturn("hash-no-quote");
+        when(idempotencyService.findAndValidate("key-no-quote", "hash-no-quote"))
+                .thenReturn(Optional.empty());
+        when(catalogItemRepository.findByNormalizedItemName("notebook"))
+                .thenReturn(Optional.of(notebook));
+        when(inventoryRepository.findByCatalogItemIdAndInventoryTypeAndAvailableQuantityGreaterThan(
+                        1L, InventoryType.HARDWARE_STOCK, 0))
+                .thenReturn(List.of());
+        when(quoteRepository.findByCatalogItemIdAndSupplierStatus(1L, SupplierStatus.ACTIVE))
+                .thenReturn(List.of());
+        when(supplierRepository.findById(55L)).thenReturn(Optional.of(activeNoQuote));
+        when(orderRepository.save(any(PurchaseOrder.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        OrderService.CreateOrderResult result = orderService.createOrder("key-no-quote", req);
+
+        assertThat(result.order().getStatus()).isEqualTo(OrderStatus.REJECTED);
+        assertThat(result.order().getRuleTriggered()).isEqualTo("QUOTE_NOT_FOUND_FOR_SUPPLIER");
+        verify(quoteRepository, never()).findBySupplierIdAndCatalogItemId(any(), any());
+    }
 }
