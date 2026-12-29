@@ -1250,6 +1250,21 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     return el("div", { class: "chat-cards-section" }, [form]);
   }
 
+  function stripPlainMarkdown(text) {
+    if (!text) return "";
+    return String(text)
+      .replace(/^#{1,6}\s+/gm, "")
+      .replace(/^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\s*$/gm, "")
+      .replace(/\*\*([^*]+)\*\*/g, "$1")
+      .replace(/__([^_]+)__/g, "$1")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/^\s*\|\s*/gm, "")
+      .replace(/\s*\|\s*$/gm, "")
+      .replace(/\s*\|\s*/g, " · ")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+  }
+
   function renderConfirmationPreviewCard(resp) {
     const preview = resp?.confirmationPreview;
     if (resp?.ruleTriggered !== "CONFIRMATION_REQUIRED" || !preview) {
@@ -1270,7 +1285,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     });
 
     const approverText = preview.expectedApproverRole
-      ? `${preview.expectedApproverRole} (aprovação humana)`
+      ? `${describeApproverRole(preview.expectedApproverRole).label} (aprovação humana)`
       : "Aprovação automática";
     const statusLabel = preview.predictedStatus === "PENDING_APPROVAL" ? "Aguardará aprovação" : "Envio direto";
 
@@ -1458,7 +1473,10 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
           ? el("span", { class: "badge badge-neutral", text: `Time: ${resp.beneficiaryTeam}` })
           : null,
       ]),
-      el("p", { class: "chat-bubble-text", text: resp.justification || "Resposta recebida." }),
+      el("p", {
+        class: "chat-bubble-text",
+        text: stripPlainMarkdown(resp.justification || "Resposta recebida."),
+      }),
       renderCatalogCards(resp.catalogOptions),
       renderBudgetCards(resp.budgetSummaries),
       renderOrderCards(resp.orderSummaries),
