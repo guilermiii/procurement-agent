@@ -1228,19 +1228,20 @@ public final class ProcurementAgent {
     }
 
     private ToolCallback[] resolveReadOnlyToolCallbacks() {
-        ToolCallback[] callbacks = procurementTools.readOnlyToolCallbacks();
-        if (callbacks != null) {
-            return callbacks;
-        }
-        return Arrays.stream(ToolCallbacks.from(procurementTools))
-                .filter(
-                        cb -> {
-                            String name = cb.getToolDefinition().name();
-                            return !ProcurementTools.SUBMIT_TOOL_NAME.equals(name)
-                                    && !ProcurementTools.REPORT_POLICY_REJECTION_TOOL_NAME.equals(
-                                            name);
-                        })
-                .toArray(ToolCallback[]::new);
+        return Optional.ofNullable(procurementTools.readOnlyToolCallbacks())
+                .orElseGet(
+                        () ->
+                                Arrays.stream(ToolCallbacks.from(procurementTools))
+                                        .filter(
+                                                cb -> {
+                                                    String name = cb.getToolDefinition().name();
+                                                    return !ProcurementTools.SUBMIT_TOOL_NAME
+                                                                    .equals(name)
+                                                            && !ProcurementTools
+                                                                    .REPORT_POLICY_REJECTION_TOOL_NAME
+                                                                    .equals(name);
+                                                })
+                                        .toArray(ToolCallback[]::new));
     }
 
     private static List<QuickReplyOption> buildDeterministicQuickReplies(

@@ -16,6 +16,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.convert.converter.Converter;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -25,6 +26,7 @@ import org.springframework.security.config.annotation.method.configuration.Enabl
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
+import org.springframework.security.config.annotation.web.configurers.HeadersConfigurer.CacheControlConfig;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -36,7 +38,13 @@ import org.springframework.security.oauth2.server.resource.web.authentication.Be
 import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.AccessDeniedHandler;
+import org.springframework.security.web.header.HeaderWriter;
+import org.springframework.security.web.header.writers.DelegatingRequestMatcherHeaderWriter;
 import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter;
+import org.springframework.security.web.util.matcher.AntPathRequestMatcher;
+import org.springframework.security.web.util.matcher.NegatedRequestMatcher;
+import org.springframework.security.web.util.matcher.OrRequestMatcher;
+import org.springframework.security.web.util.matcher.RequestMatcher;
 
 @Configuration
 @EnableWebSecurity
@@ -66,10 +74,32 @@ public class SecurityConfig {
         AgentRateLimitFilter agentRateLimitFilter =
                 new AgentRateLimitFilter(
                         rateLimitEnabled, rateLimitMaxRequests, rateLimitWindow, objectMapper);
+        RequestMatcher publicStaticAssetsMatcher =
+                new OrRequestMatcher(
+                        new AntPathRequestMatcher("/styles.css", HttpMethod.GET.name()),
+                        new AntPathRequestMatcher("/styles.css", HttpMethod.HEAD.name()),
+                        new AntPathRequestMatcher("/js/**", HttpMethod.GET.name()),
+                        new AntPathRequestMatcher("/js/**", HttpMethod.HEAD.name()));
+        RequestMatcher noStoreRoutesMatcher = new NegatedRequestMatcher(publicStaticAssetsMatcher);
+        // Spring Security's CacheControlHeadersWriter backs off if ResourceHttpRequestHandler
+        // already wrote a Cache-Control header (e.g. for / and /index.html via
+        // spring.web.resources.cache.cachecontrol.*). Overwrite explicitly for non-static routes.
+        HeaderWriter noStoreHeaderWriter =
+                (request, response) -> {
+                    response.setHeader(
+                            HttpHeaders.CACHE_CONTROL,
+                            "no-cache, no-store, max-age=0, must-revalidate");
+                    response.setHeader(HttpHeaders.PRAGMA, "no-cache");
+                    response.setHeader(HttpHeaders.EXPIRES, "0");
+                };
         http.csrf(AbstractHttpConfigurer::disable)
                 .headers(
                         headers ->
-                                headers.contentSecurityPolicy(
+                                headers.cacheControl(CacheControlConfig::disable)
+                                        .addHeaderWriter(
+                                                new DelegatingRequestMatcherHeaderWriter(
+                                                        noStoreRoutesMatcher, noStoreHeaderWriter))
+                                        .contentSecurityPolicy(
                                                 csp ->
                                                         csp.policyDirectives(
                                                                 "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"))

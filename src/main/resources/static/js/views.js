@@ -3272,12 +3272,14 @@ export async function renderResourcesView(root, _notify, onOpenSession, options 
   await loadAll();
 }
 
+const POSITIVE_INTEGER_RE = /^[1-9]\d*$/;
+
 export async function renderAuditView(root, notify, onOpenSession, options = {}) {
   const isActive = options.isActive || (() => true);
   root.replaceChildren();
 
   const rawInitial = String(options.initialOrderId || "").trim();
-  let currentOrderId = /^[1-9]\d*$/.test(rawInitial) ? rawInitial : "";
+  let currentOrderId = POSITIVE_INTEGER_RE.test(rawInitial) ? rawInitial : "";
   let decisionFilter = "";
   let ruleFilter = "";
   let loadedLogs = [];
@@ -3478,7 +3480,7 @@ export async function renderAuditView(root, notify, onOpenSession, options = {})
       load("");
       return;
     }
-    if (!/^[1-9]\d*$/.test(raw)) {
+    if (!POSITIVE_INTEGER_RE.test(raw)) {
       notify("Informe um ID de pedido inteiro positivo.", "error");
       filterInput.focus();
       return;

@@ -209,6 +209,31 @@
                             <goal>check</goal>
                         </goals>
                     </execution>
+                    <execution>
+                        <id>spotbugs-perf-analyze</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>spotbugs</goal>
+                        </goals>
+                        <configuration>
+                            <threshold>Low</threshold>
+                            <includeFilterFile>${project.basedir}/config/spotbugs/spotbugs-perf-include.xml</includeFilterFile>
+                            <spotbugsXmlOutputFilename>spotbugs-perf.xml</spotbugsXmlOutputFilename>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <id>spotbugs-perf-check</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>check</goal>
+                        </goals>
+                        <configuration>
+                            <threshold>Low</threshold>
+                            <failOnError>true</failOnError>
+                            <includeFilterFile>${project.basedir}/config/spotbugs/spotbugs-perf-include.xml</includeFilterFile>
+                            <spotbugsXmlOutputFilename>spotbugs-perf.xml</spotbugsXmlOutputFilename>
+                        </configuration>
+                    </execution>
                 </executions>
             </plugin>
             <!-- JaCoCo: coverage report and minimum gate on verify -->

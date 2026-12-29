@@ -125,6 +125,7 @@ public class ProcurementTools {
     private final OrderService orderService;
     private final PolicyService policyService;
     private final Clock clock;
+    private volatile ToolCallback[] cachedReadOnlyToolCallbacks;
 
     public ProcurementTools(
             QuoteRepository quoteRepository,
@@ -532,14 +533,26 @@ public class ProcurementTools {
     }
 
     public ToolCallback[] readOnlyToolCallbacks() {
-        return Arrays.stream(ToolCallbacks.from(this))
-                .filter(
-                        cb -> {
-                            String name = cb.getToolDefinition().name();
-                            return !SUBMIT_TOOL_NAME.equals(name)
-                                    && !REPORT_POLICY_REJECTION_TOOL_NAME.equals(name);
-                        })
-                .toArray(ToolCallback[]::new);
+        ToolCallback[] callbacks = cachedReadOnlyToolCallbacks;
+        if (callbacks == null) {
+            synchronized (this) {
+                callbacks = cachedReadOnlyToolCallbacks;
+                if (callbacks == null) {
+                    callbacks =
+                            Arrays.stream(ToolCallbacks.from(this))
+                                    .filter(
+                                            cb -> {
+                                                String name = cb.getToolDefinition().name();
+                                                return !SUBMIT_TOOL_NAME.equals(name)
+                                                        && !REPORT_POLICY_REJECTION_TOOL_NAME
+                                                                .equals(name);
+                                            })
+                                    .toArray(ToolCallback[]::new);
+                    cachedReadOnlyToolCallbacks = callbacks;
+                }
+            }
+        }
+        return callbacks.clone();
     }
 
     @Tool(

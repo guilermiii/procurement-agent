@@ -224,6 +224,7 @@ class ReadScopingAndHeadersIntegrationTest extends AbstractPostgresIntegrationTe
 
     @Test
     void sendsExplicitSecurityHeadersIncludingCspReferrerAndPermissionsPolicy() throws Exception {
+        String expectedNoStore = "no-cache, no-store, max-age=0, must-revalidate";
         mockMvc.perform(get("/index.html"))
                 .andExpect(status().isOk())
                 .andExpect(header().string("Content-Security-Policy", EXPECTED_CSP))
@@ -231,7 +232,32 @@ class ReadScopingAndHeadersIntegrationTest extends AbstractPostgresIntegrationTe
                 .andExpect(
                         header().string(
                                         "Permissions-Policy",
-                                        "camera=(), microphone=(), geolocation=()"));
+                                        "camera=(), microphone=(), geolocation=()"))
+                .andExpect(header().string("Cache-Control", expectedNoStore))
+                .andExpect(header().string("Pragma", "no-cache"))
+                .andExpect(header().string("Expires", "0"));
+
+        mockMvc.perform(get("/"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", expectedNoStore));
+
+        mockMvc.perform(get("/api/orders"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string("Cache-Control", expectedNoStore));
+
+        mockMvc.perform(get("/actuator/health"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", expectedNoStore));
+
+        mockMvc.perform(get("/styles.css"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "max-age=0, must-revalidate, public"))
+                .andExpect(header().doesNotExist("Pragma"));
+
+        mockMvc.perform(get("/js/views.js"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "max-age=0, must-revalidate, public"))
+                .andExpect(header().doesNotExist("Pragma"));
     }
 
     private long createOrder(String bearer, String itemName, int quantity) throws Exception {
