@@ -76,6 +76,16 @@ public class SecurityConfig {
                                         .hasAnyRole("IT_MANAGER", "IT_DIRECTOR")
                                         .requestMatchers(
                                                 HttpMethod.POST,
+                                                "/api/catalog/inclusion-requests/*/triage")
+                                        .hasAnyRole("IT_DIRECTOR", "ADMIN")
+                                        .requestMatchers(
+                                                HttpMethod.POST, "/api/catalog/inclusion-requests")
+                                        .authenticated()
+                                        .requestMatchers(
+                                                HttpMethod.GET, "/api/catalog/inclusion-requests")
+                                        .authenticated()
+                                        .requestMatchers(
+                                                HttpMethod.POST,
                                                 "/api/suppliers/**",
                                                 "/api/catalog/**")
                                         .hasAnyRole("IT_DIRECTOR", "ADMIN")

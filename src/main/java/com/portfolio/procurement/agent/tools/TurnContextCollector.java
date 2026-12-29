@@ -18,6 +18,15 @@ public final class TurnContextCollector {
             new LinkedHashMap<>();
     private final Map<String, ProcurementTools.BudgetSummary> budgetSummariesByKey =
             new LinkedHashMap<>();
+    private boolean uncatalogedItemNotFound;
+
+    public synchronized void markUncatalogedItemNotFound() {
+        this.uncatalogedItemNotFound = true;
+    }
+
+    public synchronized boolean isUncatalogedItemNotFound() {
+        return uncatalogedItemNotFound;
+    }
 
     public synchronized void addCatalogOption(CatalogLookupResponse option) {
         if (option == null || option.itemName() == null) {
