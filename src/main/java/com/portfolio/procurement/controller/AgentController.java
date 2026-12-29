@@ -9,6 +9,7 @@ import com.portfolio.procurement.security.JwtClaimExtractor;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
@@ -45,7 +46,7 @@ public class AgentController {
 
     @PostMapping
     public AgentOrderResponse handleOrder(
-            @RequestHeader("Idempotency-Key") @NotBlank String idempotencyKey,
+            @RequestHeader("Idempotency-Key") @NotBlank @Size(max = 100) String idempotencyKey,
             @Valid @RequestBody AgentOrderRequest request,
             JwtAuthenticationToken authentication) {
         String requester = jwtClaimExtractor.extractSubject(authentication.getToken());
@@ -61,7 +62,7 @@ public class AgentController {
 
     @PostMapping(path = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter streamOrder(
-            @RequestHeader("Idempotency-Key") @NotBlank String idempotencyKey,
+            @RequestHeader("Idempotency-Key") @NotBlank @Size(max = 100) String idempotencyKey,
             @Valid @RequestBody AgentOrderRequest request,
             JwtAuthenticationToken authentication,
             HttpServletResponse response) {
@@ -85,7 +86,7 @@ public class AgentController {
 
     @PostMapping("/confirm")
     public AgentOrderResponse confirmOrder(
-            @RequestHeader("Idempotency-Key") @NotBlank String idempotencyKey,
+            @RequestHeader("Idempotency-Key") @NotBlank @Size(max = 100) String idempotencyKey,
             @Valid @RequestBody AgentOrderConfirmRequest request,
             JwtAuthenticationToken authentication) {
         String requester = jwtClaimExtractor.extractSubject(authentication.getToken());

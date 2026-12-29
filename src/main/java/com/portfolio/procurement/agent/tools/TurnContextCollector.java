@@ -23,6 +23,7 @@ public final class TurnContextCollector {
     private final AgentStepListener stepListener;
     private boolean uncatalogedItemNotFound;
     private OrderConfirmationPreview confirmationPreview;
+    private Boolean poCreated;
 
     public TurnContextCollector() {
         this(AgentStepListener.NOOP);
@@ -42,6 +43,14 @@ public final class TurnContextCollector {
 
     public synchronized OrderConfirmationPreview confirmationPreview() {
         return confirmationPreview;
+    }
+
+    public synchronized void recordOrderSubmissionCreated(boolean created) {
+        this.poCreated = created;
+    }
+
+    public synchronized Boolean poCreated() {
+        return poCreated;
     }
 
     public synchronized void markUncatalogedItemNotFound() {

@@ -534,6 +534,9 @@ public class ProcurementTools {
         }
         OrderService.CreateOrderResult result =
                 orderService.createOrderForAgent(idempotencyKey, request, requestHash);
+        if (submitCollector != null) {
+            submitCollector.recordOrderSubmissionCreated(result.created());
+        }
         return OrderResponse.from(result.order());
     }
 
