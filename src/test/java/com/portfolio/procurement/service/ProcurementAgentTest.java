@@ -380,8 +380,10 @@ class ProcurementAgentTest {
                 .thenReturn(Optional.empty());
         when(orderRepo.findByIdempotencyKey("key-inv")).thenReturn(Optional.empty());
         when(catalogRepo.findAll()).thenReturn(List.of(jira));
-        when(inventoryRepo.findByCapabilityKeyAndInventoryTypeAndAvailableQuantityGreaterThan(
-                        "project_management", InventoryType.SAAS_LICENSE_POOL, 0))
+        when(inventoryRepo.findByCapabilityKeyInAndInventoryTypeAndAvailableQuantityGreaterThan(
+                        eq(java.util.Set.of("project_management")),
+                        eq(InventoryType.SAAS_LICENSE_POOL),
+                        eq(0)))
                 .thenReturn(List.of(pool));
         when(orderService.createOrder(eq("key-inv"), any(CreateOrderRequest.class), eq("hash-inv")))
                 .thenReturn(new OrderService.CreateOrderResult(rejectedPo, true));
@@ -460,8 +462,10 @@ class ProcurementAgentTest {
                 .thenReturn(Optional.empty());
         when(orderRepo.findByIdempotencyKey("key-inv-big")).thenReturn(Optional.empty());
         when(catalogRepo.findAll()).thenReturn(List.of(jira));
-        when(inventoryRepo.findByCapabilityKeyAndInventoryTypeAndAvailableQuantityGreaterThan(
-                        "project_management", InventoryType.SAAS_LICENSE_POOL, 0))
+        when(inventoryRepo.findByCapabilityKeyInAndInventoryTypeAndAvailableQuantityGreaterThan(
+                        eq(java.util.Set.of("project_management")),
+                        eq(InventoryType.SAAS_LICENSE_POOL),
+                        eq(0)))
                 .thenReturn(List.of(pool));
 
         ProcurementAgent agent =
@@ -517,9 +521,6 @@ class ProcurementAgentTest {
                         10L, "project_management", InventoryType.SAAS_LICENSE_POOL, 5, "POOL-JIRA");
 
         when(catalogRepo.findAll()).thenReturn(List.of(jira));
-        when(inventoryRepo.findByCapabilityKeyAndInventoryTypeAndAvailableQuantityGreaterThan(
-                        "project_management", InventoryType.SAAS_LICENSE_POOL, 0))
-                .thenReturn(List.of(pool));
 
         String ambMsg = "Preciso de algumas licencas de jira software para o time.";
         when(idempotencyService.computeAgentHash("gui", "TI", ambMsg)).thenReturn("hash-amb");
@@ -1779,9 +1780,6 @@ class ProcurementAgentTest {
                 .thenReturn(Optional.empty());
         when(orderRepo.findByIdempotencyKey("k-cross-qty")).thenReturn(Optional.empty());
         when(catalogRepo.findAll()).thenReturn(List.of(monitor, hdmi));
-        when(inventoryRepo.findByCatalogItemIdAndInventoryTypeAndAvailableQuantityGreaterThan(
-                        20L, InventoryType.HARDWARE_STOCK, 0))
-                .thenReturn(List.of(stock));
 
         ProcurementAgent agent =
                 new ProcurementAgent(
@@ -1860,9 +1858,6 @@ class ProcurementAgentTest {
                 .thenReturn(Optional.empty());
         when(orderRepo.findByIdempotencyKey("k-nfd-qty")).thenReturn(Optional.empty());
         when(catalogRepo.findAll()).thenReturn(List.of(monitor, hdmi));
-        when(inventoryRepo.findByCatalogItemIdAndInventoryTypeAndAvailableQuantityGreaterThan(
-                        20L, InventoryType.HARDWARE_STOCK, 0))
-                .thenReturn(List.of(stock));
 
         ProcurementAgent agent =
                 new ProcurementAgent(
@@ -1948,8 +1943,8 @@ class ProcurementAgentTest {
                 .thenReturn(Optional.empty());
         when(orderRepo.findByIdempotencyKey("k-nfd-pos")).thenReturn(Optional.empty());
         when(catalogRepo.findAll()).thenReturn(List.of(hdmi));
-        when(inventoryRepo.findByCatalogItemIdAndInventoryTypeAndAvailableQuantityGreaterThan(
-                        20L, InventoryType.HARDWARE_STOCK, 0))
+        when(inventoryRepo.findByCatalogItemIdInAndInventoryTypeAndAvailableQuantityGreaterThan(
+                        eq(java.util.Set.of(20L)), eq(InventoryType.HARDWARE_STOCK), eq(0)))
                 .thenReturn(List.of(stock));
         when(orderService.createOrder(
                         eq("k-nfd-pos"), any(CreateOrderRequest.class), eq("h-nfd-pos")))
@@ -1976,6 +1971,203 @@ class ProcurementAgentTest {
                 ArgumentCaptor.forClass(CreateOrderRequest.class);
         verify(orderService).createOrder(eq("k-nfd-pos"), captor.capture(), eq("h-nfd-pos"));
         assertThat(captor.getValue().itemName()).isEqualTo("cabo hdmi");
+    }
+
+    @Test
+    void shouldBatchInternalInventoryLookupsToAtMostTwoQueriesAcrossManyItemsAndClauses() {
+        ChatClient.Builder builder = mock(ChatClient.Builder.class);
+        ChatClient chatClient = mock(ChatClient.class);
+        ChatClient.ChatClientRequestSpec reqSpec = mock(ChatClient.ChatClientRequestSpec.class);
+        ChatClient.CallResponseSpec callSpec = mock(ChatClient.CallResponseSpec.class);
+        when(builder.build()).thenReturn(chatClient);
+        when(chatClient.prompt()).thenReturn(reqSpec);
+        when(reqSpec.system(anyString())).thenReturn(reqSpec);
+        when(reqSpec.messages(anyList())).thenReturn(reqSpec);
+        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolContext(any())).thenReturn(reqSpec);
+        when(reqSpec.call()).thenReturn(callSpec);
+        when(callSpec.chatResponse()).thenReturn(null);
+
+        PurchaseOrderRepository orderRepo = mock(PurchaseOrderRepository.class);
+        IdempotencyService idempotencyService = mock(IdempotencyService.class);
+        CatalogItemRepository catalogRepo = mock(CatalogItemRepository.class);
+        InternalInventoryRepository inventoryRepo = mock(InternalInventoryRepository.class);
+        OrderService orderService = mock(OrderService.class);
+
+        List<CatalogItem> catalog = new java.util.ArrayList<>();
+        for (int i = 1; i <= 6; i++) {
+            CatalogItem hw =
+                    new CatalogItem(
+                            "notebook modelo " + i,
+                            ItemCategory.HARDWARE,
+                            "hw_" + i,
+                            BillingCycle.ONE_TIME,
+                            DataClassification.INTERNAL,
+                            true);
+            setEntityId(hw, (long) i);
+            catalog.add(hw);
+
+            CatalogItem saas =
+                    new CatalogItem(
+                            "saas tool " + i,
+                            ItemCategory.SAAS,
+                            "cap_saas_" + i,
+                            BillingCycle.MONTHLY,
+                            DataClassification.INTERNAL,
+                            true);
+            setEntityId(saas, 100L + i);
+            catalog.add(saas);
+        }
+
+        String msg =
+                "comprar 10 notebook modelo 1; comprar 10 saas tool 1; "
+                        + "pedir 10 notebook modelo 2; assinar 10 saas tool 2; "
+                        + "solicitar 10 notebook modelo 3; adquirir 10 saas tool 3";
+
+        when(idempotencyService.computeAgentHash("gui", "TI", msg)).thenReturn("h-batch-inv");
+        when(idempotencyService.findAndValidate("k-batch-inv", "h-batch-inv"))
+                .thenReturn(Optional.empty());
+        when(orderRepo.findByIdempotencyKey("k-batch-inv")).thenReturn(Optional.empty());
+        when(catalogRepo.findAll()).thenReturn(catalog);
+        when(inventoryRepo.findByCatalogItemIdInAndInventoryTypeAndAvailableQuantityGreaterThan(
+                        any(), eq(InventoryType.HARDWARE_STOCK), eq(0)))
+                .thenReturn(
+                        List.of(
+                                new InternalInventory(
+                                        1L, "hw_1", InventoryType.HARDWARE_STOCK, 1, "DEP-A")));
+        when(inventoryRepo.findByCapabilityKeyInAndInventoryTypeAndAvailableQuantityGreaterThan(
+                        any(), eq(InventoryType.SAAS_LICENSE_POOL), eq(0)))
+                .thenReturn(
+                        List.of(
+                                new InternalInventory(
+                                        101L,
+                                        "cap_saas_1",
+                                        InventoryType.SAAS_LICENSE_POOL,
+                                        2,
+                                        "POOL-A")));
+
+        ProcurementAgent agent =
+                new ProcurementAgent(
+                        builder,
+                        mock(ProcurementTools.class),
+                        new CostTracker(),
+                        mock(AuditService.class),
+                        orderRepo,
+                        idempotencyService,
+                        catalogRepo,
+                        inventoryRepo,
+                        orderService,
+                        new ObjectMapper());
+
+        AgentOrderResponse response = agent.handleRequest("k-batch-inv", "gui", "TI", msg);
+
+        assertThat(response.status()).isEqualTo(OrderStatus.NEEDS_CLARIFICATION);
+        verify(inventoryRepo, org.mockito.Mockito.times(1))
+                .findByCatalogItemIdInAndInventoryTypeAndAvailableQuantityGreaterThan(
+                        eq(java.util.Set.of(1L, 2L, 3L)), eq(InventoryType.HARDWARE_STOCK), eq(0));
+        verify(inventoryRepo, org.mockito.Mockito.times(1))
+                .findByCapabilityKeyInAndInventoryTypeAndAvailableQuantityGreaterThan(
+                        eq(java.util.Set.of("cap_saas_1", "cap_saas_2", "cap_saas_3")),
+                        eq(InventoryType.SAAS_LICENSE_POOL),
+                        eq(0));
+        verify(inventoryRepo, never())
+                .findByCatalogItemIdAndInventoryTypeAndAvailableQuantityGreaterThan(
+                        any(), any(), anyInt());
+        verify(inventoryRepo, never())
+                .findByCapabilityKeyAndInventoryTypeAndAvailableQuantityGreaterThan(
+                        any(), any(), anyInt());
+    }
+
+    @Test
+    void shouldMatchNonNegatedOccurrenceAfterNegatedOneAndRespectUnicodeBoundaries() {
+        ChatClient.Builder builder = mock(ChatClient.Builder.class);
+        ChatClient chatClient = mock(ChatClient.class);
+        ChatClient.ChatClientRequestSpec reqSpec = mock(ChatClient.ChatClientRequestSpec.class);
+        ChatClient.CallResponseSpec callSpec = mock(ChatClient.CallResponseSpec.class);
+        when(builder.build()).thenReturn(chatClient);
+        when(chatClient.prompt()).thenReturn(reqSpec);
+        when(reqSpec.system(anyString())).thenReturn(reqSpec);
+        when(reqSpec.messages(anyList())).thenReturn(reqSpec);
+        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolContext(any())).thenReturn(reqSpec);
+        when(reqSpec.call()).thenReturn(callSpec);
+        when(callSpec.chatResponse()).thenReturn(null);
+
+        PurchaseOrderRepository orderRepo = mock(PurchaseOrderRepository.class);
+        IdempotencyService idempotencyService = mock(IdempotencyService.class);
+        CatalogItemRepository catalogRepo = mock(CatalogItemRepository.class);
+        OrderService orderService = mock(OrderService.class);
+
+        CatalogItem trello =
+                new CatalogItem(
+                        "Trello",
+                        ItemCategory.SAAS,
+                        "project_management",
+                        BillingCycle.MONTHLY,
+                        DataClassification.CONFIDENTIAL,
+                        false);
+        PurchaseOrder rejectedPo =
+                new PurchaseOrder(
+                        "k-unicode-dup",
+                        "gui",
+                        "TI",
+                        "Trello",
+                        1,
+                        null,
+                        BigDecimal.ZERO,
+                        OrderStatus.REJECTED,
+                        "Shadow IT");
+
+        String unicodeMsg = "Quero étrello e cafétrello hoje";
+        when(idempotencyService.computeAgentHash("gui", "TI", unicodeMsg))
+                .thenReturn("h-unicode-boundary");
+        when(idempotencyService.findAndValidate("k-unicode-boundary", "h-unicode-boundary"))
+                .thenReturn(Optional.empty());
+        when(orderRepo.findByIdempotencyKey("k-unicode-boundary")).thenReturn(Optional.empty());
+        when(catalogRepo.findAll()).thenReturn(List.of(trello));
+
+        // Same clause (no comma) exercises advancing fromIndex past a negated match
+        String dupMsg = "nao quero trello mas quero trello!";
+        when(idempotencyService.computeAgentHash("gui", "TI", dupMsg)).thenReturn("h-unicode-dup");
+        when(idempotencyService.findAndValidate("k-unicode-dup", "h-unicode-dup"))
+                .thenReturn(Optional.empty());
+        when(orderRepo.findByIdempotencyKey("k-unicode-dup")).thenReturn(Optional.empty());
+        when(orderService.createOrder(
+                        eq("k-unicode-dup"), any(CreateOrderRequest.class), eq("h-unicode-dup")))
+                .thenReturn(new OrderService.CreateOrderResult(rejectedPo, true));
+
+        ProcurementAgent agent =
+                new ProcurementAgent(
+                        builder,
+                        mock(ProcurementTools.class),
+                        new CostTracker(),
+                        mock(AuditService.class),
+                        orderRepo,
+                        idempotencyService,
+                        catalogRepo,
+                        orderService,
+                        new ObjectMapper());
+
+        AgentOrderResponse rBoundary =
+                agent.handleRequest("k-unicode-boundary", "gui", "TI", unicodeMsg);
+        assertThat(rBoundary.status()).isEqualTo(OrderStatus.NEEDS_CLARIFICATION);
+        verify(orderService, never()).createOrder(eq("k-unicode-boundary"), any(), any());
+
+        AgentOrderResponse rDup = agent.handleRequest("k-unicode-dup", "gui", "TI", dupMsg);
+        assertThat(rDup.status()).isEqualTo(OrderStatus.REJECTED);
+        verify(orderService)
+                .createOrder(
+                        eq("k-unicode-dup"), any(CreateOrderRequest.class), eq("h-unicode-dup"));
+    }
+
+    private static void setEntityId(CatalogItem item, Long id) {
+        try {
+            java.lang.reflect.Field idField = CatalogItem.class.getDeclaredField("id");
+            idField.setAccessible(true);
+            idField.set(item, id);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     @Test
