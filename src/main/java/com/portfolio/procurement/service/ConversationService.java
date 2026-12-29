@@ -116,6 +116,14 @@ public class ConversationService {
         }
     }
 
+    @Transactional(readOnly = true)
+    public void validateOwnership(UUID conversationId, String ownerSub) {
+        if (conversationId == null) {
+            return;
+        }
+        requireOwnedConversation(conversationId, ownerSub);
+    }
+
     public boolean tryAcquireTurnLock(UUID conversationId, String idempotencyKey) {
         if (conversationId == null || idempotencyKey == null || idempotencyKey.isBlank()) {
             return false;
@@ -123,9 +131,6 @@ public class ConversationService {
         String existing = activeTurnLocks.putIfAbsent(conversationId, idempotencyKey);
         if (existing == null) {
             return true;
-        }
-        if (existing.equals(idempotencyKey)) {
-            return false;
         }
         throw new ConflictException(
                 "Ja existe um turno em andamento para esta conversa ("

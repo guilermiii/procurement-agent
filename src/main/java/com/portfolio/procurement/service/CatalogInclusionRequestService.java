@@ -104,7 +104,8 @@ public class CatalogInclusionRequestService {
                                 cleanTeam,
                                 safeRequester,
                                 safeDepartment,
-                                request.conversationId()));
+                                request.conversationId(),
+                                Instant.now(clock)));
 
         auditService.record(
                 null,
@@ -161,7 +162,7 @@ public class CatalogInclusionRequestService {
             Long requestId, TriageCatalogInclusionRequest request, String actorSub) {
         CatalogInclusionRequest entity =
                 requestRepository
-                        .findById(requestId)
+                        .findByIdForUpdate(requestId)
                         .orElseThrow(
                                 () ->
                                         new ResourceNotFoundException(
@@ -223,10 +224,10 @@ public class CatalogInclusionRequestService {
                     "Para homologar o item no catalogo, informe categoria, capabilityKey, ciclo de cobranca e classificacao de dados.");
         }
 
-        if (Boolean.FALSE.equals(request.sanctioned())) {
+        if (!Boolean.TRUE.equals(request.sanctioned())) {
             throw new UnprocessableEntityException(
                     RULE_INVALID_HOMOLOGATION_DATA,
-                    "Itens homologados na triagem devem ter sanctioned=true.");
+                    "Para homologar o item na triagem, informe explicitamente sanctioned=true.");
         }
 
         CatalogLookupResponse createdItem =
