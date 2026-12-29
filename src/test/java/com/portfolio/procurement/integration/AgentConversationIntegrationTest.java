@@ -21,6 +21,7 @@ import com.portfolio.procurement.model.AgentResponseMode;
 import com.portfolio.procurement.model.IdempotencyKeyRecord;
 import com.portfolio.procurement.repository.AgentConversationRepository;
 import com.portfolio.procurement.repository.AgentMessageRepository;
+import com.portfolio.procurement.repository.AuditLogRepository;
 import com.portfolio.procurement.repository.IdempotencyKeyRepository;
 import com.portfolio.procurement.service.ConversationExpirationJob;
 import java.math.BigDecimal;
@@ -73,6 +74,7 @@ class AgentConversationIntegrationTest extends AbstractPostgresIntegrationTest {
     @Autowired private TestRestTemplate restTemplate;
     @Autowired private AgentConversationRepository conversationRepository;
     @Autowired private AgentMessageRepository messageRepository;
+    @Autowired private AuditLogRepository auditLogRepository;
     @Autowired private IdempotencyKeyRepository idempotencyKeyRepository;
     @Autowired private ConversationExpirationJob conversationExpirationJob;
     @Autowired private ChatModel chatModel;
@@ -665,5 +667,133 @@ class AgentConversationIntegrationTest extends AbstractPostgresIntegrationTest {
             assertThat(messageRepository.findByConversationIdOrderByCreatedAtAscIdAsc(convId))
                     .isEmpty();
         }
+    }
+
+    @Test
+    void shouldPaginateConversationsListDeleteOwnedBlockIdorAndPreserveAuditLogs() {
+        String alice = "alice-lgpd-" + UUID.randomUUID();
+        String bob = "bob-lgpd-" + UUID.randomUUID();
+        OffsetDateTime base = OffsetDateTime.now(ZoneOffset.UTC).minusHours(3);
+
+        UUID conv1 = UUID.randomUUID();
+        UUID conv2 = UUID.randomUUID();
+        UUID conv3 = UUID.randomUUID();
+        conversationRepository.saveAndFlush(
+                new AgentConversation(
+                        conv1,
+                        alice,
+                        "TI",
+                        AgentConversationStatus.ACTIVE,
+                        base.plusDays(30),
+                        base));
+        conversationRepository.saveAndFlush(
+                new AgentConversation(
+                        conv2,
+                        alice,
+                        "TI",
+                        AgentConversationStatus.ACTIVE,
+                        base.plusDays(30),
+                        base.plusMinutes(10)));
+        conversationRepository.saveAndFlush(
+                new AgentConversation(
+                        conv3,
+                        alice,
+                        "TI",
+                        AgentConversationStatus.EXPIRED,
+                        base.minusMinutes(5),
+                        base.plusMinutes(20)));
+
+        messageRepository.saveAndFlush(
+                new AgentMessage(
+                        conv1,
+                        "lgpd-msg-" + UUID.randomUUID(),
+                        AgentMessageRole.USER,
+                        "Mensagem da conversa 1",
+                        null,
+                        null,
+                        null,
+                        0,
+                        0,
+                        BigDecimal.ZERO,
+                        base));
+
+        // Ensure an audit_log entry exists before deletion and remains immutable afterwards
+        long auditCountBefore = auditLogRepository.count();
+        com.portfolio.procurement.model.AuditLog audit =
+                new com.portfolio.procurement.model.AuditLog(
+                        null,
+                        alice,
+                        null,
+                        "AGENT_TELEMETRY",
+                        "POLICY_CHECK",
+                        "Registro fiscal imutavel",
+                        10,
+                        5,
+                        new BigDecimal("0.000100"));
+        audit = auditLogRepository.saveAndFlush(audit);
+
+        // Paginated listing: page 0 returns 2 items, page 1 returns 1 distinct item
+        ResponseEntity<ConversationSummaryResponse[]> page0Resp =
+                restTemplate.exchange(
+                        "/api/agent/conversations?limit=2&page=0",
+                        HttpMethod.GET,
+                        new HttpEntity<>(authHeaders(alice, "TI", null)),
+                        ConversationSummaryResponse[].class);
+        assertThat(page0Resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(page0Resp.getBody()).hasSize(2);
+
+        ResponseEntity<ConversationSummaryResponse[]> page1Resp =
+                restTemplate.exchange(
+                        "/api/agent/conversations?limit=2&page=1",
+                        HttpMethod.GET,
+                        new HttpEntity<>(authHeaders(alice, "TI", null)),
+                        ConversationSummaryResponse[].class);
+        assertThat(page1Resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(page1Resp.getBody()).hasSize(1);
+        assertThat(page0Resp.getBody())
+                .extracting(ConversationSummaryResponse::conversationId)
+                .doesNotContain(page1Resp.getBody()[0].conversationId());
+
+        // Anti-IDOR: Bob cannot delete Alice's conversation (404)
+        ResponseEntity<String> bobDeleteResp =
+                restTemplate.exchange(
+                        "/api/agent/conversations/" + conv1,
+                        HttpMethod.DELETE,
+                        new HttpEntity<>(authHeaders(bob, "TI", null)),
+                        String.class);
+        assertThat(bobDeleteResp.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(conversationRepository.findById(conv1)).isPresent();
+
+        // Owner deletes active conversation -> 204, messages cascaded, audit_logs preserved
+        ResponseEntity<Void> aliceDeleteResp =
+                restTemplate.exchange(
+                        "/api/agent/conversations/" + conv1,
+                        HttpMethod.DELETE,
+                        new HttpEntity<>(authHeaders(alice, "TI", null)),
+                        Void.class);
+        assertThat(aliceDeleteResp.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+        assertThat(conversationRepository.findById(conv1)).isEmpty();
+        assertThat(messageRepository.findByConversationIdOrderByCreatedAtAscIdAsc(conv1)).isEmpty();
+        assertThat(auditLogRepository.findById(audit.getId())).isPresent();
+        assertThat(auditLogRepository.count()).isGreaterThanOrEqualTo(auditCountBefore + 1);
+
+        // Subsequent GET returns 404
+        ResponseEntity<String> getAfterDeleteResp =
+                restTemplate.exchange(
+                        "/api/agent/conversations/" + conv1,
+                        HttpMethod.GET,
+                        new HttpEntity<>(authHeaders(alice, "TI", null)),
+                        String.class);
+        assertThat(getAfterDeleteResp.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+
+        // Owner can also voluntarily delete an expired conversation
+        ResponseEntity<Void> aliceDeleteExpiredResp =
+                restTemplate.exchange(
+                        "/api/agent/conversations/" + conv3,
+                        HttpMethod.DELETE,
+                        new HttpEntity<>(authHeaders(alice, "TI", null)),
+                        Void.class);
+        assertThat(aliceDeleteExpiredResp.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+        assertThat(conversationRepository.findById(conv3)).isEmpty();
     }
 }

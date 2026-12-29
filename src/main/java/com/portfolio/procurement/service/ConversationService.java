@@ -305,13 +305,45 @@ public class ConversationService {
 
     @Transactional(readOnly = true)
     public List<ConversationSummaryResponse> listConversations(String ownerSub, int limit) {
+        return listConversations(ownerSub, limit, 0);
+    }
+
+    @Transactional(readOnly = true)
+    public List<ConversationSummaryResponse> listConversations(
+            String ownerSub, int limit, int page) {
         int safeLimit = clampListLimit(limit);
+        int safePage = Math.max(page, 0);
         return conversationRepository
                 .findByOwnerSubNormalizedOrderByUpdatedAtDesc(
-                        ownerSub != null ? ownerSub.trim() : "", PageRequest.of(0, safeLimit))
+                        ownerSub != null ? ownerSub.trim() : "",
+                        PageRequest.of(safePage, safeLimit))
                 .stream()
                 .map(ConversationSummaryResponse::from)
                 .toList();
+    }
+
+    @Transactional
+    public void deleteConversation(UUID conversationId, String ownerSub) {
+        AgentConversation conversation =
+                requireOwnedConversationForUpdate(conversationId, ownerSub);
+        String deleteToken = "DELETE:" + UUID.randomUUID();
+        String existingLock = activeTurnLocks.putIfAbsent(conversationId, deleteToken);
+        if (existingLock != null) {
+            throw new ConflictException(
+                    "Ja existe um turno em andamento para esta conversa ("
+                            + RULE_CONVERSATION_TURN_IN_PROGRESS
+                            + ")",
+                    RULE_CONVERSATION_TURN_IN_PROGRESS);
+        }
+        try {
+            conversationRepository.delete(conversation);
+            conversationRepository.flush();
+            log.info(
+                    "Conversation deleted by owner conversationId={}",
+                    sanitizeForLog(String.valueOf(conversationId)));
+        } finally {
+            activeTurnLocks.remove(conversationId, deleteToken);
+        }
     }
 
     @Transactional(readOnly = true)
