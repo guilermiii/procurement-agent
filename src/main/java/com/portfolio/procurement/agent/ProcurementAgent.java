@@ -857,10 +857,7 @@ public final class ProcurementAgent {
                                 .matches("(?s).*\\b(STATUS|DECIS[AÃ]O)\\b\\W*REJECTED\\b.*");
         OrderStatus fallbackStatus =
                 explicitReject ? OrderStatus.REJECTED : OrderStatus.NEEDS_CLARIFICATION;
-        boolean uncatalogedNotFound =
-                !explicitReject
-                        && turnCollector.isUncatalogedItemNotFound()
-                        && turnCollector.catalogOptions().isEmpty();
+        boolean uncatalogedNotFound = !explicitReject && turnCollector.isUncatalogedItemNotFound();
         String fallbackRule =
                 explicitReject
                         ? "AGENT_REJECTED"
@@ -1437,12 +1434,21 @@ public final class ProcurementAgent {
                         || !response.orderSummaries().isEmpty()
                         || !response.budgetSummaries().isEmpty()
                         || response.confirmationPreview() != null
-                        || response.beneficiaryTeam() != null;
+                        || response.beneficiaryTeam() != null
+                        || response.status() != null
+                        || (response.ruleTriggered() != null
+                                && !response.ruleTriggered().isBlank());
         if (!hasCards) {
             return null;
         }
         try {
             Map<String, Object> payload = new LinkedHashMap<>();
+            if (response.status() != null) {
+                payload.put("status", response.status().name());
+            }
+            if (response.ruleTriggered() != null && !response.ruleTriggered().isBlank()) {
+                payload.put("ruleTriggered", response.ruleTriggered());
+            }
             if (response.beneficiaryTeam() != null) {
                 payload.put("beneficiaryTeam", response.beneficiaryTeam());
             }

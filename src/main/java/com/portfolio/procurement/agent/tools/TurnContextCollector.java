@@ -57,6 +57,10 @@ public final class TurnContextCollector {
         this.uncatalogedItemNotFound = true;
     }
 
+    public synchronized void markCatalogSearchMatched() {
+        this.uncatalogedItemNotFound = false;
+    }
+
     public synchronized boolean isUncatalogedItemNotFound() {
         return uncatalogedItemNotFound;
     }
