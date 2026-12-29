@@ -52,6 +52,14 @@ procurement:
     max-history-messages: ${CONVERSATION_MAX_HISTORY:10}
     sweep-interval: ${CONVERSATION_SWEEP_INTERVAL:PT1H}
     batch-size: ${CONVERSATION_CLEANUP_BATCH_SIZE:100}
+  embeddings:
+    enabled: ${CATALOG_EMBEDDINGS_ENABLED:false}
+    model: ${CATALOG_EMBEDDINGS_MODEL:text-embedding-3-small}
+    dimensions: ${CATALOG_EMBEDDINGS_DIMENSIONS:1536}
+    batch-size: ${CATALOG_EMBEDDINGS_BATCH_SIZE:50}
+    base-url: ${CATALOG_EMBEDDINGS_BASE_URL:https://api.openai.com}
+    api-key: ${CATALOG_EMBEDDINGS_API_KEY:}
+    endpoint-path: ${CATALOG_EMBEDDINGS_ENDPOINT_PATH:/v1/embeddings}
 
 management:
   endpoints:
