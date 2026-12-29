@@ -54,11 +54,12 @@ O requisito **RF-09** do [PRD conversacional](../prd/conversational-agent.md) pr
 4. **Protocolo de eventos estruturados (JSON por evento):**
    - `event: step` (`AgentStepEvent`): `{ step, label, status, timestamp, traceId, spanId }` — rótulos estáticos/determinísticos (ex.: `VALIDATING_IDEMPOTENCY`, `REPLAYING_RESPONSE`, `LOADING_HISTORY`, `CLASSIFYING_INTENT`, `CHECKING_SCOPE`, `EXECUTING_AGENT`, `SEARCHING_CATALOG`, `CHECKING_INVENTORY`, `CHECKING_BUDGET`, `CHECKING_ORDERS`, `SUBMITTING_ORDER`, `PREPARING_PREVIEW`, `COMPLETED`). **Nunca** inclui prompts, mensagens do usuário, valores monetários, tokens JWT ou segredos.
    - `event: result` (`AgentOrderResponse`): payload final idêntico ao de `POST /api/agent/orders`, emitido uma única vez antes de `complete()`.
-   - `event: error` (`AgentStreamErrorEvent`): `{ status, error, message, timestamp, traceId, spanId }` — mapeado para códigos seguros (`400`/`404`/`409`/`422`/`500`) sem stack traces nem detalhes internos.
-5. **Execução assíncrona com propagação de tracing e cleanup seguro:**
+   - `event: error` (`AgentStreamErrorEvent`): `{ status, error, message, ruleTriggered, timestamp, traceId, spanId }` — mapeado para códigos seguros (`400`/`403`/`404`/`409`/`422`/`500`/`503`/`504`) sem stack traces nem detalhes internos.
+5. **Execução assíncrona com propagação de tracing, limite de concorrência e cleanup seguro:**
    - Capturar `traceId` e `spanId` do MDC na thread da requisição HTTP e propagá-los para a thread virtual que executa o turno (com restauração/limpeza em `finally`).
-   - Configurar timeout explícito via `procurement.agent.stream-timeout` (padrão `PT60S`) e cabeçalhos `Cache-Control: no-cache` e `X-Accel-Buffering: no`.
-   - Controlar ciclo de vida com estado atômico (`closed`) nos callbacks `onCompletion`, `onTimeout` e `onError` para evitar escrita após abort/disconnect do cliente.
+   - Limitar concorrência via `Semaphore` (`procurement.agent.stream-max-concurrent`, padrão `32`), respondendo `503 STREAM_CAPACITY_EXCEEDED` sem abrir novas threads quando esgotado.
+   - Configurar timeout explícito via `procurement.agent.stream-timeout` (padrão `PT60S`), emitir `504 GATEWAY_TIMEOUT` em `onTimeout`, interromper a virtual thread trabalhadora em cancelamento/timeout e liberar a permissão exatamente uma vez no `finally`.
+   - `SecurityConfig` libera explicitamente `DispatcherType.ASYNC` e `DispatcherType.ERROR` (preservando autenticação na requisição inicial) e `writeProblemDetail` protege com `response.isCommitted()`.
 6. **Preservação integral de idempotência:**
    - O stream delega ao mesmo fluxo `ProcurementAgent.handleRequest(...)`, garantindo hash idempotente, replay sem custo de LLM e lock de conversa (`409 Conflict` em concorrência).
 
