@@ -19,9 +19,28 @@
   "linter": {
     "enabled": true,
     "rules": {
-      "preset": "recommended"
+      "preset": "recommended",
+      "performance": {
+        "useTopLevelRegex": "error",
+        "noAccumulatingSpread": "error",
+        "noDelete": "warn",
+        "noBarrelFile": "warn",
+        "noReExportAll": "warn"
+      }
     }
   },
+  "overrides": [
+    {
+      "includes": ["e2e/tests/**/*.js"],
+      "linter": {
+        "rules": {
+          "performance": {
+            "useTopLevelRegex": "warn"
+          }
+        }
+      }
+    }
+  ],
   "javascript": {
     "formatter": {
       "quoteStyle": "double",

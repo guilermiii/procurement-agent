@@ -140,14 +140,16 @@ function closeSessionDialog() {
   }
 }
 
+const LEADING_HASH_RE = /^#/;
+
 const currentHashView = () => {
-  const raw = location.hash.replace(/^#/, "").trim();
+  const raw = location.hash.replace(LEADING_HASH_RE, "").trim();
   const base = raw.split("?")[0].split("/")[0];
   return base || "orders";
 };
 
 const currentHashQuery = () => {
-  const raw = location.hash.replace(/^#/, "").trim();
+  const raw = location.hash.replace(LEADING_HASH_RE, "").trim();
   const qIdx = raw.indexOf("?");
   return qIdx >= 0 ? new URLSearchParams(raw.slice(qIdx + 1)) : new URLSearchParams();
 };
