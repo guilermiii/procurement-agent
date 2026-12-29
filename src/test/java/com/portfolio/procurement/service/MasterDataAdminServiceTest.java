@@ -3,6 +3,10 @@ package com.portfolio.procurement.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.portfolio.procurement.dto.CatalogLookupResponse;
@@ -36,6 +40,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @ExtendWith(MockitoExtension.class)
 class MasterDataAdminServiceTest {
@@ -45,20 +51,22 @@ class MasterDataAdminServiceTest {
     @Mock private QuoteRepository quoteRepository;
     @Mock private CatalogEmbeddingIndexService embeddingIndexService;
 
+    private CatalogLookupService lookupService;
     private MasterDataAdminService service;
 
     @BeforeEach
     void setUp() {
         Clock fixedClock = Clock.fixed(Instant.parse("2026-12-28T12:00:00Z"), ZoneOffset.UTC);
         PolicyService policyService = new PolicyService();
-        CatalogLookupService lookupService =
-                new CatalogLookupService(
-                        catalogItemRepository,
-                        supplierRepository,
-                        quoteRepository,
-                        null,
-                        policyService,
-                        fixedClock);
+        lookupService =
+                spy(
+                        new CatalogLookupService(
+                                catalogItemRepository,
+                                supplierRepository,
+                                quoteRepository,
+                                null,
+                                policyService,
+                                fixedClock));
         service =
                 new MasterDataAdminService(
                         supplierRepository,
@@ -370,6 +378,72 @@ class MasterDataAdminServiceTest {
         assertThat(quotes).hasSize(1);
         assertThat(quotes.getFirst().annualTcv()).isEqualByComparingTo("1200.00");
         assertThat(quotes.getFirst().infosecEligible()).isTrue();
+    }
+
+    @Test
+    void createCatalogItemInvalidatesImmediatelyWhenNoTransactionSynchronizationIsActive()
+            throws Exception {
+        CreateCatalogItemRequest req =
+                new CreateCatalogItemRequest(
+                        "Miro Enterprise",
+                        ItemCategory.SAAS,
+                        "whiteboard",
+                        BillingCycle.MONTHLY,
+                        DataClassification.INTERNAL,
+                        true);
+        when(catalogItemRepository.findByNormalizedItemName("Miro Enterprise"))
+                .thenReturn(Optional.empty());
+        when(catalogItemRepository.save(any(CatalogItem.class)))
+                .thenAnswer(inv -> withId(inv.getArgument(0), 33L));
+
+        service.createCatalogItem(req, "admin");
+
+        verify(lookupService, times(1)).invalidateCatalogCache();
+    }
+
+    @Test
+    void createCatalogItemDefersCacheInvalidationUntilAfterCommitAndSkipsOnRollback()
+            throws Exception {
+        CreateCatalogItemRequest req =
+                new CreateCatalogItemRequest(
+                        "Notion Business",
+                        ItemCategory.SAAS,
+                        "docs",
+                        BillingCycle.MONTHLY,
+                        DataClassification.INTERNAL,
+                        true);
+        when(catalogItemRepository.findByNormalizedItemName("Notion Business"))
+                .thenReturn(Optional.empty());
+        when(catalogItemRepository.save(any(CatalogItem.class)))
+                .thenAnswer(inv -> withId(inv.getArgument(0), 34L));
+
+        // 1) Commit path: only invalidate in afterCommit()
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.createCatalogItem(req, "admin");
+            verify(lookupService, never()).invalidateCatalogCache();
+
+            for (TransactionSynchronization sync :
+                    TransactionSynchronizationManager.getSynchronizations()) {
+                sync.afterCommit();
+            }
+            verify(lookupService, times(1)).invalidateCatalogCache();
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+
+        // 2) Rollback path: never invalidate
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.createCatalogItem(req, "admin");
+            for (TransactionSynchronization sync :
+                    TransactionSynchronizationManager.getSynchronizations()) {
+                sync.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
+            }
+            verify(lookupService, times(1)).invalidateCatalogCache();
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
     }
 
     private static <T> T withId(T entity, Long id) throws Exception {

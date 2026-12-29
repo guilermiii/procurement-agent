@@ -1,6 +1,9 @@
 package com.portfolio.procurement.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.portfolio.procurement.dto.CatalogLookupResponse;
@@ -26,6 +29,15 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -110,8 +122,10 @@ class CatalogLookupServiceTest {
         when(catalogItemRepository.findAll()).thenReturn(List.of(trello, notebook, mouse));
         when(quoteRepository.findAllBySupplierStatus(SupplierStatus.ACTIVE))
                 .thenReturn(List.of(qExpensive, qCheap));
-        when(inventoryRepository.findAll())
-                .thenReturn(List.of(inv1, inv2, mismatched, sharedSaasPool));
+        when(inventoryRepository
+                        .findByCatalogItemIdInAndInventoryTypeAndAvailableQuantityGreaterThan(
+                                Set.of(10L, 2L), InventoryType.HARDWARE_STOCK, 0))
+                .thenReturn(List.of(inv1, inv2));
 
         List<CatalogLookupResponse> result = service.listCatalog(null);
 
@@ -178,9 +192,12 @@ class CatalogLookupServiceTest {
                 new Quote(compliant, crm, "CRM Corporativo", new BigDecimal("120.00"), 2);
 
         when(catalogItemRepository.findAll()).thenReturn(List.of(crm));
-        when(quoteRepository.findAllBySupplierStatus(SupplierStatus.ACTIVE))
+        when(quoteRepository.findByCatalogItemIdAndSupplierStatus(50L, SupplierStatus.ACTIVE))
                 .thenReturn(List.of(qUncert, qNoDpa, qCompliant));
-        when(inventoryRepository.findAll()).thenReturn(List.of());
+        when(inventoryRepository
+                        .findByCapabilityKeyInAndInventoryTypeAndAvailableQuantityGreaterThan(
+                                Set.of("crm"), InventoryType.SAAS_LICENSE_POOL, 0))
+                .thenReturn(List.of());
 
         List<CatalogLookupResponse> catalog = service.listCatalog(null);
         assertThat(catalog).hasSize(1);
@@ -214,12 +231,13 @@ class CatalogLookupServiceTest {
                         20L, "compute", InventoryType.SAAS_LICENSE_POOL, 6, "ignored");
 
         when(catalogItemRepository.findAll()).thenReturn(List.of(cloud));
-        when(quoteRepository.findAllBySupplierStatus(SupplierStatus.ACTIVE)).thenReturn(List.of());
-        when(inventoryRepository.findAll()).thenReturn(List.of(wrongCloudStock, wrongCloudPool));
+        when(quoteRepository.findByCatalogItemIdAndSupplierStatus(20L, SupplierStatus.ACTIVE))
+                .thenReturn(List.of());
 
         List<CatalogLookupResponse> result = service.listCatalog(null);
         assertThat(result).hasSize(1);
         assertThat(result.getFirst().availableInternalQuantity()).isZero();
+        verify(inventoryRepository, never()).findAll();
     }
 
     @Test
@@ -246,8 +264,18 @@ class CatalogLookupServiceTest {
                         2L);
 
         when(catalogItemRepository.findAll()).thenReturn(List.of(notebook, jira));
-        when(quoteRepository.findAllBySupplierStatus(SupplierStatus.ACTIVE)).thenReturn(List.of());
-        when(inventoryRepository.findAll()).thenReturn(List.of());
+        when(quoteRepository.findByCatalogItemIdAndSupplierStatus(1L, SupplierStatus.ACTIVE))
+                .thenReturn(List.of());
+        when(quoteRepository.findByCatalogItemIdAndSupplierStatus(2L, SupplierStatus.ACTIVE))
+                .thenReturn(List.of());
+        when(inventoryRepository
+                        .findByCatalogItemIdInAndInventoryTypeAndAvailableQuantityGreaterThan(
+                                Set.of(1L), InventoryType.HARDWARE_STOCK, 0))
+                .thenReturn(List.of());
+        when(inventoryRepository
+                        .findByCapabilityKeyInAndInventoryTypeAndAvailableQuantityGreaterThan(
+                                Set.of("project-tracking"), InventoryType.SAAS_LICENSE_POOL, 0))
+                .thenReturn(List.of());
 
         List<CatalogLookupResponse> byName = service.listCatalog("  DELL ");
         assertThat(byName)
@@ -326,7 +354,18 @@ class CatalogLookupServiceTest {
         when(catalogItemRepository.findAll())
                 .thenReturn(List.of(monitor, dock, notebook, mouse, jira, licenca));
         when(quoteRepository.findAllBySupplierStatus(SupplierStatus.ACTIVE)).thenReturn(List.of());
-        when(inventoryRepository.findAll()).thenReturn(List.of());
+        when(inventoryRepository
+                        .findByCatalogItemIdInAndInventoryTypeAndAvailableQuantityGreaterThan(
+                                Mockito.anyCollection(),
+                                Mockito.eq(InventoryType.HARDWARE_STOCK),
+                                Mockito.eq(0)))
+                .thenReturn(List.of());
+        when(inventoryRepository
+                        .findByCapabilityKeyInAndInventoryTypeAndAvailableQuantityGreaterThan(
+                                Mockito.anyCollection(),
+                                Mockito.eq(InventoryType.SAAS_LICENSE_POOL),
+                                Mockito.eq(0)))
+                .thenReturn(List.of());
 
         assertThat(service.searchCatalogFlexible("monitores", 5))
                 .extracting(CatalogLookupResponse::itemName)
@@ -389,7 +428,12 @@ class CatalogLookupServiceTest {
 
         when(catalogItemRepository.findAll()).thenReturn(items);
         when(quoteRepository.findAllBySupplierStatus(SupplierStatus.ACTIVE)).thenReturn(List.of());
-        when(inventoryRepository.findAll()).thenReturn(List.of());
+        when(inventoryRepository
+                        .findByCatalogItemIdInAndInventoryTypeAndAvailableQuantityGreaterThan(
+                                Mockito.anyCollection(),
+                                Mockito.eq(InventoryType.HARDWARE_STOCK),
+                                Mockito.eq(0)))
+                .thenReturn(List.of());
 
         assertThat(service.listCatalog(null)).hasSize(12);
         assertThat(service.searchCatalogFlexible(null, 0)).hasSize(5);
@@ -464,7 +508,12 @@ class CatalogLookupServiceTest {
         when(catalogItemRepository.findAll())
                 .thenReturn(List.of(unsanctioned, zSaas, jira, crm, slack, hardware));
         when(quoteRepository.findAllBySupplierStatus(SupplierStatus.ACTIVE)).thenReturn(List.of());
-        when(inventoryRepository.findAll()).thenReturn(List.of());
+        when(inventoryRepository
+                        .findByCapabilityKeyInAndInventoryTypeAndAvailableQuantityGreaterThan(
+                                Set.of("crm", "project_management", "chat"),
+                                InventoryType.SAAS_LICENSE_POOL,
+                                0))
+                .thenReturn(List.of());
 
         assertThat(service.findSanctionedByCategory(ItemCategory.SAAS, 3))
                 .extracting(CatalogLookupResponse::itemName)
@@ -497,6 +546,8 @@ class CatalogLookupServiceTest {
                         3L);
 
         when(supplierRepository.findAll()).thenReturn(List.of(validActive, blocked, expiredActive));
+        when(supplierRepository.findByStatus(SupplierStatus.ACTIVE))
+                .thenReturn(List.of(validActive, expiredActive));
         when(quoteRepository.countQuotesGroupedBySupplier())
                 .thenReturn(List.of(new Object[] {1L, 4L}, new Object[] {2L, 1L}));
 
@@ -516,6 +567,7 @@ class CatalogLookupServiceTest {
         assertThat(onlyActive)
                 .extracting(SupplierLookupResponse::name)
                 .containsExactly("Alpha Cloud", "Zebra Tech");
+        verify(supplierRepository).findByStatus(SupplierStatus.ACTIVE);
 
         List<SupplierLookupResponse> searched = service.listSuppliers("zebra", null);
         assertThat(searched).extracting(SupplierLookupResponse::name).containsExactly("Zebra Tech");
@@ -562,8 +614,12 @@ class CatalogLookupServiceTest {
                         vectorService);
 
         when(catalogItemRepository.findAll()).thenReturn(List.of(monitor, notebook));
-        when(quoteRepository.findAllBySupplierStatus(SupplierStatus.ACTIVE)).thenReturn(List.of());
-        when(inventoryRepository.findAll()).thenReturn(List.of());
+        when(quoteRepository.findByCatalogItemIdAndSupplierStatus(1L, SupplierStatus.ACTIVE))
+                .thenReturn(List.of());
+        when(inventoryRepository
+                        .findByCatalogItemIdInAndInventoryTypeAndAvailableQuantityGreaterThan(
+                                Set.of(1L), InventoryType.HARDWARE_STOCK, 0))
+                .thenReturn(List.of());
 
         List<CatalogLookupService.ScoredCatalogMatch> results =
                 hybridService.searchCatalogScored("tela grande para edicao", 5);
@@ -629,7 +685,10 @@ class CatalogLookupServiceTest {
 
         when(catalogItemRepository.findAll()).thenReturn(List.of(alpha, beta, exact));
         when(quoteRepository.findAllBySupplierStatus(SupplierStatus.ACTIVE)).thenReturn(List.of());
-        when(inventoryRepository.findAll()).thenReturn(List.of());
+        when(inventoryRepository
+                        .findByCatalogItemIdInAndInventoryTypeAndAvailableQuantityGreaterThan(
+                                Set.of(1L, 2L, 3L), InventoryType.HARDWARE_STOCK, 0))
+                .thenReturn(List.of());
 
         List<CatalogLookupService.ScoredCatalogMatch> results =
                 hybridService.searchCatalogScored("adaptador", 5);
@@ -665,6 +724,283 @@ class CatalogLookupServiceTest {
                 .isEqualTo(CatalogLookupService.SCORE_PARTIAL_ITEM_NAME);
         assertThat(CatalogLookupService.combineHybridScore(0, 2.5))
                 .isEqualTo(CatalogLookupService.MAX_VECTOR_ONLY_SCORE);
+    }
+
+    @Test
+    void lookupByItemIdUsesTargetedQueriesWithoutFindAll() throws Exception {
+        CatalogItem notebook =
+                withId(
+                        new CatalogItem(
+                                "Notebook Dell",
+                                ItemCategory.HARDWARE,
+                                "laptop",
+                                BillingCycle.ONE_TIME,
+                                DataClassification.INTERNAL,
+                                true),
+                        10L);
+        CatalogItem jira =
+                withId(
+                        new CatalogItem(
+                                "Jira Software",
+                                ItemCategory.SAAS,
+                                "project_management",
+                                BillingCycle.MONTHLY,
+                                DataClassification.CONFIDENTIAL,
+                                true),
+                        20L);
+        Supplier dell = withId(new Supplier("Dell", SupplierStatus.ACTIVE), 1L);
+        Quote q = new Quote(dell, notebook, "Notebook Dell", new BigDecimal("3500.00"), 4);
+        InternalInventory hw =
+                new InternalInventory(10L, "laptop", InventoryType.HARDWARE_STOCK, 3, "almox-a");
+        InternalInventory pool =
+                new InternalInventory(
+                        20L, "project_management", InventoryType.SAAS_LICENSE_POOL, 6, "pool-a");
+
+        when(catalogItemRepository.findById(10L)).thenReturn(Optional.of(notebook));
+        when(quoteRepository.findByCatalogItemIdAndSupplierStatus(10L, SupplierStatus.ACTIVE))
+                .thenReturn(List.of(q));
+        when(inventoryRepository.findByCatalogItemIdAndInventoryTypeAndAvailableQuantityGreaterThan(
+                        10L, InventoryType.HARDWARE_STOCK, 0))
+                .thenReturn(List.of(hw));
+
+        when(catalogItemRepository.findById(20L)).thenReturn(Optional.of(jira));
+        when(quoteRepository.findByCatalogItemIdAndSupplierStatus(20L, SupplierStatus.ACTIVE))
+                .thenReturn(List.of());
+        when(inventoryRepository.findByCapabilityKeyAndInventoryTypeAndAvailableQuantityGreaterThan(
+                        "project_management", InventoryType.SAAS_LICENSE_POOL, 0))
+                .thenReturn(List.of(pool));
+
+        assertThat(service.lookupByItemId(null)).isEmpty();
+        Optional<CatalogLookupResponse> hwResp = service.lookupByItemId(10L);
+        assertThat(hwResp).isPresent();
+        assertThat(hwResp.get().referenceUnitPrice()).isEqualByComparingTo("3500.00");
+        assertThat(hwResp.get().activeQuotesCount()).isEqualTo(1L);
+        assertThat(hwResp.get().availableInternalQuantity()).isEqualTo(3);
+
+        Optional<CatalogLookupResponse> saasResp = service.lookupByItemId(20L);
+        assertThat(saasResp).isPresent();
+        assertThat(saasResp.get().availableInternalQuantity()).isEqualTo(6);
+
+        verify(catalogItemRepository, never()).findAll();
+        verify(quoteRepository, never()).findAllBySupplierStatus(SupplierStatus.ACTIVE);
+        verify(inventoryRepository, never()).findAll();
+    }
+
+    @Test
+    void catalogSnapshotCachesOnlyMetadataAndReflectsInfosecExpiryAtUtcMidnight() throws Exception {
+        AtomicReference<Instant> nowRef =
+                new AtomicReference<>(Instant.parse("2026-12-28T23:59:59Z"));
+        Clock mutableClock =
+                new Clock() {
+                    @Override
+                    public ZoneOffset getZone() {
+                        return ZoneOffset.UTC;
+                    }
+
+                    @Override
+                    public Clock withZone(java.time.ZoneId zone) {
+                        return this;
+                    }
+
+                    @Override
+                    public Instant instant() {
+                        return nowRef.get();
+                    }
+                };
+        CatalogLookupService svc =
+                new CatalogLookupService(
+                        catalogItemRepository,
+                        supplierRepository,
+                        quoteRepository,
+                        inventoryRepository,
+                        new PolicyService(),
+                        mutableClock);
+
+        CatalogItem crm =
+                withId(
+                        new CatalogItem(
+                                "CRM Corporativo",
+                                ItemCategory.SAAS,
+                                "crm",
+                                BillingCycle.MONTHLY,
+                                DataClassification.CONFIDENTIAL,
+                                true),
+                        50L);
+        Supplier expiringToday =
+                withId(
+                        new Supplier(
+                                "Vendor Expiring",
+                                SupplierStatus.ACTIVE,
+                                true,
+                                LocalDate.of(2026, 12, 28),
+                                true),
+                        1L);
+        Quote q = new Quote(expiringToday, crm, "CRM Corporativo", new BigDecimal("200.00"), 2);
+
+        when(catalogItemRepository.findAll()).thenReturn(List.of(crm));
+        when(quoteRepository.findByCatalogItemIdAndSupplierStatus(50L, SupplierStatus.ACTIVE))
+                .thenReturn(List.of(q));
+        when(inventoryRepository
+                        .findByCapabilityKeyInAndInventoryTypeAndAvailableQuantityGreaterThan(
+                                Set.of("crm"), InventoryType.SAAS_LICENSE_POOL, 0))
+                .thenReturn(List.of());
+
+        // Before UTC midnight: compliant reference price present
+        List<CatalogLookupResponse> beforeMidnight = svc.listCatalog(null);
+        assertThat(beforeMidnight.getFirst().referenceUnitPrice()).isEqualByComparingTo("200.00");
+
+        // Advance 2 seconds into 2026-12-29T00:00:01Z (well within 60s metadata TTL!)
+        nowRef.set(Instant.parse("2026-12-29T00:00:01Z"));
+        List<CatalogLookupResponse> afterMidnight = svc.listCatalog(null);
+        assertThat(afterMidnight.getFirst().referenceUnitPrice()).isNull();
+        assertThat(afterMidnight.getFirst().activeQuotesCount()).isEqualTo(1L);
+
+        // CatalogItem metadata was reused from snapshot (single findAll call)
+        verify(catalogItemRepository, times(1)).findAll();
+    }
+
+    @Test
+    void catalogSnapshotInvalidatesAndExpiresAfterTtl() throws Exception {
+        AtomicReference<Instant> nowRef =
+                new AtomicReference<>(Instant.parse("2026-12-28T12:00:00Z"));
+        Clock mutableClock =
+                new Clock() {
+                    @Override
+                    public ZoneOffset getZone() {
+                        return ZoneOffset.UTC;
+                    }
+
+                    @Override
+                    public Clock withZone(java.time.ZoneId zone) {
+                        return this;
+                    }
+
+                    @Override
+                    public Instant instant() {
+                        return nowRef.get();
+                    }
+                };
+        CatalogLookupService svc =
+                new CatalogLookupService(
+                        catalogItemRepository,
+                        supplierRepository,
+                        quoteRepository,
+                        inventoryRepository,
+                        new PolicyService(),
+                        mutableClock);
+
+        CatalogItem item1 =
+                withId(
+                        new CatalogItem(
+                                "Monitor 27",
+                                ItemCategory.HARDWARE,
+                                "display",
+                                BillingCycle.ONE_TIME,
+                                DataClassification.INTERNAL,
+                                true),
+                        1L);
+        CatalogItem item2 =
+                withId(
+                        new CatalogItem(
+                                "Webcam 4K",
+                                ItemCategory.PERIPHERAL,
+                                "webcam",
+                                BillingCycle.ONE_TIME,
+                                DataClassification.INTERNAL,
+                                true),
+                        2L);
+
+        when(catalogItemRepository.findAll())
+                .thenReturn(List.of(item1))
+                .thenReturn(List.of(item1, item2))
+                .thenReturn(List.of(item1, item2));
+        when(quoteRepository.findAllBySupplierStatus(SupplierStatus.ACTIVE)).thenReturn(List.of());
+        when(inventoryRepository
+                        .findByCatalogItemIdInAndInventoryTypeAndAvailableQuantityGreaterThan(
+                                Mockito.anyCollection(),
+                                Mockito.eq(InventoryType.HARDWARE_STOCK),
+                                Mockito.eq(0)))
+                .thenReturn(List.of());
+
+        assertThat(svc.listCatalog(null)).hasSize(1);
+        assertThat(svc.listCatalog(null)).hasSize(1);
+        verify(catalogItemRepository, times(1)).findAll();
+
+        svc.invalidateCatalogCache();
+        assertThat(svc.listCatalog(null)).hasSize(2);
+        verify(catalogItemRepository, times(2)).findAll();
+
+        nowRef.set(Instant.parse("2026-12-28T12:01:01Z"));
+        assertThat(svc.listCatalog(null)).hasSize(2);
+        verify(catalogItemRepository, times(3)).findAll();
+    }
+
+    @Test
+    void catalogSnapshotPreventsLostInvalidationDuringConcurrentReload() throws Exception {
+        CatalogItem staleItem =
+                withId(
+                        new CatalogItem(
+                                "Item Antigo",
+                                ItemCategory.HARDWARE,
+                                "old_cap",
+                                BillingCycle.ONE_TIME,
+                                DataClassification.INTERNAL,
+                                true),
+                        1L);
+        CatalogItem freshItem =
+                withId(
+                        new CatalogItem(
+                                "Item Novo Commitado",
+                                ItemCategory.HARDWARE,
+                                "new_cap",
+                                BillingCycle.ONE_TIME,
+                                DataClassification.INTERNAL,
+                                true),
+                        2L);
+
+        CountDownLatch readerEnteredFindAll = new CountDownLatch(1);
+        CountDownLatch allowReaderToFinish = new CountDownLatch(1);
+        AtomicInteger findAllCalls = new AtomicInteger(0);
+
+        when(catalogItemRepository.findAll())
+                .thenAnswer(
+                        inv -> {
+                            int call = findAllCalls.incrementAndGet();
+                            if (call == 1) {
+                                readerEnteredFindAll.countDown();
+                                allowReaderToFinish.await(5, TimeUnit.SECONDS);
+                                return List.of(staleItem);
+                            }
+                            return List.of(staleItem, freshItem);
+                        });
+        when(quoteRepository.findAllBySupplierStatus(SupplierStatus.ACTIVE)).thenReturn(List.of());
+        when(inventoryRepository
+                        .findByCatalogItemIdInAndInventoryTypeAndAvailableQuantityGreaterThan(
+                                Mockito.anyCollection(),
+                                Mockito.eq(InventoryType.HARDWARE_STOCK),
+                                Mockito.eq(0)))
+                .thenReturn(List.of());
+
+        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+            Future<List<CatalogLookupResponse>> firstRead =
+                    executor.submit(() -> service.listCatalog(null));
+
+            assertThat(readerEnteredFindAll.await(5, TimeUnit.SECONDS)).isTrue();
+            // Writer commits and invalidates while reader #1 is still in-flight with stale data
+            service.invalidateCatalogCache();
+            allowReaderToFinish.countDown();
+
+            assertThat(firstRead.get(5, TimeUnit.SECONDS))
+                    .extracting(CatalogLookupResponse::itemName)
+                    .containsExactly("Item Antigo");
+        }
+
+        // Next read MUST NOT see stale snapshot published by reader #1
+        List<CatalogLookupResponse> subsequentRead = service.listCatalog(null);
+        assertThat(subsequentRead)
+                .extracting(CatalogLookupResponse::itemName)
+                .containsExactly("Item Antigo", "Item Novo Commitado");
+        verify(catalogItemRepository, times(2)).findAll();
     }
 
     private static <T> T withId(T entity, Long id) throws Exception {
