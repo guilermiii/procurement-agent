@@ -22,6 +22,11 @@ public class JwtClaimExtractor {
 
     public static final String ROLE_IT_MANAGER = "ROLE_IT_MANAGER";
     public static final String ROLE_IT_DIRECTOR = "ROLE_IT_DIRECTOR";
+    public static final String ROLE_ADMIN = "ROLE_ADMIN";
+    public static final String ROLE_OPS = "ROLE_OPS";
+
+    private static final Set<String> PRIVILEGED_READ_ROLES =
+            Set.of(ROLE_IT_MANAGER, ROLE_IT_DIRECTOR, ROLE_ADMIN, ROLE_OPS);
 
     public String extractSubject(Jwt jwt) {
         String subject = jwt != null ? jwt.getSubject() : null;
@@ -48,6 +53,22 @@ public class JwtClaimExtractor {
         addClaimAsRoles(jwt.getClaim(CLAIM_SCOPE), authorities);
         addClaimAsRoles(jwt.getClaim(CLAIM_SCP), authorities);
         return authorities;
+    }
+
+    public boolean hasPrivilegedReadAccess(JwtAuthenticationToken authentication) {
+        if (authentication == null) {
+            return false;
+        }
+        return hasPrivilegedReadAccess(authentication.getAuthorities());
+    }
+
+    public boolean hasPrivilegedReadAccess(Collection<? extends GrantedAuthority> authorities) {
+        if (authorities == null || authorities.isEmpty()) {
+            return false;
+        }
+        return authorities.stream()
+                .map(GrantedAuthority::getAuthority)
+                .anyMatch(PRIVILEGED_READ_ROLES::contains);
     }
 
     public ApproverRole extractApproverRole(JwtAuthenticationToken authentication) {

@@ -1158,7 +1158,19 @@ public class OrderService {
     }
 
     @Transactional(readOnly = true)
+    public PurchaseOrder findByIdForRequester(Long id, String requester) {
+        return orderRepository
+                .findByIdAndRequesterNormalized(id, requester)
+                .orElseThrow(() -> new ResourceNotFoundException("Pedido nao encontrado: " + id));
+    }
+
+    @Transactional(readOnly = true)
     public List<PurchaseOrder> findAll() {
         return orderRepository.findAll(Sort.by(Sort.Direction.DESC, "createdAt", "id"));
+    }
+
+    @Transactional(readOnly = true)
+    public List<PurchaseOrder> findAllByRequester(String requester) {
+        return orderRepository.findByRequesterNormalizedOrderByCreatedAtDescIdDesc(requester);
     }
 }
