@@ -1459,6 +1459,13 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator("#suppliers-view")).toContainText("Acme Cloud");
     await expect(page.locator("#suppliers-view")).toContainText("3.000,00");
     await expect(page.locator("#suppliers-view")).toContainText("Inelegível InfoSec");
+    const hasStrayNullText = await page.locator("#suppliers-view").evaluate((root) => {
+      for (const node of root.childNodes) {
+        if (node.nodeType === Node.TEXT_NODE && node.textContent.trim() === "null") return true;
+      }
+      return false;
+    });
+    expect(hasStrayNullText).toBe(false);
     expect(await page.evaluate(() => Boolean(window.__xssSup))).toBe(false);
 
     // Update compliance DPA -> signed (via modal)
@@ -1501,7 +1508,8 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await editDaysInput.fill("2");
     await page.getByRole("button", { name: "Salvar" }).click();
     await expect(page.locator("#suppliers-view")).toContainText("3.600,00");
-    await expect(page.locator("#suppliers-view")).toContainText("2 dia(s)");
+    await expect(page.locator("#suppliers-view")).toContainText("2 dias");
+    await expect(page.locator("#suppliers-view")).not.toContainText("dia(s)");
 
     // Create new supplier -> test 409 persistent error banner first, then succeed
     await page.getByRole("button", { name: "+ Novo fornecedor" }).click();
@@ -4253,5 +4261,143 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator("#agent-artifact-pane")).toContainText("Pedido #912 confirmado");
     expect(confirmKeys).toHaveLength(2);
     expect(confirmKeys[1]).not.toBe(confirmKeys[0]);
+  });
+
+  test("Wave 1 QA polish: favicon, mobile mark, #assistant empty state, #audit labels/KPIs, #order-drawer clean labels, nowrap badges", async ({
+    page,
+  }) => {
+    const sampleOrder = {
+      id: 77,
+      requester: "alice",
+      department: "TI",
+      itemName: "Mouse sem fio",
+      quantity: 1,
+      unitPrice: 150,
+      totalAmount: 150,
+      expenseType: "OPEX",
+      budgetState: "DEBITED",
+      status: "APPROVED",
+      supplierId: 1,
+      ruleTriggered: "AUTO_APPROVAL_UP_TO_500",
+      createdAt: "2026-12-29T10:00:00Z",
+      updatedAt: "2026-12-29T10:01:00Z",
+    };
+
+    await page.route("**/api/orders**", (route) => {
+      const url = route.request().url();
+      if (url.includes("/api/orders/77/audit")) {
+        return route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+      }
+      if (url.includes("/api/orders/77")) {
+        return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(sampleOrder) });
+      }
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify([sampleOrder]) });
+    });
+
+    await page.route("**/api/audit*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([
+          {
+            id: 1,
+            purchaseOrderId: null,
+            requester: "alice",
+            decision: "QUERY",
+            ruleTriggered: "READ_ONLY_QUERY",
+            agentJustification: "Consulta executada.",
+            promptTokens: 1000,
+            completionTokens: 234,
+            estimatedCostUsd: 0.001,
+            createdAt: "2026-12-29T10:00:00Z",
+          },
+          {
+            id: 2,
+            purchaseOrderId: null,
+            requester: "alice",
+            decision: "CONFIRMATION_REQUIRED",
+            ruleTriggered: "CONFIRMATION_REQUIRED",
+            agentJustification: "Aguardando confirmação.",
+            promptTokens: 500,
+            completionTokens: 0,
+            estimatedCostUsd: 0.0005,
+            createdAt: "2026-12-29T10:01:00Z",
+          },
+        ]),
+      }),
+    );
+
+    await page.route("**/api/agent/conversations*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ content: [], page: 0, size: 20, totalElements: 0, hasNext: false }),
+      }),
+    );
+
+    await page.route("**/api/agent/orders/stream", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "text/event-stream",
+        body: `event: result\ndata: ${JSON.stringify({
+          conversationId: "conv-empty-1",
+          responseMode: "QUERY",
+          purchaseOrderId: null,
+          status: null,
+          totalAmount: 0,
+          ruleTriggered: "READ_ONLY_QUERY",
+          justification: "Resposta do teste.",
+          quickReplies: [],
+          catalogOptions: [],
+          orderSummaries: [],
+          budgetSummaries: [],
+        })}\n\n`,
+      }),
+    );
+
+    // 1. SVG data-URI favicon + mobile brand mark SVG
+    await page.goto("/#orders");
+    const faviconHref = await page.locator('link[rel="icon"]').getAttribute("href");
+    expect(faviconHref).toMatch(/^data:image\/svg\+xml,/);
+    await expect(page.locator(".mobile-brand .brand-mark svg")).toHaveCount(1);
+    await expect(page.locator(".mobile-brand .brand-dot")).toHaveCount(0);
+
+    // 2. #order-drawer clean PT-BR labels (no "(OPEX) (OPEX)", no "(DEBITED)" outside tech details)
+    await connectSession(page, SAMPLE_JWT);
+    await page.locator("table tbody tr").first().click();
+    const drawer = page.locator("#order-drawer");
+    await expect(drawer).toBeVisible();
+    const mainGridText = await drawer.locator(".drawer-body > .detail-grid").textContent();
+    expect(mainGridText).toContain("Custeio (OPEX)");
+    expect(mainGridText).not.toContain("(OPEX) (OPEX)");
+    expect(mainGridText).toContain("Debitado");
+    expect(mainGridText).not.toContain("(DEBITED)");
+    await page.locator("#order-tech-details > summary").click();
+    await expect(page.locator("#order-tech-details")).toContainText("OPEX");
+    await expect(page.locator("#order-tech-details")).toContainText("DEBITED");
+    await page.keyboard.press("Escape");
+
+    // 3. #audit translated decisions, PT-BR token separator, nowrap badges
+    await page.goto("/#audit");
+    await expect(page.locator('[data-kpi="audit-tokens"]')).toHaveText("1.734");
+    await expect(page.locator("table")).toContainText("Consulta");
+    await expect(page.locator("table")).toContainText("Confirmação necessária");
+    await expect(page.locator("table")).not.toContainText("Confirmation Required");
+    const badgeWrap = await page
+      .locator(".badge")
+      .first()
+      .evaluate((el) => getComputedStyle(el).whiteSpace);
+    expect(badgeWrap).toBe("nowrap");
+
+    // 4. #assistant empty state visible when empty, hidden once first message arrives
+    await page.goto("/#assistant");
+    await expect(page.locator("#agent-chat-thread")).toBeEmpty();
+    const emptyState = page.locator("#assistant-empty-state");
+    await expect(emptyState).toBeVisible();
+    await expect(emptyState).toContainText("Como posso ajudar com suas compras hoje?");
+    await page.fill("#agent-message", "Qual meu orçamento?");
+    await page.click('#agent-order-form button[type="submit"]');
+    await expect(page.locator("#agent-chat-thread")).toContainText("Resposta do teste.");
+    await expect(emptyState).toBeHidden();
   });
 });

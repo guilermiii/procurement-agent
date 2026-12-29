@@ -2,12 +2,36 @@
 .audit-filter-form {
   display: flex;
   gap: 0.4rem;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
+  width: 100%;
 }
 
 .audit-filter-input {
-  width: 210px;
+  width: 185px;
+  flex: 0 0 185px;
+}
+
+.audit-filter-form .toolbar-select {
+  min-width: 150px;
+  max-width: 220px;
+  flex: 1 1 150px;
+}
+
+.audit-filter-form .btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+@media (max-width: 1120px) {
+  .audit-filter-form {
+    flex-wrap: wrap;
+  }
+
+  .audit-filter-input {
+    flex: 1 1 180px;
+    width: auto;
+  }
 }
 
 .audit-kpi-card {
@@ -763,8 +787,40 @@
   align-items: stretch;
 }
 
-.assistant-center .agent-chat-thread:empty {
+.assistant-empty-state {
+  flex: 1;
+  min-height: 0;
   display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 2rem 1.5rem;
+  gap: 0.45rem;
+}
+
+.assistant-empty-title {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+
+.assistant-empty-subtitle {
+  margin: 0;
+  max-width: 460px;
+  font-size: 0.9rem;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.assistant-center .agent-chat-thread:empty {
+  display: none;
+}
+
+.assistant-center .agent-chat-thread:not(:empty) + .assistant-empty-state {
+  display: none;
 }
 
 .assistant-center .agent-chat-thread > * {
