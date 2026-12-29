@@ -26,8 +26,7 @@
 
 | Ordem | ID | Título | Dependência direta | `complexity` / `difficulty` |
 | :---: | :--- | :--- | :--- | :--- |
-| 1 | **PROCU-36** | `[V2 RF-09A] Add ADR and backend authenticated step-event streaming endpoint` | V1 concluído + nova ADR | `medium` / `medium` |
-| 2 | **PROCU-41** | `[V2 RF-09B] Consume progressive step feedback via fetch streaming in AI Assistant UI` | `PROCU-36` | `medium` / `medium` |
+| 1 | **PROCU-41** | `[V2 RF-09B] Consume progressive step feedback via fetch streaming in AI Assistant UI` | `PROCU-36` (concluída) | `medium` / `medium` |
 
 ---
 
