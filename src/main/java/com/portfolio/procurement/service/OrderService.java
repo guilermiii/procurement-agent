@@ -24,6 +24,8 @@ import com.portfolio.procurement.repository.InternalInventoryRepository;
 import com.portfolio.procurement.repository.PurchaseOrderRepository;
 import com.portfolio.procurement.repository.QuoteRepository;
 import com.portfolio.procurement.repository.SupplierRepository;
+import com.portfolio.procurement.rules.BusinessRule;
+import com.portfolio.procurement.rules.RuleCode;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
@@ -40,10 +42,16 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
+@BusinessRule(
+        id = "RN-16",
+        title = "Auditoria e telemetria transacional de pedidos",
+        phase = "GOVERNANCE",
+        summary =
+                "Toda criacao, rejeicao, aprovacao humana ou negacao de alcada grava registro em audit_logs.")
 public class OrderService {
 
-    public static final String RULE_BUDGET_HOLD_EXPIRED = "BUDGET_HOLD_EXPIRED";
-    public static final String RULE_CATALOG_ITEM_NOT_FOUND = "CATALOG_ITEM_NOT_FOUND";
+    public static final String RULE_BUDGET_HOLD_EXPIRED = RuleCode.BUDGET_HOLD_EXPIRED.code();
+    public static final String RULE_CATALOG_ITEM_NOT_FOUND = RuleCode.CATALOG_ITEM_NOT_FOUND.code();
     private static final int MAX_ITEM_NAME_LENGTH = 200;
 
     private final PurchaseOrderRepository orderRepository;
@@ -143,6 +151,13 @@ public class OrderService {
     public record CreateOrderResult(PurchaseOrder order, boolean created) {}
 
     @Transactional(readOnly = true)
+    @BusinessRule(
+            id = "RN-24",
+            title = "Preview deterministico de pedido",
+            phase = "AGENT_BOUNDARY",
+            summary =
+                    "Avalia todas as regras em modo read-only retornando preco, fornecedor, CAPEX/OPEX, SLA e alcada prevista.",
+            codes = {RuleCode.CONFIRMATION_REQUIRED})
     public OrderConfirmationPreview previewOrder(CreateOrderRequest request, boolean multiTurn) {
         if (request.requester() == null || request.requester().isBlank()) {
             throw new IllegalArgumentException("Solicitante obrigatorio");
@@ -168,7 +183,7 @@ public class OrderService {
                     request.quantity(),
                     request.maxDeliveryDays(),
                     null,
-                    "DEPARTMENT_NOT_ALLOWED",
+                    RuleCode.DEPARTMENT_NOT_ALLOWED.code(),
                     "Apenas o departamento TI e permitido",
                     request.beneficiaryTeam(),
                     multiTurn);
@@ -211,7 +226,7 @@ public class OrderService {
                     request.quantity(),
                     request.maxDeliveryDays(),
                     request.supplierId(),
-                    "SHADOW_IT_UNSANCTIONED_TOOL",
+                    RuleCode.SHADOW_IT_UNSANCTIONED_TOOL.code(),
                     reason,
                     request.beneficiaryTeam(),
                     multiTurn);
@@ -224,7 +239,7 @@ public class OrderService {
                     request.quantity(),
                     request.maxDeliveryDays(),
                     request.supplierId(),
-                    "INTERNAL_STOCK_OR_LICENSE_AVAILABLE",
+                    RuleCode.INTERNAL_STOCK_OR_LICENSE_AVAILABLE.code(),
                     inventoryReason,
                     request.beneficiaryTeam(),
                     multiTurn);
@@ -247,7 +262,7 @@ public class OrderService {
                             request.quantity(),
                             request.maxDeliveryDays(),
                             request.supplierId(),
-                            "QUOTE_NOT_FOUND_FOR_SUPPLIER",
+                            RuleCode.QUOTE_NOT_FOUND_FOR_SUPPLIER.code(),
                             "Fornecedor nao encontrado: " + request.supplierId(),
                             request.beneficiaryTeam(),
                             multiTurn);
@@ -259,7 +274,7 @@ public class OrderService {
                             request.quantity(),
                             request.maxDeliveryDays(),
                             requestedSupplier.getId(),
-                            "SUPPLIER_BLOCKED",
+                            RuleCode.SUPPLIER_BLOCKED.code(),
                             "Fornecedor bloqueado nao pode receber pedidos",
                             request.beneficiaryTeam(),
                             multiTurn);
@@ -269,7 +284,7 @@ public class OrderService {
                         request.quantity(),
                         request.maxDeliveryDays(),
                         requestedSupplier.getId(),
-                        "QUOTE_NOT_FOUND_FOR_SUPPLIER",
+                        RuleCode.QUOTE_NOT_FOUND_FOR_SUPPLIER.code(),
                         "Cotacao nao encontrada para o fornecedor informado",
                         request.beneficiaryTeam(),
                         multiTurn);
@@ -282,7 +297,7 @@ public class OrderService {
                     request.quantity(),
                     request.maxDeliveryDays(),
                     request.supplierId(),
-                    "MINIMUM_THREE_QUOTES_REQUIRED",
+                    RuleCode.MINIMUM_THREE_QUOTES_REQUIRED.code(),
                     "Minimo de 3 cotacoes de fornecedores ACTIVE obrigatorio",
                     request.beneficiaryTeam(),
                     multiTurn);
@@ -310,7 +325,7 @@ public class OrderService {
                     request.quantity(),
                     request.maxDeliveryDays(),
                     request.supplierId(),
-                    "INFOSEC_COMPLIANCE_FAILED",
+                    RuleCode.INFOSEC_COMPLIANCE_FAILED.code(),
                     "Fornecedor nao atende aos requisitos de InfoSec/SOC 2/LGPD para classificacao "
                             + catalogItem.getDataClassification(),
                     request.beneficiaryTeam(),
@@ -441,6 +456,20 @@ public class OrderService {
     }
 
     @Transactional
+    @BusinessRule(
+            id = "RN-24",
+            title = "Confirmacao com binding completo ao preview",
+            phase = "AGENT_BOUNDARY",
+            summary =
+                    "Revalida preco, total, fornecedor, expenseType, deliveryDays, status previsto e alcada contra o preview.",
+            codes = {
+                RuleCode.PREVIEW_PRICE_CHANGED,
+                RuleCode.PREVIEW_SUPPLIER_CHANGED,
+                RuleCode.PREVIEW_EXPENSE_TYPE_CHANGED,
+                RuleCode.PREVIEW_DELIVERY_CHANGED,
+                RuleCode.PREVIEW_STATUS_CHANGED,
+                RuleCode.PREVIEW_APPROVER_CHANGED
+            })
     public CreateOrderResult confirmOrderForAgent(
             String idempotencyKey,
             CreateOrderRequest request,
@@ -450,6 +479,20 @@ public class OrderService {
                 idempotencyKey, request, overrideRequestHash, true, expectedPreview);
     }
 
+    @BusinessRule(
+            id = "RN-02",
+            title = "Catalogo homologado e bloqueio de Shadow IT",
+            phase = "PRE_QUOTE",
+            summary =
+                    "Busca item normalizado no catalogo; bloqueia sanctioned=false indicando alternativas homologadas.",
+            codes = {RuleCode.CATALOG_ITEM_NOT_FOUND, RuleCode.SHADOW_IT_UNSANCTIONED_TOOL})
+    @BusinessRule(
+            id = "RN-03",
+            title = "Priorizacao de estoque interno e pool SaaS",
+            phase = "PRE_QUOTE",
+            summary =
+                    "Rejeita compra externa quando HARDWARE_STOCK ou SAAS_LICENSE_POOL homologado supre a quantidade.",
+            codes = {RuleCode.INTERNAL_STOCK_OR_LICENSE_AVAILABLE})
     private CreateOrderResult createOrderInternal(
             String idempotencyKey,
             CreateOrderRequest request,
@@ -459,6 +502,20 @@ public class OrderService {
                 idempotencyKey, request, overrideRequestHash, rejectMissingCatalogItem, null);
     }
 
+    @BusinessRule(
+            id = "RN-02",
+            title = "Catalogo homologado e bloqueio de Shadow IT",
+            phase = "PRE_QUOTE",
+            summary =
+                    "Busca item normalizado no catalogo; bloqueia sanctioned=false indicando alternativas homologadas.",
+            codes = {RuleCode.CATALOG_ITEM_NOT_FOUND, RuleCode.SHADOW_IT_UNSANCTIONED_TOOL})
+    @BusinessRule(
+            id = "RN-03",
+            title = "Priorizacao de estoque interno e pool SaaS",
+            phase = "PRE_QUOTE",
+            summary =
+                    "Rejeita compra externa quando HARDWARE_STOCK ou SAAS_LICENSE_POOL homologado supre a quantidade.",
+            codes = {RuleCode.INTERNAL_STOCK_OR_LICENSE_AVAILABLE})
     private CreateOrderResult createOrderInternal(
             String idempotencyKey,
             CreateOrderRequest request,
@@ -514,7 +571,7 @@ public class OrderService {
                     request.quantity(),
                     request.maxDeliveryDays(),
                     null,
-                    "DEPARTMENT_NOT_ALLOWED",
+                    RuleCode.DEPARTMENT_NOT_ALLOWED.code(),
                     "Apenas o departamento TI e permitido",
                     request,
                     now,
@@ -573,7 +630,7 @@ public class OrderService {
                     request.quantity(),
                     request.maxDeliveryDays(),
                     request.supplierId(),
-                    "SHADOW_IT_UNSANCTIONED_TOOL",
+                    RuleCode.SHADOW_IT_UNSANCTIONED_TOOL.code(),
                     reason,
                     request,
                     now,
@@ -593,7 +650,7 @@ public class OrderService {
                     request.quantity(),
                     request.maxDeliveryDays(),
                     request.supplierId(),
-                    "INTERNAL_STOCK_OR_LICENSE_AVAILABLE",
+                    RuleCode.INTERNAL_STOCK_OR_LICENSE_AVAILABLE.code(),
                     inventoryReason,
                     request,
                     now,
@@ -624,7 +681,7 @@ public class OrderService {
                                 request.quantity(),
                                 request.maxDeliveryDays(),
                                 request.supplierId(),
-                                "QUOTE_NOT_FOUND_FOR_SUPPLIER",
+                                RuleCode.QUOTE_NOT_FOUND_FOR_SUPPLIER.code(),
                                 "Fornecedor nao encontrado: " + request.supplierId(),
                                 request,
                                 now,
@@ -645,7 +702,7 @@ public class OrderService {
                             request.quantity(),
                             request.maxDeliveryDays(),
                             requestedSupplier.getId(),
-                            "SUPPLIER_BLOCKED",
+                            RuleCode.SUPPLIER_BLOCKED.code(),
                             "Fornecedor bloqueado nao pode receber pedidos",
                             request,
                             now,
@@ -661,7 +718,7 @@ public class OrderService {
                         request.quantity(),
                         request.maxDeliveryDays(),
                         requestedSupplier.getId(),
-                        "QUOTE_NOT_FOUND_FOR_SUPPLIER",
+                        RuleCode.QUOTE_NOT_FOUND_FOR_SUPPLIER.code(),
                         "Cotacao nao encontrada para o fornecedor informado",
                         request,
                         now,
@@ -681,7 +738,7 @@ public class OrderService {
                     request.quantity(),
                     request.maxDeliveryDays(),
                     request.supplierId(),
-                    "MINIMUM_THREE_QUOTES_REQUIRED",
+                    RuleCode.MINIMUM_THREE_QUOTES_REQUIRED.code(),
                     "Minimo de 3 cotacoes de fornecedores ACTIVE obrigatorio",
                     request,
                     now,
@@ -717,7 +774,7 @@ public class OrderService {
                     request.quantity(),
                     request.maxDeliveryDays(),
                     request.supplierId(),
-                    "INFOSEC_COMPLIANCE_FAILED",
+                    RuleCode.INFOSEC_COMPLIANCE_FAILED.code(),
                     "Fornecedor nao atende aos requisitos de InfoSec/SOC 2/LGPD para classificacao "
                             + catalogItem.getDataClassification(),
                     request,
@@ -767,29 +824,29 @@ public class OrderService {
                                 + ", atual: R$ "
                                 + totalAmount
                                 + "). Solicite um novo preview antes de confirmar.",
-                        "PREVIEW_PRICE_CHANGED");
+                        RuleCode.PREVIEW_PRICE_CHANGED.code());
             }
             if (expectedPreview.supplierId() == null) {
                 throw new ConflictException(
                         "Fornecedor do preview obrigatorio para confirmar o pedido. Solicite um novo preview antes de confirmar.",
-                        "PREVIEW_SUPPLIER_CHANGED");
+                        RuleCode.PREVIEW_SUPPLIER_CHANGED.code());
             }
             if (!expectedPreview.supplierId().equals(selectedSupplier.getId())) {
                 throw new ConflictException(
                         "O fornecedor elegivel mudou desde o preview. Solicite um novo preview antes de confirmar.",
-                        "PREVIEW_SUPPLIER_CHANGED");
+                        RuleCode.PREVIEW_SUPPLIER_CHANGED.code());
             }
             if (expectedPreview.expenseType() != null
                     && expectedPreview.expenseType() != expenseType) {
                 throw new ConflictException(
                         "A classificacao contabil (CAPEX/OPEX) mudou desde o preview. Solicite um novo preview antes de confirmar.",
-                        "PREVIEW_EXPENSE_TYPE_CHANGED");
+                        RuleCode.PREVIEW_EXPENSE_TYPE_CHANGED.code());
             }
             if (expectedPreview.deliveryDays() != null
                     && !expectedPreview.deliveryDays().equals(selectedQuote.getDeliveryDays())) {
                 throw new ConflictException(
                         "O prazo de entrega mudou desde o preview. Solicite um novo preview antes de confirmar.",
-                        "PREVIEW_DELIVERY_CHANGED");
+                        RuleCode.PREVIEW_DELIVERY_CHANGED.code());
             }
         }
 
@@ -832,13 +889,13 @@ public class OrderService {
                     && expectedPreview.predictedStatus() != decision.status()) {
                 throw new ConflictException(
                         "O status previsto do pedido mudou desde o preview. Solicite um novo preview antes de confirmar.",
-                        "PREVIEW_STATUS_CHANGED");
+                        RuleCode.PREVIEW_STATUS_CHANGED.code());
             }
             if (expectedPreview.expectedApproverRole() != null
                     && expectedPreview.expectedApproverRole() != decision.requiredApproverRole()) {
                 throw new ConflictException(
                         "A alcada de aprovacao exigida mudou desde o preview. Solicite um novo preview antes de confirmar.",
-                        "PREVIEW_APPROVER_CHANGED");
+                        RuleCode.PREVIEW_APPROVER_CHANGED.code());
             }
         }
 
@@ -1019,6 +1076,20 @@ public class OrderService {
     }
 
     @Transactional(noRollbackFor = UnprocessableEntityException.class)
+    @BusinessRule(
+            id = "RN-13",
+            title = "Aprovacao humana HITL e Segregacao de Funcoes (SoD)",
+            phase = "HITL",
+            summary =
+                    "Solicitante nunca pode decidir o proprio pedido (422 SOD_VIOLATION, auditado sem rollback); aprovar move reserved->spent, rejeitar move reserved->available.",
+            codes = {RuleCode.SOD_VIOLATION, RuleCode.HUMAN_APPROVED, RuleCode.HUMAN_REJECTED})
+    @BusinessRule(
+            id = "RN-14",
+            title = "Hierarquia de cargo na aprovacao",
+            phase = "HITL",
+            summary =
+                    "IT_DIRECTOR > IT_MANAGER; IT_MANAGER tentando decidir pedido IT_DIRECTOR recebe 422.",
+            codes = {RuleCode.INSUFFICIENT_APPROVER_ROLE})
     public PurchaseOrder decideApproval(Long orderId, ApprovalDecisionRequest request) {
         // Lock ordenado aciclico: FOR NO KEY UPDATE em purchase_orders ANTES de FOR UPDATE em
         // budgets
@@ -1059,13 +1130,14 @@ public class OrderService {
                     approver,
                     order.getSupplierId(),
                     "APPROVAL_DENIED",
-                    "SOD_VIOLATION",
+                    RuleCode.SOD_VIOLATION.code(),
                     "Solicitante nao pode aprovar ou rejeitar o proprio pedido",
                     0,
                     0,
                     BigDecimal.ZERO);
             throw new UnprocessableEntityException(
-                    "SOD_VIOLATION", "Solicitante nao pode aprovar ou rejeitar o proprio pedido");
+                    RuleCode.SOD_VIOLATION.code(),
+                    "Solicitante nao pode aprovar ou rejeitar o proprio pedido");
         }
 
         // RN-14: Hierarquia de cargo (IT_DIRECTOR > IT_MANAGER)
@@ -1076,13 +1148,13 @@ public class OrderService {
                     approver,
                     order.getSupplierId(),
                     "APPROVAL_DENIED",
-                    "INSUFFICIENT_APPROVER_ROLE",
+                    RuleCode.INSUFFICIENT_APPROVER_ROLE.code(),
                     "Pedido exige aprovacao de IT_DIRECTOR",
                     0,
                     0,
                     BigDecimal.ZERO);
             throw new UnprocessableEntityException(
-                    "INSUFFICIENT_APPROVER_ROLE",
+                    RuleCode.INSUFFICIENT_APPROVER_ROLE.code(),
                     "Cargo " + request.approverRole() + " insuficiente; pedido exige IT_DIRECTOR");
         }
 
@@ -1118,7 +1190,7 @@ public class OrderService {
                     approver,
                     saved.getSupplierId(),
                     saved.getStatus().name(),
-                    "HUMAN_APPROVED",
+                    RuleCode.HUMAN_APPROVED.code(),
                     request.reason(),
                     0,
                     0,
@@ -1143,7 +1215,7 @@ public class OrderService {
                 approver,
                 saved.getSupplierId(),
                 saved.getStatus().name(),
-                "HUMAN_REJECTED",
+                RuleCode.HUMAN_REJECTED.code(),
                 reason,
                 0,
                 0,

@@ -16,6 +16,8 @@ import com.portfolio.procurement.model.Supplier;
 import com.portfolio.procurement.repository.CatalogItemRepository;
 import com.portfolio.procurement.repository.QuoteRepository;
 import com.portfolio.procurement.repository.SupplierRepository;
+import com.portfolio.procurement.rules.BusinessRule;
+import com.portfolio.procurement.rules.RuleCode;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDate;
@@ -28,6 +30,17 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Service
+@BusinessRule(
+        id = "RN-18",
+        title = "Governanca RBAC de cadastros mestres",
+        phase = "MASTER_DATA",
+        summary =
+                "Escrita restrita a IT_DIRECTOR/ADMIN sem DELETE fisico; duplicidade -> 409 e dominio invalido -> 422.",
+        codes = {
+            RuleCode.INVALID_SUPPLIER_NAME,
+            RuleCode.INVALID_QUOTE_PRICE,
+            RuleCode.INVALID_DELIVERY_DAYS
+        })
 public class MasterDataAdminService {
 
     private static final Logger log = LoggerFactory.getLogger(MasterDataAdminService.class);
@@ -98,7 +111,8 @@ public class MasterDataAdminService {
         if (request.name() != null) {
             if (request.name().isBlank()) {
                 throw new UnprocessableEntityException(
-                        "INVALID_SUPPLIER_NAME", "O nome do fornecedor nao pode ser vazio.");
+                        RuleCode.INVALID_SUPPLIER_NAME.code(),
+                        "O nome do fornecedor nao pode ser vazio.");
             }
             String cleanName = request.name().trim();
             supplierRepository
@@ -280,11 +294,13 @@ public class MasterDataAdminService {
     private void validateQuotePricing(BigDecimal unitPrice, Integer deliveryDays) {
         if (unitPrice == null || unitPrice.compareTo(BigDecimal.ZERO) <= 0) {
             throw new UnprocessableEntityException(
-                    "INVALID_QUOTE_PRICE", "O preco unitario deve ser maior que zero.");
+                    RuleCode.INVALID_QUOTE_PRICE.code(),
+                    "O preco unitario deve ser maior que zero.");
         }
         if (deliveryDays == null || deliveryDays < 0) {
             throw new UnprocessableEntityException(
-                    "INVALID_DELIVERY_DAYS", "O prazo de entrega nao pode ser negativo.");
+                    RuleCode.INVALID_DELIVERY_DAYS.code(),
+                    "O prazo de entrega nao pode ser negativo.");
         }
     }
 

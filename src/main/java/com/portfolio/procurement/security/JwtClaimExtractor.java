@@ -1,6 +1,7 @@
 package com.portfolio.procurement.security;
 
 import com.portfolio.procurement.model.ApproverRole;
+import com.portfolio.procurement.rules.BusinessRule;
 import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.Locale;
@@ -13,6 +14,12 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
 import org.springframework.stereotype.Component;
 
 @Component
+@BusinessRule(
+        id = "RN-00",
+        title = "Extracao de identidade e papeis exclusivamente do JWT",
+        phase = "SECURITY",
+        summary =
+                "Extrai requester (sub), department (department_id) e roles/scope/scp exclusivamente do token JWT.")
 public class JwtClaimExtractor {
 
     public static final String CLAIM_DEPARTMENT_ID = "department_id";

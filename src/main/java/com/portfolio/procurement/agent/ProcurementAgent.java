@@ -24,6 +24,8 @@ import com.portfolio.procurement.model.PurchaseOrder;
 import com.portfolio.procurement.repository.CatalogItemRepository;
 import com.portfolio.procurement.repository.InternalInventoryRepository;
 import com.portfolio.procurement.repository.PurchaseOrderRepository;
+import com.portfolio.procurement.rules.BusinessRule;
+import com.portfolio.procurement.rules.RuleCode;
 import com.portfolio.procurement.service.AgentIntentClassifier;
 import com.portfolio.procurement.service.AuditService;
 import com.portfolio.procurement.service.CatalogLookupService;
@@ -70,14 +72,38 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Component;
 
 @Component
+@BusinessRule(
+        id = "RN-19",
+        title = "Orquestracao segura do agente sem status derivado de texto livre",
+        phase = "AGENT_BOUNDARY",
+        summary =
+                "Nunca retorna APPROVED/PENDING_APPROVAL sem PO persistida e sanitiza marcadores [MODO: ...] e caracteres de controle/bidi.",
+        codes = {
+            RuleCode.POLICY_SPLIT_ORDER_ATTEMPT,
+            RuleCode.PROMPT_INJECTION_BLOCKED,
+            RuleCode.DEPARTMENT_NOT_ALLOWED
+        })
+@BusinessRule(
+        id = "RN-20",
+        title = "Fallbacks deterministicos de Shadow IT e estoque interno",
+        phase = "AGENT_BOUNDARY",
+        summary =
+                "Aplica fallback de Shadow IT (ignorando negacao) e estoque/pool SaaS (escopado a mesma clausula) quando o LLM omite submitPurchaseOrder.",
+        codes = {
+            RuleCode.SHADOW_IT_UNSANCTIONED_TOOL,
+            RuleCode.INTERNAL_STOCK_OR_LICENSE_AVAILABLE,
+            RuleCode.NEEDS_CLARIFICATION
+        })
 public final class ProcurementAgent {
 
     private static final Logger log = LoggerFactory.getLogger(ProcurementAgent.class);
     private static final String SYSTEM_PROMPT_PATH = "prompts/procurement-system.md";
-    private static final String READ_ONLY_QUERY_RULE = "READ_ONLY_QUERY";
-    private static final String DEPARTMENT_NOT_ALLOWED_RULE = "DEPARTMENT_NOT_ALLOWED";
-    private static final String CONFIRMATION_REQUIRED_RULE = "CONFIRMATION_REQUIRED";
-    private static final String STALE_CONFIRMATION_PREVIEW_RULE = "STALE_CONFIRMATION_PREVIEW";
+    private static final String READ_ONLY_QUERY_RULE = RuleCode.READ_ONLY_QUERY.code();
+    private static final String DEPARTMENT_NOT_ALLOWED_RULE =
+            RuleCode.DEPARTMENT_NOT_ALLOWED.code();
+    private static final String CONFIRMATION_REQUIRED_RULE = RuleCode.CONFIRMATION_REQUIRED.code();
+    private static final String STALE_CONFIRMATION_PREVIEW_RULE =
+            RuleCode.STALE_CONFIRMATION_PREVIEW.code();
     private static final Locale PT_BR = Locale.forLanguageTag("pt-BR");
     private static final int MAX_ITEM_HINT_LENGTH = 120;
     private static final Pattern COMBINING_MARKS = Pattern.compile("\\p{M}+");

@@ -1,5 +1,7 @@
 package com.portfolio.procurement.service;
 
+import com.portfolio.procurement.rules.BusinessRule;
+import com.portfolio.procurement.rules.RuleCode;
 import java.text.Normalizer;
 import java.util.List;
 import java.util.Locale;
@@ -9,6 +11,13 @@ import java.util.regex.Pattern;
 import org.springframework.stereotype.Service;
 
 @Service
+@BusinessRule(
+        id = "RN-22",
+        title = "Guarda de escopo departamental e beneficiaryTeam",
+        phase = "AGENT_BOUNDARY",
+        summary =
+                "Bloqueia setores externos com folding de homografos e deteccao bidi; separa subtimes de TI como beneficiaryTeam.",
+        codes = {RuleCode.DEPARTMENT_NOT_ALLOWED})
 public class DepartmentScopeGuard {
 
     public static final int MAX_BENEFICIARY_TEAM_LENGTH = 100;
