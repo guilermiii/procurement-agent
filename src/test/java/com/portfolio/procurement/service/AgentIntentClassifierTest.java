@@ -101,6 +101,19 @@ class AgentIntentClassifierTest {
         assertThat(classifier.hasInterrogativeOrConditionalMarker(message)).isFalse();
     }
 
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "po\u200bsso comprar 1 mouse?",
+                "po\u200bsso comprar 1 mouse",
+                "qua\u200cnto custa 1 monitor",
+                "ｐｏｓｓｏ comprar 1 mouse？",
+                "meu\uFEFF orc\u00ADamento disponivel"
+            })
+    void shouldClassifyAsQueryEvenWithInvisibleUnicodeOrFullwidthCharacters(String message) {
+        assertThat(classifier.classify(message)).isEqualTo(AgentResponseMode.QUERY);
+    }
+
     @Test
     void shouldPreserveTransactionModeAcrossAllBaselineGoldenDatasetEntries() throws Exception {
         ObjectMapper mapper = new ObjectMapper();
