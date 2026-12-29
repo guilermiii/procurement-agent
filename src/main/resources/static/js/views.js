@@ -18,6 +18,9 @@ import {
   isMasterDataAdminSession,
 } from "./domain.js";
 
+const ORDERS_DEFAULT_LIMIT = 100;
+const PENDING_APPROVALS_LIMIT = 200;
+
 function el(tag, attrs = {}, children = []) {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -2466,7 +2469,21 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       if (!isActive() || seq !== tableSeq) return;
       allOrders = Array.isArray(orders) ? orders : [];
       if (typeof options.onPendingCountChange === "function") {
-        const pendingCount = allOrders.filter((o) => String(o.status || "").includes("PENDING")).length;
+        let pendingCount = allOrders.filter((o) => String(o.status || "").includes("PENDING")).length;
+        if (allOrders.length >= ORDERS_DEFAULT_LIMIT) {
+          try {
+            const pendingRows = await api.listOrders({
+              status: "PENDING_APPROVAL",
+              limit: PENDING_APPROVALS_LIMIT,
+            });
+            if (!isActive() || seq !== tableSeq) return;
+            pendingCount = (Array.isArray(pendingRows) ? pendingRows : []).filter((o) =>
+              String(o.status || "").includes("PENDING"),
+            ).length;
+          } catch {
+            // Keep count derived from loaded orders page if pending-status refresh fails.
+          }
+        }
         options.onPendingCountChange(pendingCount);
       }
       renderOrdersTable();
@@ -2576,6 +2593,7 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
   root.append(wrapper);
 
   let pending = [];
+  let truncated = false;
   let selectedId = null;
   let decisionMode = null; // null | "approve" | "reject"
   let reasonDraft = "";
@@ -2975,8 +2993,16 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
     const current = getSelectedOrder();
     selectedId = current.id;
 
+    const truncationNotice = truncated
+      ? el("p", {
+          class: "muted",
+          role: "status",
+          text: `Exibindo os ${PENDING_APPROVALS_LIMIT} pedidos pendentes mais recentes. Há mais pendências na fila.`,
+        })
+      : null;
+
     wrapper.replaceChildren(
-      el("div", { class: "card" }, [header]),
+      el("div", { class: "card" }, [header, truncationNotice]),
       el("div", { class: "approvals-shell" }, [buildListPane(session), buildDetailPane(current, session)]),
     );
   }
@@ -2986,9 +3012,14 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
       el("div", { class: "card" }, [el("h2", { text: "Aprovações pendentes" }), skeletonLoader()]),
     );
     try {
-      const orders = await api.listOrders();
+      const orders = await api.listOrders({
+        status: "PENDING_APPROVAL",
+        limit: PENDING_APPROVALS_LIMIT,
+      });
       if (!isActive()) return;
-      pending = orders.filter((o) => String(o.status || "").includes("PENDING"));
+      const rawRows = Array.isArray(orders) ? orders : [];
+      truncated = rawRows.length >= PENDING_APPROVALS_LIMIT;
+      pending = rawRows.filter((o) => String(o.status || "").includes("PENDING"));
       notifyPendingCount(pending.length);
       if (!pending.some((o) => o.id === selectedId)) {
         selectedId = pending.length ? pending[0].id : null;
@@ -3210,7 +3241,21 @@ export async function renderResourcesView(root, _notify, onOpenSession, options 
     let exceptionCount = "-";
     if (ordersRes.status === "fulfilled") {
       const orders = Array.isArray(ordersRes.value) ? ordersRes.value : [];
-      const pending = orders.filter((o) => String(o.status || "").includes("PENDING")).length;
+      let pending = orders.filter((o) => String(o.status || "").includes("PENDING")).length;
+      if (orders.length >= ORDERS_DEFAULT_LIMIT) {
+        try {
+          const pendingRows = await api.listOrders({
+            status: "PENDING_APPROVAL",
+            limit: PENDING_APPROVALS_LIMIT,
+          });
+          if (!isActive() || seq !== resourcesSeq) return;
+          pending = (Array.isArray(pendingRows) ? pendingRows : []).filter((o) =>
+            String(o.status || "").includes("PENDING"),
+          ).length;
+        } catch {
+          // Keep count derived from loaded orders page if pending-status refresh fails.
+        }
+      }
       const exceptions = orders.filter((o) => {
         const st = String(o.status || "").toUpperCase();
         return st === "REJECTED" || st === "DENIED" || st === "APPROVAL_DENIED" || st === "EXPIRED";

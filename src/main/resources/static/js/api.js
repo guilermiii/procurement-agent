@@ -341,7 +341,14 @@ async function streamAgentOrderRequest(body, options = {}) {
 }
 
 export const api = {
-  listOrders: () => request("/api/orders"),
+  listOrders: (params = {}) => {
+    const qs = new URLSearchParams();
+    if (params.status) qs.set("status", params.status);
+    if (params.limit !== undefined && params.limit !== null) qs.set("limit", String(params.limit));
+    if (params.page !== undefined && params.page !== null) qs.set("page", String(params.page));
+    const suffix = qs.toString();
+    return request(suffix ? `/api/orders?${suffix}` : "/api/orders");
+  },
   getOrder: (id) => request(`/api/orders/${encodeURIComponent(id)}`),
   createOrder: (body, idempotencyKey = newIdempotencyKey()) =>
     request("/api/orders", {
