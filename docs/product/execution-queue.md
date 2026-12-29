@@ -26,9 +26,8 @@
 
 | Ordem | ID | Título | Dependência direta | `complexity` / `difficulty` |
 | :---: | :--- | :--- | :--- | :--- |
-| 1 | **PROCU-35** | `[V2] Require explicit confirmation preview before submitting multi-turn or high-value orders (RF-08)` | V1 concluído | `medium` / `medium` |
-| 2 | **PROCU-36** | `[V2 RF-09A] Add ADR and backend authenticated step-event streaming endpoint` | V1 concluído + nova ADR | `medium` / `medium` |
-| 3 | **PROCU-41** | `[V2 RF-09B] Consume progressive step feedback via fetch streaming in AI Assistant UI` | `PROCU-36` | `medium` / `medium` |
+| 1 | **PROCU-36** | `[V2 RF-09A] Add ADR and backend authenticated step-event streaming endpoint` | V1 concluído + nova ADR | `medium` / `medium` |
+| 2 | **PROCU-41** | `[V2 RF-09B] Consume progressive step feedback via fetch streaming in AI Assistant UI` | `PROCU-36` | `medium` / `medium` |
 
 ---
 
