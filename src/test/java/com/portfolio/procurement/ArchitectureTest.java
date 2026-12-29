@@ -31,20 +31,12 @@ class ArchitectureTest {
     private static final Set<String> PATTERN_COMPILE_PERMANENT_ALLOWLIST =
             Set.of("com.portfolio.procurement.service.DepartmentScopeGuard#compileWordPattern");
 
-    // Temporary allowlist (to be removed in Slice 3 / RN-04)
-    private static final Set<String> PATTERN_COMPILE_TEMP_ALLOWLIST =
+    // Minimal documented allowlist: snapshot rebuild of CatalogItem metadata (CAS + short TTL)
+    // and unfiltered supplier listing (status != null filters in SQL via findByStatus)
+    private static final Set<String> UNBOUNDED_FIND_ALL_ALLOWLIST =
             Set.of(
-                    "com.portfolio.procurement.agent.ProcurementAgent#containsNonNegatedWholeItemName");
-
-    // Temporary allowlist (to be removed in Slice 3 / RN-03, RN-04)
-    private static final Set<String> UNBOUNDED_FIND_ALL_TEMP_ALLOWLIST =
-            Set.of(
-                    "com.portfolio.procurement.service.CatalogLookupService#listCatalog",
-                    "com.portfolio.procurement.service.CatalogLookupService#searchCatalogScored",
-                    "com.portfolio.procurement.service.CatalogLookupService#findSanctionedByCategory",
-                    "com.portfolio.procurement.service.CatalogLookupService#listSuppliers",
-                    "com.portfolio.procurement.service.CatalogLookupService#buildCatalogEnrichment",
-                    "com.portfolio.procurement.agent.ProcurementAgent#tryDeterministicFallbacks");
+                    "com.portfolio.procurement.service.CatalogLookupService#loadCatalogSnapshot",
+                    "com.portfolio.procurement.service.CatalogLookupService#listSuppliers");
 
     private static final JavaClasses CLASSES =
             new ClassFileImporter()
@@ -200,8 +192,7 @@ class ArchitectureTest {
                         continue;
                     }
                     String originKey = call.getOriginOwner().getName() + "#" + origin.getName();
-                    if (PATTERN_COMPILE_PERMANENT_ALLOWLIST.contains(originKey)
-                            || PATTERN_COMPILE_TEMP_ALLOWLIST.contains(originKey)) {
+                    if (PATTERN_COMPILE_PERMANENT_ALLOWLIST.contains(originKey)) {
                         continue;
                     }
                     events.add(
@@ -252,7 +243,7 @@ class ArchitectureTest {
                     }
                     String originKey =
                             call.getOriginOwner().getName() + "#" + call.getOrigin().getName();
-                    if (UNBOUNDED_FIND_ALL_TEMP_ALLOWLIST.contains(originKey)) {
+                    if (UNBOUNDED_FIND_ALL_ALLOWLIST.contains(originKey)) {
                         continue;
                     }
                     events.add(
