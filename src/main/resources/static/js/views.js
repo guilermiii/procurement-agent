@@ -363,30 +363,33 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
   // Tab 1: AI Assistant (Guided Chat UI - PROCU-33 + Cross-session History & LGPD - PROCU-38)
   const HISTORY_PAGE_SIZE = 20;
 
+  function conversationStorageKey() {
+    const sub = session?.sub ? String(session.sub).trim().toLowerCase() : "";
+    return sub ? `${AGENT_CONVERSATION_STORAGE_KEY}:${sub}` : AGENT_CONVERSATION_STORAGE_KEY;
+  }
+
   function readStoredConversationId() {
+    const key = conversationStorageKey();
     try {
-      return (
-        localStorage.getItem(AGENT_CONVERSATION_STORAGE_KEY) ||
-        sessionStorage.getItem(AGENT_CONVERSATION_STORAGE_KEY) ||
-        null
-      );
+      return localStorage.getItem(key) || sessionStorage.getItem(key) || null;
     } catch {
-      return sessionStorage.getItem(AGENT_CONVERSATION_STORAGE_KEY) || null;
+      return sessionStorage.getItem(key) || null;
     }
   }
 
   function writeStoredConversationId(nextId) {
+    const key = conversationStorageKey();
     if (nextId) {
-      sessionStorage.setItem(AGENT_CONVERSATION_STORAGE_KEY, nextId);
+      sessionStorage.setItem(key, nextId);
       try {
-        localStorage.setItem(AGENT_CONVERSATION_STORAGE_KEY, nextId);
+        localStorage.setItem(key, nextId);
       } catch {
         // Ignore storage quota / privacy mode errors.
       }
     } else {
-      sessionStorage.removeItem(AGENT_CONVERSATION_STORAGE_KEY);
+      sessionStorage.removeItem(key);
       try {
-        localStorage.removeItem(AGENT_CONVERSATION_STORAGE_KEY);
+        localStorage.removeItem(key);
       } catch {
         // Ignore storage errors.
       }
@@ -545,6 +548,13 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       class: "agent-delete-confirm hidden",
       role: "alertdialog",
       "aria-label": "Confirmar exclusão de conversa",
+      onkeydown: (e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          agentDeleteConfirmBox.classList.add("hidden");
+          agentDeleteConvBtn.focus();
+        }
+      },
     },
     [
       el("p", {

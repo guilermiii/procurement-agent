@@ -324,20 +324,26 @@ public class ConversationService {
 
     @Transactional
     public void deleteConversation(UUID conversationId, String ownerSub) {
-        if (conversationId != null && activeTurnLocks.containsKey(conversationId)) {
+        AgentConversation conversation =
+                requireOwnedConversationForUpdate(conversationId, ownerSub);
+        String deleteToken = "DELETE:" + UUID.randomUUID();
+        String existingLock = activeTurnLocks.putIfAbsent(conversationId, deleteToken);
+        if (existingLock != null) {
             throw new ConflictException(
                     "Ja existe um turno em andamento para esta conversa ("
                             + RULE_CONVERSATION_TURN_IN_PROGRESS
                             + ")",
                     RULE_CONVERSATION_TURN_IN_PROGRESS);
         }
-        AgentConversation conversation =
-                requireOwnedConversationForUpdate(conversationId, ownerSub);
-        conversationRepository.delete(conversation);
-        conversationRepository.flush();
-        log.info(
-                "Conversation deleted by owner conversationId={}",
-                sanitizeForLog(String.valueOf(conversationId)));
+        try {
+            conversationRepository.delete(conversation);
+            conversationRepository.flush();
+            log.info(
+                    "Conversation deleted by owner conversationId={}",
+                    sanitizeForLog(String.valueOf(conversationId)));
+        } finally {
+            activeTurnLocks.remove(conversationId, deleteToken);
+        }
     }
 
     @Transactional(readOnly = true)

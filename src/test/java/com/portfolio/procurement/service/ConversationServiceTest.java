@@ -367,11 +367,35 @@ class ConversationServiceTest {
     @Test
     void shouldThrowConflictWhenDeletingConversationWithActiveTurnLock() {
         UUID convId = UUID.randomUUID();
+        AgentConversation conv =
+                new AgentConversation(
+                        convId,
+                        "alice",
+                        "TI",
+                        AgentConversationStatus.ACTIVE,
+                        FIXED_NOW.plusDays(10),
+                        FIXED_NOW);
+        when(conversationRepository.findByIdAndOwnerSubNormalizedForUpdate(convId, "alice"))
+                .thenReturn(Optional.of(conv));
         assertThat(conversationService.tryAcquireTurnLock(convId, "key-in-flight")).isTrue();
         try {
             assertThatThrownBy(() -> conversationService.deleteConversation(convId, "alice"))
                     .isInstanceOf(ConflictException.class)
                     .hasMessageContaining(ConversationService.RULE_CONVERSATION_TURN_IN_PROGRESS);
+        } finally {
+            conversationService.releaseTurnLock(convId, "key-in-flight");
+        }
+    }
+
+    @Test
+    void shouldThrowNotFoundWhenNonOwnerDeletesConversationWithActiveTurnLock() {
+        UUID convId = UUID.randomUUID();
+        when(conversationRepository.findByIdAndOwnerSubNormalizedForUpdate(convId, "bob"))
+                .thenReturn(Optional.empty());
+        assertThat(conversationService.tryAcquireTurnLock(convId, "key-in-flight")).isTrue();
+        try {
+            assertThatThrownBy(() -> conversationService.deleteConversation(convId, "bob"))
+                    .isInstanceOf(ResourceNotFoundException.class);
         } finally {
             conversationService.releaseTurnLock(convId, "key-in-flight");
         }
