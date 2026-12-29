@@ -3,10 +3,14 @@ package com.portfolio.procurement.service;
 import com.portfolio.procurement.config.CatalogEmbeddingProperties;
 import com.portfolio.procurement.model.CatalogItem;
 import com.portfolio.procurement.repository.CatalogItemRepository;
+import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -27,6 +31,9 @@ public class CatalogEmbeddingIndexService implements InitializingBean {
 
     public static final int SCHEMA_VECTOR_DIMENSIONS =
             CatalogEmbeddingProperties.DEFAULT_DIMENSIONS;
+
+    private static final String UPDATE_EMBEDDING_SQL =
+            "UPDATE catalog_items SET embedding = ?::vector, embedding_model = ?, embedding_updated_at = ? WHERE id = ?";
 
     private static final Logger log = LoggerFactory.getLogger(CatalogEmbeddingIndexService.class);
 
@@ -142,19 +149,28 @@ public class CatalogEmbeddingIndexService implements InitializingBean {
             }
 
             int indexed = 0;
-            for (Long id : missingIds) {
-                try {
-                    if (indexCatalogItem(id)) {
-                        indexed++;
-                    }
-                } catch (RuntimeException ex) {
-                    log.warn(
-                            "Skipping catalog item id={} during batch embedding reindex: {}",
-                            id,
-                            ex.getMessage());
-                }
-            }
             if (!missingIds.isEmpty()) {
+                List<CatalogItem> loadedItems = catalogItemRepository.findAllById(missingIds);
+                Map<Long, CatalogItem> itemsById = new HashMap<>(loadedItems.size());
+                for (CatalogItem item : loadedItems) {
+                    if (item != null && item.getId() != null) {
+                        itemsById.put(item.getId(), item);
+                    }
+                }
+
+                List<CatalogItem> orderedItems = new ArrayList<>(itemsById.size());
+                List<String> texts = new ArrayList<>(itemsById.size());
+                for (Long id : missingIds) {
+                    CatalogItem item = itemsById.get(id);
+                    if (item != null) {
+                        orderedItems.add(item);
+                        texts.add(buildCanonicalText(item));
+                    }
+                }
+
+                if (!orderedItems.isEmpty()) {
+                    indexed = indexBatchItems(orderedItems, texts);
+                }
                 reindexCursorId.set(missingIds.getLast());
             }
             if (indexed > 0) {
@@ -209,6 +225,58 @@ public class CatalogEmbeddingIndexService implements InitializingBean {
         return sb.toString();
     }
 
+    private int indexBatchItems(List<CatalogItem> orderedItems, List<String> texts) {
+        List<Optional<float[]>> batchVectors;
+        try {
+            batchVectors = embeddingProvider.embedBatch(texts);
+        } catch (RuntimeException ex) {
+            log.warn(
+                    "Skipping batch of {} catalog item(s) during embedding reindex: {}",
+                    orderedItems.size(),
+                    ex.getMessage());
+            return 0;
+        }
+        if (batchVectors == null || batchVectors.size() != orderedItems.size()) {
+            log.warn(
+                    "Skipping batch of {} catalog item(s) during embedding reindex due to mismatched response size={}",
+                    orderedItems.size(),
+                    batchVectors == null ? -1 : batchVectors.size());
+            return 0;
+        }
+
+        String model = embeddingProvider.model();
+        Timestamp now = Timestamp.from(Instant.now(clock));
+        List<Object[]> batchArgs = new ArrayList<>(orderedItems.size());
+        for (int i = 0; i < orderedItems.size(); i++) {
+            CatalogItem item = orderedItems.get(i);
+            Optional<float[]> maybeVector = batchVectors.get(i);
+            if (maybeVector == null || maybeVector.isEmpty()) {
+                continue;
+            }
+            try {
+                String literal = formatVectorLiteral(maybeVector.get(), properties.dimensions());
+                batchArgs.add(new Object[] {literal, model, now, item.getId()});
+            } catch (IllegalArgumentException ex) {
+                log.warn(
+                        "Skipping catalog item id={} during batch embedding reindex due to invalid vector: {}",
+                        item.getId(),
+                        ex.getMessage());
+            }
+        }
+        if (batchArgs.isEmpty()) {
+            return 0;
+        }
+
+        int[] updatedRows = jdbcTemplate.batchUpdate(UPDATE_EMBEDDING_SQL, batchArgs);
+        int indexed = 0;
+        for (int count : updatedRows) {
+            if (count > 0 || count == Statement.SUCCESS_NO_INFO) {
+                indexed++;
+            }
+        }
+        return indexed;
+    }
+
     private boolean persistEmbeddingForItem(CatalogItem item) {
         String canonicalText = buildCanonicalText(item);
         Optional<float[]> maybeVector = embeddingProvider.embed(canonicalText);
@@ -219,7 +287,7 @@ public class CatalogEmbeddingIndexService implements InitializingBean {
         Timestamp now = Timestamp.from(Instant.now(clock));
         int updated =
                 jdbcTemplate.update(
-                        "UPDATE catalog_items SET embedding = ?::vector, embedding_model = ?, embedding_updated_at = ? WHERE id = ?",
+                        UPDATE_EMBEDDING_SQL,
                         literal,
                         embeddingProvider.model(),
                         now,
