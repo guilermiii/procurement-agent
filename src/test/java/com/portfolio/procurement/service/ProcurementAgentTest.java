@@ -14,10 +14,12 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.portfolio.procurement.agent.CostTracker;
 import com.portfolio.procurement.agent.ProcurementAgent;
 import com.portfolio.procurement.agent.tools.ProcurementTools;
+import com.portfolio.procurement.agent.tools.TurnContextCollector;
 import com.portfolio.procurement.dto.AgentOrderConfirmRequest;
 import com.portfolio.procurement.dto.AgentOrderResponse;
 import com.portfolio.procurement.dto.CatalogLookupResponse;
@@ -1230,5 +1232,263 @@ class ProcurementAgentTest {
                         anyInt(),
                         anyInt(),
                         any());
+    }
+
+    @Test
+    void
+            shouldPersistStatusAndRuleTriggeredInStructuredPayloadAndKeepCatalogItemNotFoundWithSimilarAlternative()
+                    throws Exception {
+        ChatClient.Builder builder = mock(ChatClient.Builder.class);
+        ChatClient chatClient = mock(ChatClient.class);
+        ChatClient.ChatClientRequestSpec reqSpec = mock(ChatClient.ChatClientRequestSpec.class);
+        ChatClient.CallResponseSpec callSpec = mock(ChatClient.CallResponseSpec.class);
+        when(builder.build()).thenReturn(chatClient);
+        when(chatClient.prompt()).thenReturn(reqSpec);
+        when(reqSpec.system(anyString())).thenReturn(reqSpec);
+        when(reqSpec.messages(anyList())).thenReturn(reqSpec);
+        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        ArgumentCaptor<java.util.Map<String, Object>> ctxCaptor =
+                ArgumentCaptor.forClass(java.util.Map.class);
+        when(reqSpec.toolContext(ctxCaptor.capture())).thenReturn(reqSpec);
+        when(reqSpec.call()).thenReturn(callSpec);
+        when(callSpec.chatResponse())
+                .thenAnswer(
+                        inv -> {
+                            TurnContextCollector collector =
+                                    (TurnContextCollector)
+                                            ctxCaptor
+                                                    .getValue()
+                                                    .get(ProcurementTools.CTX_TURN_COLLECTOR);
+                            // Simulate searchCatalog returning empty for main item,
+                            // followed by checkInternalInventoryAndCatalog adding a similar option
+                            collector.markUncatalogedItemNotFound();
+                            collector.addCatalogOption(
+                                    new CatalogLookupResponse(
+                                            99L,
+                                            "linux server enterprise",
+                                            ItemCategory.SAAS,
+                                            "os_server",
+                                            BillingCycle.ANNUAL,
+                                            DataClassification.INTERNAL,
+                                            true,
+                                            new BigDecimal("1000.00"),
+                                            ExpenseType.OPEX,
+                                            0,
+                                            3));
+                            return new org.springframework.ai.chat.model.ChatResponse(
+                                    List.of(
+                                            new org.springframework.ai.chat.model.Generation(
+                                                    new AssistantMessage(
+                                                            "Item nao encontrado no catalogo. Veja alternativa similar."))));
+                        });
+
+        PurchaseOrderRepository orderRepo = mock(PurchaseOrderRepository.class);
+        IdempotencyService idempotencyService = mock(IdempotencyService.class);
+        ConversationService conversationService = mock(ConversationService.class);
+        AuditService auditService = mock(AuditService.class);
+        ObjectMapper mapper = new ObjectMapper();
+        UUID convId = UUID.randomUUID();
+        String msg = "preciso de 1 licenca windows-server";
+
+        when(idempotencyService.computeAgentHash("gui", "TI", msg, convId, false))
+                .thenReturn("h-not-found");
+        when(idempotencyService.findAndValidate("k-not-found", "h-not-found"))
+                .thenReturn(Optional.empty());
+        when(conversationService.tryAcquireTurnLock(convId, "k-not-found")).thenReturn(true);
+        when(conversationService.loadRecentHistory(convId, "gui")).thenReturn(List.of());
+        when(orderRepo.findByIdempotencyKey("k-not-found")).thenReturn(Optional.empty());
+        ArgumentCaptor<String> payloadCaptor = ArgumentCaptor.forClass(String.class);
+        when(conversationService.recordTurn(
+                        eq(convId),
+                        eq("gui"),
+                        eq("TI"),
+                        eq("k-not-found"),
+                        eq(msg),
+                        anyString(),
+                        eq(AgentResponseMode.CLARIFICATION),
+                        eq(null),
+                        payloadCaptor.capture(),
+                        anyInt(),
+                        anyInt(),
+                        any()))
+                .thenReturn(convId);
+
+        ProcurementAgent agent =
+                new ProcurementAgent(
+                        builder,
+                        mock(ProcurementTools.class),
+                        new CostTracker(),
+                        auditService,
+                        orderRepo,
+                        idempotencyService,
+                        mock(CatalogItemRepository.class),
+                        mock(InternalInventoryRepository.class),
+                        mock(OrderService.class),
+                        mapper,
+                        new AgentIntentClassifier(),
+                        new DepartmentScopeGuard(),
+                        conversationService);
+
+        AgentOrderResponse response = agent.handleRequest("k-not-found", "gui", "TI", msg, convId);
+
+        assertThat(response.status()).isEqualTo(OrderStatus.NEEDS_CLARIFICATION);
+        assertThat(response.ruleTriggered()).isEqualTo("CATALOG_ITEM_NOT_FOUND");
+        assertThat(response.catalogOptions()).hasSize(1);
+        JsonNode savedPayload = mapper.readTree(payloadCaptor.getValue());
+        assertThat(savedPayload.get("status").asText()).isEqualTo("NEEDS_CLARIFICATION");
+        assertThat(savedPayload.get("ruleTriggered").asText()).isEqualTo("CATALOG_ITEM_NOT_FOUND");
+    }
+
+    @Test
+    void shouldPersistStatusAndRuleTriggeredWhenNoCardsPresent() throws Exception {
+        ChatClient.Builder builder = mock(ChatClient.Builder.class);
+        ChatClient chatClient = mock(ChatClient.class);
+        ChatClient.ChatClientRequestSpec reqSpec = mock(ChatClient.ChatClientRequestSpec.class);
+        ChatClient.CallResponseSpec callSpec = mock(ChatClient.CallResponseSpec.class);
+        when(builder.build()).thenReturn(chatClient);
+        when(chatClient.prompt()).thenReturn(reqSpec);
+        when(reqSpec.system(anyString())).thenReturn(reqSpec);
+        when(reqSpec.messages(anyList())).thenReturn(reqSpec);
+        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolContext(any())).thenReturn(reqSpec);
+        when(reqSpec.call()).thenReturn(callSpec);
+        when(callSpec.chatResponse())
+                .thenReturn(
+                        new org.springframework.ai.chat.model.ChatResponse(
+                                List.of(
+                                        new org.springframework.ai.chat.model.Generation(
+                                                new AssistantMessage("Pedido registrado.")))));
+
+        PurchaseOrderRepository orderRepo = mock(PurchaseOrderRepository.class);
+        IdempotencyService idempotencyService = mock(IdempotencyService.class);
+        ConversationService conversationService = mock(ConversationService.class);
+        ObjectMapper mapper = new ObjectMapper();
+        UUID convId = UUID.randomUUID();
+        String msg = "comprar 1 mouse sem fio";
+        PurchaseOrder po =
+                new PurchaseOrder(
+                        "k-min-payload",
+                        "gui",
+                        "TI",
+                        1L,
+                        "mouse sem fio",
+                        1,
+                        null,
+                        1L,
+                        new BigDecimal("150.00"),
+                        new BigDecimal("150.00"),
+                        ExpenseType.OPEX,
+                        OrderStatus.APPROVED,
+                        "AUTO_APPROVAL_UP_TO_500",
+                        null,
+                        OffsetDateTime.now(ZoneOffset.UTC));
+
+        when(idempotencyService.computeAgentHash("gui", "TI", msg, convId, false))
+                .thenReturn("h-min-payload");
+        when(idempotencyService.findAndValidate("k-min-payload", "h-min-payload"))
+                .thenReturn(Optional.empty());
+        when(conversationService.tryAcquireTurnLock(convId, "k-min-payload")).thenReturn(true);
+        when(conversationService.loadRecentHistory(convId, "gui")).thenReturn(List.of());
+        when(orderRepo.findByIdempotencyKey("k-min-payload")).thenReturn(Optional.of(po));
+        ArgumentCaptor<String> payloadCaptor = ArgumentCaptor.forClass(String.class);
+        when(conversationService.recordTurn(
+                        eq(convId),
+                        eq("gui"),
+                        eq("TI"),
+                        eq("k-min-payload"),
+                        eq(msg),
+                        anyString(),
+                        eq(AgentResponseMode.TRANSACTION),
+                        any(),
+                        payloadCaptor.capture(),
+                        anyInt(),
+                        anyInt(),
+                        any()))
+                .thenReturn(convId);
+
+        ProcurementAgent agent =
+                new ProcurementAgent(
+                        builder,
+                        mock(ProcurementTools.class),
+                        new CostTracker(),
+                        mock(AuditService.class),
+                        orderRepo,
+                        idempotencyService,
+                        mock(CatalogItemRepository.class),
+                        mock(InternalInventoryRepository.class),
+                        mock(OrderService.class),
+                        mapper,
+                        new AgentIntentClassifier(),
+                        new DepartmentScopeGuard(),
+                        conversationService);
+
+        agent.handleRequest("k-min-payload", "gui", "TI", msg, convId);
+
+        assertThat(payloadCaptor.getValue()).isNotNull();
+        JsonNode savedPayload = mapper.readTree(payloadCaptor.getValue());
+        assertThat(savedPayload.get("status").asText()).isEqualTo("APPROVED");
+        assertThat(savedPayload.get("ruleTriggered").asText()).isEqualTo("AUTO_APPROVAL_UP_TO_500");
+    }
+
+    @Test
+    void shouldNotTriggerCatalogItemNotFoundWhenSecondSearchCatalogMatches() {
+        ChatClient.Builder builder = mock(ChatClient.Builder.class);
+        ChatClient chatClient = mock(ChatClient.class);
+        ChatClient.ChatClientRequestSpec reqSpec = mock(ChatClient.ChatClientRequestSpec.class);
+        ChatClient.CallResponseSpec callSpec = mock(ChatClient.CallResponseSpec.class);
+        when(builder.build()).thenReturn(chatClient);
+        when(chatClient.prompt()).thenReturn(reqSpec);
+        when(reqSpec.system(anyString())).thenReturn(reqSpec);
+        when(reqSpec.messages(anyList())).thenReturn(reqSpec);
+        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        ArgumentCaptor<java.util.Map<String, Object>> ctxCaptor =
+                ArgumentCaptor.forClass(java.util.Map.class);
+        when(reqSpec.toolContext(ctxCaptor.capture())).thenReturn(reqSpec);
+        when(reqSpec.call()).thenReturn(callSpec);
+        when(callSpec.chatResponse())
+                .thenAnswer(
+                        inv -> {
+                            TurnContextCollector collector =
+                                    (TurnContextCollector)
+                                            ctxCaptor
+                                                    .getValue()
+                                                    .get(ProcurementTools.CTX_TURN_COLLECTOR);
+                            collector.markUncatalogedItemNotFound();
+                            collector.markCatalogSearchMatched();
+                            return new org.springframework.ai.chat.model.ChatResponse(
+                                    List.of(
+                                            new org.springframework.ai.chat.model.Generation(
+                                                    new AssistantMessage(
+                                                            "Encontrei opcoes, informe a quantidade."))));
+                        });
+
+        PurchaseOrderRepository orderRepo = mock(PurchaseOrderRepository.class);
+        IdempotencyService idempotencyService = mock(IdempotencyService.class);
+        String msg = "quero licenca de software";
+
+        when(idempotencyService.computeAgentHash("gui", "TI", msg)).thenReturn("h-second-hit");
+        when(idempotencyService.findAndValidate("k-second-hit", "h-second-hit"))
+                .thenReturn(Optional.empty());
+        when(orderRepo.findByIdempotencyKey("k-second-hit")).thenReturn(Optional.empty());
+
+        ProcurementAgent agent =
+                new ProcurementAgent(
+                        builder,
+                        mock(ProcurementTools.class),
+                        new CostTracker(),
+                        mock(AuditService.class),
+                        orderRepo,
+                        idempotencyService,
+                        mock(CatalogItemRepository.class),
+                        mock(InternalInventoryRepository.class),
+                        mock(OrderService.class),
+                        new ObjectMapper(),
+                        new AgentIntentClassifier(),
+                        new DepartmentScopeGuard());
+
+        AgentOrderResponse response = agent.handleRequest("k-second-hit", "gui", "TI", msg);
+
+        assertThat(response.status()).isEqualTo(OrderStatus.NEEDS_CLARIFICATION);
+        assertThat(response.ruleTriggered()).isEqualTo("NEEDS_CLARIFICATION");
     }
 }

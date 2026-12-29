@@ -182,6 +182,9 @@ public class ProcurementTools {
                             ItemCategory.SAAS, SIMILAR_SOFTWARE_LIMIT);
             return new SearchCatalogResult(false, normalizedQuery, List.of(), similarSoftware);
         }
+        if (collector != null) {
+            collector.markCatalogSearchMatched();
+        }
         return new SearchCatalogResult(true, normalizedQuery, matches, List.of());
     }
 

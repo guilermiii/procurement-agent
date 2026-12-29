@@ -218,12 +218,26 @@ const AGENT_EXAMPLE_CHIPS = [
   },
 ];
 
+const STALE_PREVIEW_RULES = new Set([
+  "PREVIEW_PRICE_CHANGED",
+  "PREVIEW_SUPPLIER_CHANGED",
+  "PREVIEW_EXPENSE_TYPE_CHANGED",
+  "PREVIEW_DELIVERY_CHANGED",
+  "PREVIEW_STATUS_CHANGED",
+  "PREVIEW_APPROVER_CHANGED",
+]);
+
 let activeOrdersKeyHandler = null;
+let activeOrdersStreamAbort = null;
 
 export function cleanupOrdersListeners() {
   if (activeOrdersKeyHandler) {
     document.removeEventListener("keydown", activeOrdersKeyHandler);
     activeOrdersKeyHandler = null;
+  }
+  if (activeOrdersStreamAbort) {
+    activeOrdersStreamAbort();
+    activeOrdersStreamAbort = null;
   }
 }
 
@@ -412,13 +426,13 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
 
   function describeConversationStatus(conv) {
     if (isConversationExpired(conv)) {
-      return { label: "Expirada", badgeClass: "badge badge-warning" };
+      return { label: "Expirada", badgeClass: "badge badge-warn" };
     }
     const raw = String(conv?.status || "ACTIVE").toUpperCase();
     if (raw === "COMPLETED") {
-      return { label: "Concluída", badgeClass: "badge badge-success" };
+      return { label: "Concluída", badgeClass: "badge badge-ok" };
     }
-    return { label: "Ativa", badgeClass: "badge badge-info" };
+    return { label: "Ativa", badgeClass: "badge badge-neutral" };
   }
 
   function formatShortDate(val) {
@@ -610,6 +624,9 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       agentExpiredHint.classList.remove("hidden");
       agentTextarea.disabled = true;
       agentSubmitBtn.disabled = true;
+      for (const btn of agentThread.querySelectorAll(".quick-reply-btn, .confirmation-preview-actions button")) {
+        btn.disabled = true;
+      }
     } else {
       agentExpiredHint.classList.add("hidden");
       agentTextarea.disabled = false;
@@ -701,6 +718,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
           conversationId: detail.conversationId,
           responseMode: msg.responseMode || parsedPayload?.responseMode || "TRANSACTION",
           status: parsedPayload?.status || null,
+          ruleTriggered: parsedPayload?.ruleTriggered || null,
           beneficiaryTeam: parsedPayload?.beneficiaryTeam || null,
           justification: msg.content || parsedPayload?.justification || "Resposta recebida.",
           catalogOptions: parsedPayload?.catalogOptions || null,
@@ -736,6 +754,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       };
       setActiveConversationId(detail.conversationId, meta);
       renderHistoricalMessages(detail);
+      updateLgpdAndExpiryState();
       agentKey = newIdempotencyKey();
     } catch (err) {
       if (!isActive() || seq !== openConversationSeq) return;
@@ -938,11 +957,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
   updateConversationBadge();
   updateLgpdAndExpiryState();
 
-  const agentChatMain = el("div", { class: "agent-chat-main" }, [
-    agentChatHeader,
-    agentDeleteConfirmBox,
-    agentLgpdNotice,
-    agentThread,
+  const agentForm = el("form", { id: "agent-order-form", class: "agent-composer-form" }, [
     exampleChips,
     el("div", { class: "field" }, [
       el("label", { for: "agent-message", text: "Descreva sua solicitação em linguagem natural" }),
@@ -951,13 +966,15 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     el("div", { class: "agent-form-actions" }, [agentSubmitBtn, agentCancelBtn]),
   ]);
 
-  const agentWorkspace = el("div", { class: "agent-workspace" }, [agentHistoryPanel, agentChatMain]);
-
-  const agentForm = el("form", { id: "agent-order-form" }, [
-    sessionIdentityNote(session),
-    buildReadOnlyIdentityRow("agent"),
-    agentWorkspace,
+  const agentChatMain = el("div", { class: "agent-chat-main" }, [
+    agentChatHeader,
+    agentDeleteConfirmBox,
+    agentLgpdNotice,
+    agentThread,
+    agentForm,
   ]);
+
+  const agentWorkspace = el("div", { class: "agent-workspace" }, [agentHistoryPanel, agentChatMain]);
 
   function scrollThreadToBottom() {
     agentThread.scrollTop = agentThread.scrollHeight;
@@ -1138,7 +1155,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       maxlength: 1000,
       placeholder: "Justifique a necessidade técnica/negócio...",
     });
-    const feedbackHost = el("div", { class: "inclusion-feedback" });
+    const feedbackHost = el("div", { class: "inclusion-feedback", role: "alert" });
     const submitBtn = el("button", {
       type: "submit",
       class: "btn btn-primary btn-sm",
@@ -1240,7 +1257,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     }
 
     const pendingConfirmKey = newIdempotencyKey();
-    const feedbackHost = el("div", { class: "confirmation-preview-feedback" });
+    const feedbackHost = el("div", { class: "confirmation-preview-feedback", role: "alert" });
     const confirmBtn = el("button", {
       type: "button",
       class: "btn btn-primary btn-sm",
@@ -1300,6 +1317,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
 
     confirmBtn.addEventListener("click", async () => {
       if (confirmBtn.disabled) return;
+      const confirmGeneration = conversationResetGeneration;
       confirmBtn.disabled = true;
       adjustBtn.disabled = true;
       confirmBtn.textContent = "Confirmando...";
@@ -1316,12 +1334,17 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
             expectedTotalAmount: preview.totalAmount,
             beneficiaryTeam: preview.beneficiaryTeam || resp.beneficiaryTeam || null,
             justification: preview.justification || null,
+            expectedExpenseType: preview.expenseType ?? null,
+            expectedApproverRole: preview.expectedApproverRole ?? null,
+            expectedPredictedStatus: preview.predictedStatus ?? null,
+            expectedDeliveryDays: preview.deliveryDays ?? null,
           },
           pendingConfirmKey,
         );
-        if (!isActive()) return;
+        if (!isActive() || confirmGeneration !== conversationResetGeneration) return;
         if (confirmed.conversationId) {
-          setActiveConversationId(confirmed.conversationId);
+          const nextMeta = confirmed.conversationId === activeConversationId ? activeConversationMeta : null;
+          setActiveConversationId(confirmed.conversationId, nextMeta);
         }
         card.replaceChildren(
           el("div", { class: "chat-struct-card-header" }, [
@@ -1355,10 +1378,8 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
         });
         await loadOrdersTable({ isPostSubmitReload: true });
       } catch (err) {
-        if (!isActive()) return;
-        const isStalePreview =
-          err?.status === 409 &&
-          (err?.ruleTriggered === "PREVIEW_PRICE_CHANGED" || err?.ruleTriggered === "PREVIEW_SUPPLIER_CHANGED");
+        if (!isActive() || confirmGeneration !== conversationResetGeneration) return;
+        const isStalePreview = err?.status === 409 && STALE_PREVIEW_RULES.has(err?.ruleTriggered);
         adjustBtn.disabled = false;
         if (isStalePreview) {
           confirmBtn.disabled = true;
@@ -1517,7 +1538,10 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     if (!cleanMessage || agentSending) return;
 
     agentSending = true;
-    activeStreamController = new AbortController();
+    const streamController = new AbortController();
+    activeStreamController = streamController;
+    const abortStream = () => streamController.abort();
+    activeOrdersStreamAbort = abortStream;
     const turnGeneration = conversationResetGeneration;
     const originalText = agentSubmitBtn.textContent;
     agentSubmitBtn.disabled = true;
@@ -1539,14 +1563,14 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
 
       const resp = await api.streamAgentOrder(payload, {
         idempotencyKey,
-        signal: activeStreamController.signal,
+        signal: streamController.signal,
         onStep: (stepEvent) => {
-          if (!isActive()) return;
+          if (!isActive() || turnGeneration !== conversationResetGeneration) return;
           progress.updateStep(stepEvent);
         },
       });
       progress.remove();
-      if (!isActive()) return;
+      if (!isActive() || turnGeneration !== conversationResetGeneration) return;
 
       if (resp.conversationId) {
         const nextMeta = resp.conversationId === activeConversationId ? activeConversationMeta : null;
@@ -1617,11 +1641,16 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
         }
       }
     } finally {
-      activeStreamController = null;
-      agentSending = false;
-      agentCancelBtn.classList.add("hidden");
-      agentSubmitBtn.disabled = isConversationExpired(activeConversationMeta);
-      agentSubmitBtn.textContent = originalText;
+      if (activeOrdersStreamAbort === abortStream) {
+        activeOrdersStreamAbort = null;
+      }
+      if (activeStreamController === streamController) {
+        activeStreamController = null;
+        agentSending = false;
+        agentCancelBtn.classList.add("hidden");
+        agentSubmitBtn.disabled = isConversationExpired(activeConversationMeta);
+        agentSubmitBtn.textContent = originalText;
+      }
     }
   }
 
@@ -1931,7 +1960,11 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     tabindex: "-1",
     text: "Pedido Estruturado",
   });
-  const panelAgent = el("div", { id: "panel-agent", role: "tabpanel", "aria-labelledby": "tab-agent" }, [agentForm]);
+  const panelAgent = el("div", { id: "panel-agent", role: "tabpanel", "aria-labelledby": "tab-agent" }, [
+    sessionIdentityNote(session),
+    buildReadOnlyIdentityRow("agent"),
+    agentWorkspace,
+  ]);
   const panelStructured = el(
     "div",
     { id: "panel-structured", role: "tabpanel", "aria-labelledby": "tab-structured", hidden: "" },
@@ -3488,6 +3521,7 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
   const bodyHost = el("div", {});
   const inclusionQueueHost = el("div", { id: "catalog-inclusion-queue-host" });
   let inclusionRequests = [];
+  let inclusionQueueError = null;
   wrapper.append(pageHeader, roleHint, topFormsHost, bodyHost, inclusionQueueHost);
   root.append(wrapper);
 
@@ -4121,6 +4155,20 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
       }),
     ]);
 
+    if (inclusionQueueError) {
+      inclusionQueueHost.replaceChildren(
+        el("section", { class: "card inclusion-queue-section" }, [
+          header,
+          el("div", {
+            class: "callout callout--danger",
+            role: "alert",
+            text: `Erro ao carregar solicitações de inclusão: ${inclusionQueueError.message || "erro inesperado."}`,
+          }),
+        ]),
+      );
+      return;
+    }
+
     if (!Array.isArray(inclusionRequests) || inclusionRequests.length === 0) {
       inclusionQueueHost.replaceChildren(
         el("section", { class: "card inclusion-queue-section" }, [
@@ -4282,15 +4330,24 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
     const seq = ++listSeq;
     bodyHost.replaceChildren(skeletonLoader());
     try {
-      const [supList, catList, reqList] = await Promise.all([
+      const [supList, catList, reqResult] = await Promise.all([
         api.listSuppliers(),
         api.listCatalog(),
-        api.listCatalogInclusionRequests().catch(() => []),
+        api.listCatalogInclusionRequests().then(
+          (data) => ({ ok: true, data }),
+          (err) => ({ ok: false, err }),
+        ),
       ]);
       if (!isActive() || seq !== listSeq) return;
       suppliers = Array.isArray(supList) ? supList : [];
       catalogItems = Array.isArray(catList) ? catList : [];
-      inclusionRequests = Array.isArray(reqList) ? reqList : [];
+      if (reqResult.ok) {
+        inclusionRequests = Array.isArray(reqResult.data) ? reqResult.data : [];
+        inclusionQueueError = null;
+      } else {
+        inclusionRequests = [];
+        inclusionQueueError = reqResult.err?.status === 401 ? null : reqResult.err;
+      }
       renderInclusionQueue();
       if (!preserveSelection || !suppliers.some((s) => s.id === selectedId)) {
         selectedId = suppliers[0]?.id ?? null;

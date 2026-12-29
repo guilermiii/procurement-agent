@@ -337,6 +337,26 @@ class ProcurementToolsTest {
         assertThat(miss.similarSoftwareItems()).containsExactly(jira);
         assertThat(collector.catalogOptions()).containsExactly(monitor);
         assertThat(collector.isUncatalogedItemNotFound()).isTrue();
+
+        // Calling checkInternalInventoryAndCatalog for a similar alternative populates
+        // catalogOptions without clearing uncatalogedItemNotFound.
+        CatalogItem jiraEntity =
+                new CatalogItem(
+                        "Jira",
+                        ItemCategory.SAAS,
+                        "project_tracking",
+                        BillingCycle.ANNUAL,
+                        DataClassification.CONFIDENTIAL,
+                        true);
+        when(catalogItemRepository.findByNormalizedItemName("Jira"))
+                .thenReturn(Optional.of(jiraEntity));
+        procurementTools.checkInternalInventoryAndCatalog("Jira", ctx);
+        assertThat(collector.isUncatalogedItemNotFound()).isTrue();
+
+        // A subsequent successful searchCatalog call clears uncatalogedItemNotFound.
+        var secondHit = procurementTools.searchCatalog("monitores", 10, ctx);
+        assertThat(secondHit.found()).isTrue();
+        assertThat(collector.isUncatalogedItemNotFound()).isFalse();
     }
 
     @Test

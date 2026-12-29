@@ -27,6 +27,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.MDC;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 class AgentStepStreamingTest {
@@ -192,33 +194,60 @@ class AgentStepStreamingTest {
 
     @Test
     void mapsKnownAndUnexpectedExceptionsToSafeErrorEventsWithoutLeakingInternals() {
-        assertThat(
-                        AgentStepStreamService.toErrorEvent(
-                                        new ConflictException("Conflito de idempotência"),
-                                        "t1",
-                                        "s1")
-                                .status())
-                .isEqualTo(409);
+        AgentStreamErrorEvent conflict =
+                AgentStepStreamService.toErrorEvent(
+                        new ConflictException("Conflito de idempotência", "CONVERSATION_EXPIRED"),
+                        "t1",
+                        "s1");
+        assertThat(conflict.status()).isEqualTo(409);
+        assertThat(conflict.error()).isEqualTo("CONFLICT");
+        assertThat(conflict.ruleTriggered()).isEqualTo("CONVERSATION_EXPIRED");
+
         assertThat(
                         AgentStepStreamService.toErrorEvent(
                                         new ResourceNotFoundException("Nao encontrado"), "t1", "s1")
                                 .status())
                 .isEqualTo(404);
-        assertThat(
-                        AgentStepStreamService.toErrorEvent(
-                                        new UnprocessableEntityException(
-                                                "BUDGET_EXCEEDED", "Sem saldo"),
-                                        "t1",
-                                        "s1")
-                                .status())
-                .isEqualTo(422);
-        assertThat(
-                        AgentStepStreamService.toErrorEvent(
-                                        new IllegalArgumentException("Parametro invalido"),
-                                        "t1",
-                                        "s1")
-                                .status())
-                .isEqualTo(400);
+
+        AgentStreamErrorEvent unprocessable =
+                AgentStepStreamService.toErrorEvent(
+                        new UnprocessableEntityException("BUDGET_EXCEEDED", "Sem saldo"),
+                        "t1",
+                        "s1");
+        assertThat(unprocessable.status()).isEqualTo(422);
+        assertThat(unprocessable.error()).isEqualTo("UNPROCESSABLE_ENTITY");
+        assertThat(unprocessable.ruleTriggered()).isEqualTo("BUDGET_EXCEEDED");
+
+        AgentStreamErrorEvent forbidden =
+                AgentStepStreamService.toErrorEvent(
+                        new AccessDeniedException("role=ADMIN required"), "t1", "s1");
+        assertThat(forbidden.status()).isEqualTo(403);
+        assertThat(forbidden.error()).isEqualTo("FORBIDDEN");
+        assertThat(forbidden.ruleTriggered()).isNull();
+        assertThat(forbidden.message()).doesNotContain("role=ADMIN");
+
+        AgentStreamErrorEvent dataIntegrity =
+                AgentStepStreamService.toErrorEvent(
+                        new DataIntegrityViolationException(
+                                "ERROR: duplicate key value violates unique constraint uq_secret_col"),
+                        "t1",
+                        "s1");
+        assertThat(dataIntegrity.status()).isEqualTo(409);
+        assertThat(dataIntegrity.error()).isEqualTo("CONFLICT");
+        assertThat(dataIntegrity.ruleTriggered()).isNull();
+        assertThat(dataIntegrity.message())
+                .doesNotContain("duplicate key")
+                .doesNotContain("uq_secret_col");
+
+        AgentStreamErrorEvent badRequest =
+                AgentStepStreamService.toErrorEvent(
+                        new IllegalArgumentException(
+                                "Invalid enum value com.portfolio.internal.SecretEnum"),
+                        "t1",
+                        "s1");
+        assertThat(badRequest.status()).isEqualTo(400);
+        assertThat(badRequest.error()).isEqualTo("BAD_REQUEST");
+        assertThat(badRequest.message()).doesNotContain("SecretEnum");
 
         AgentStreamErrorEvent internalError =
                 AgentStepStreamService.toErrorEvent(
@@ -275,5 +304,120 @@ class AgentStepStreamingTest {
                                         closed))
                 .doesNotThrowAnyException();
         assertThat(anySent.get()).isFalse();
+    }
+
+    @Test
+    void timeoutEmits504ErrorEventBeforeCompletingOnce() {
+        ProcurementAgent agent = mock(ProcurementAgent.class);
+        AgentStepStreamService service = new AgentStepStreamService(agent, Duration.ofSeconds(10));
+        AtomicBoolean closed = new AtomicBoolean(false);
+        List<AgentStreamErrorEvent> errors = new ArrayList<>();
+        List<String> order = new ArrayList<>();
+
+        AgentStepStreamService.StreamSink sink =
+                new AgentStepStreamService.StreamSink() {
+                    @Override
+                    public void sendStep(AgentStepEvent event) {
+                        order.add("step");
+                    }
+
+                    @Override
+                    public void sendResult(AgentOrderResponse response) {
+                        order.add("result");
+                    }
+
+                    @Override
+                    public void sendError(AgentStreamErrorEvent error) {
+                        order.add("error");
+                        errors.add(error);
+                    }
+
+                    @Override
+                    public void complete() {
+                        order.add("complete");
+                    }
+
+                    @Override
+                    public synchronized boolean sendFinalErrorAndComplete(
+                            AgentStreamErrorEvent error) {
+                        if (!closed.compareAndSet(false, true)) {
+                            return false;
+                        }
+                        order.add("error");
+                        errors.add(error);
+                        order.add("complete");
+                        return true;
+                    }
+                };
+
+        service.handleTimeout(sink, "trace-timeout", "span-timeout");
+        service.handleTimeout(sink, "trace-timeout", "span-timeout");
+
+        assertThat(closed.get()).isTrue();
+        assertThat(order).containsExactly("error", "complete");
+        assertThat(errors).hasSize(1);
+        assertThat(errors.getFirst().status()).isEqualTo(504);
+        assertThat(errors.getFirst().error()).isEqualTo("GATEWAY_TIMEOUT");
+        assertThat(errors.getFirst().traceId()).isEqualTo("trace-timeout");
+        assertThat(errors.getFirst().spanId()).isEqualTo("span-timeout");
+    }
+
+    @Test
+    void timeoutDoesNotEmitWhenResultAlreadyCompletedStream() {
+        ProcurementAgent agent = mock(ProcurementAgent.class);
+        AgentStepStreamService service = new AgentStepStreamService(agent, Duration.ofSeconds(10));
+        AtomicBoolean closed = new AtomicBoolean(false);
+        List<String> order = new ArrayList<>();
+
+        AgentStepStreamService.StreamSink sink =
+                new AgentStepStreamService.StreamSink() {
+                    @Override
+                    public void sendStep(AgentStepEvent event) {
+                        order.add("step");
+                    }
+
+                    @Override
+                    public void sendResult(AgentOrderResponse response) {
+                        order.add("result");
+                    }
+
+                    @Override
+                    public void sendError(AgentStreamErrorEvent error) {
+                        order.add("error");
+                    }
+
+                    @Override
+                    public void complete() {
+                        order.add("complete");
+                    }
+
+                    @Override
+                    public synchronized boolean sendFinalResultAndComplete(
+                            AgentOrderResponse response) {
+                        if (!closed.compareAndSet(false, true)) {
+                            return false;
+                        }
+                        order.add("result");
+                        order.add("complete");
+                        return true;
+                    }
+
+                    @Override
+                    public synchronized boolean sendFinalErrorAndComplete(
+                            AgentStreamErrorEvent error) {
+                        if (!closed.compareAndSet(false, true)) {
+                            return false;
+                        }
+                        order.add("error");
+                        order.add("complete");
+                        return true;
+                    }
+                };
+
+        sink.sendFinalResultAndComplete(null);
+        service.handleTimeout(sink, "trace-late", "span-late");
+
+        assertThat(closed.get()).isTrue();
+        assertThat(order).containsExactly("result", "complete");
     }
 }

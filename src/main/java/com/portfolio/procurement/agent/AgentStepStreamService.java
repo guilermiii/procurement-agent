@@ -15,6 +15,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
@@ -53,21 +55,14 @@ public class AgentStepStreamService {
         String traceId = MDC.get(TRACE_ID_KEY);
         String spanId = MDC.get(SPAN_ID_KEY);
 
+        StreamSink sink = new SseStreamSink(emitter, closed);
         emitter.onCompletion(() -> closed.set(true));
-        emitter.onTimeout(
-                () -> {
-                    if (closed.compareAndSet(false, true)) {
-                        log.warn("SSE stream timed out for traceId={} spanId={}", traceId, spanId);
-                        safeComplete(emitter);
-                    }
-                });
+        emitter.onTimeout(() -> handleTimeout(sink, traceId, spanId));
         emitter.onError(
                 ex -> {
                     closed.set(true);
                     log.debug("SSE stream closed with error for traceId={}", traceId);
                 });
-
-        StreamSink sink = new SseStreamSink(emitter, closed);
         Thread.ofVirtual()
                 .name("agent-sse-", 0)
                 .start(
@@ -124,34 +119,46 @@ public class AgentStepStreamService {
                             requireConfirmationPreview,
                             listener);
 
-            if (!closed.get()) {
-                sink.sendResult(response);
-                sink.complete();
-            }
+            sink.sendFinalResultAndComplete(response);
         } catch (RuntimeException ex) {
-            if (!closed.get()) {
-                AgentStreamErrorEvent errorEvent = toErrorEvent(ex, traceId, spanId);
+            AgentStreamErrorEvent errorEvent = toErrorEvent(ex, traceId, spanId);
+            if (sink.sendFinalErrorAndComplete(errorEvent)) {
                 log.warn(
                         "SSE stream error status={} type={} traceId={} spanId={}",
                         errorEvent.status(),
                         ex.getClass().getSimpleName(),
                         traceId,
                         spanId);
-                sink.sendError(errorEvent);
-                sink.complete();
             }
         } finally {
             applyMdc(previousTraceId, previousSpanId);
         }
     }
 
+    void handleTimeout(StreamSink sink, String traceId, String spanId) {
+        AgentStreamErrorEvent timeoutEvent =
+                new AgentStreamErrorEvent(
+                        504,
+                        "GATEWAY_TIMEOUT",
+                        "Tempo limite ao processar a solicitação.",
+                        null,
+                        Instant.now(),
+                        traceId,
+                        spanId);
+        if (sink.sendFinalErrorAndComplete(timeoutEvent)) {
+            log.warn("SSE stream timed out for traceId={} spanId={}", traceId, spanId);
+        }
+    }
+
     static AgentStreamErrorEvent toErrorEvent(RuntimeException ex, String traceId, String spanId) {
         Instant now = Instant.now();
-        if (ex instanceof ConflictException) {
+        if (ex instanceof ConflictException conflict) {
             return new AgentStreamErrorEvent(
                     409,
                     "CONFLICT",
-                    sanitizeErrorMessage(ex.getMessage(), "Conflito ao processar a solicitação."),
+                    sanitizeErrorMessage(
+                            conflict.getMessage(), "Conflito ao processar a solicitação."),
+                    conflict.getRuleTriggered(),
                     now,
                     traceId,
                     spanId);
@@ -161,32 +168,50 @@ public class AgentStepStreamService {
                     404,
                     "NOT_FOUND",
                     sanitizeErrorMessage(ex.getMessage(), "Recurso não encontrado."),
+                    null,
                     now,
                     traceId,
                     spanId);
         }
-        if (ex instanceof UnprocessableEntityException) {
+        if (ex instanceof UnprocessableEntityException unprocessable) {
             return new AgentStreamErrorEvent(
                     422,
                     "UNPROCESSABLE_ENTITY",
-                    sanitizeErrorMessage(ex.getMessage(), "Regra de negócio violada."),
+                    sanitizeErrorMessage(unprocessable.getMessage(), "Regra de negócio violada."),
+                    unprocessable.getRuleTriggered(),
+                    now,
+                    traceId,
+                    spanId);
+        }
+        if (ex instanceof AccessDeniedException) {
+            return new AgentStreamErrorEvent(
+                    403,
+                    "FORBIDDEN",
+                    "Acesso negado para executar esta operação.",
+                    null,
+                    now,
+                    traceId,
+                    spanId);
+        }
+        if (ex instanceof DataIntegrityViolationException) {
+            return new AgentStreamErrorEvent(
+                    409,
+                    "CONFLICT",
+                    "Conflito de integridade dos dados. Verifique se o registro já existe ou tente novamente.",
+                    null,
                     now,
                     traceId,
                     spanId);
         }
         if (ex instanceof IllegalArgumentException) {
             return new AgentStreamErrorEvent(
-                    400,
-                    "BAD_REQUEST",
-                    sanitizeErrorMessage(ex.getMessage(), "Requisição inválida."),
-                    now,
-                    traceId,
-                    spanId);
+                    400, "BAD_REQUEST", "Requisição inválida.", null, now, traceId, spanId);
         }
         return new AgentStreamErrorEvent(
                 500,
                 "INTERNAL_ERROR",
                 "Erro interno ao processar a solicitação.",
+                null,
                 now,
                 traceId,
                 spanId);
@@ -229,6 +254,18 @@ public class AgentStepStreamService {
         void sendError(AgentStreamErrorEvent error);
 
         void complete();
+
+        default boolean sendFinalResultAndComplete(AgentOrderResponse response) {
+            sendResult(response);
+            complete();
+            return true;
+        }
+
+        default boolean sendFinalErrorAndComplete(AgentStreamErrorEvent error) {
+            sendError(error);
+            complete();
+            return true;
+        }
     }
 
     private static final class SseStreamSink implements StreamSink {
@@ -257,21 +294,48 @@ public class AgentStepStreamService {
         }
 
         @Override
-        public void complete() {
+        public synchronized void complete() {
             if (closed.compareAndSet(false, true)) {
                 safeComplete(emitter);
             }
         }
 
-        private void send(String eventName, Object payload) {
+        @Override
+        public synchronized boolean sendFinalResultAndComplete(AgentOrderResponse response) {
+            if (!closed.compareAndSet(false, true)) {
+                return false;
+            }
+            sendUnchecked(EVENT_RESULT, response);
+            safeComplete(emitter);
+            return true;
+        }
+
+        @Override
+        public synchronized boolean sendFinalErrorAndComplete(AgentStreamErrorEvent error) {
+            if (!closed.compareAndSet(false, true)) {
+                return false;
+            }
+            sendUnchecked(EVENT_ERROR, error);
+            safeComplete(emitter);
+            return true;
+        }
+
+        private synchronized void send(String eventName, Object payload) {
             if (closed.get()) {
                 return;
             }
+            if (!sendUnchecked(eventName, payload)) {
+                closed.set(true);
+            }
+        }
+
+        private boolean sendUnchecked(String eventName, Object payload) {
             try {
                 emitter.send(SseEmitter.event().name(eventName).data(payload));
+                return true;
             } catch (IOException | IllegalStateException ex) {
-                closed.set(true);
                 log.debug("SSE client disconnected while sending event={}", eventName);
+                return false;
             }
         }
     }

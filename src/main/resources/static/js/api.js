@@ -225,13 +225,44 @@ async function streamAgentOrderRequest(body, options = {}) {
       if (contentType.includes("json")) {
         return await res.json();
       }
-      return await api.createAgentOrder(body, idempotencyKey, { signal: controller.signal });
+      throw buildHttpError(
+        res.status,
+        null,
+        "Resposta inesperada do servidor de streaming (esperado text/event-stream).",
+      );
     }
 
     reader = res.body.getReader();
     const decoder = new TextDecoder("utf-8");
     let buffer = "";
+    let pendingCr = false;
     let finalResult = null;
+
+    const appendNormalized = (chunkText) => {
+      if (!chunkText) return;
+      const combined = (pendingCr ? "\r" : "") + chunkText;
+      if (combined.endsWith("\r")) {
+        pendingCr = true;
+        buffer += combined.slice(0, -1).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+      } else {
+        pendingCr = false;
+        buffer += combined.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+      }
+    };
+
+    const drainFrames = () => {
+      let boundaryIdx = buffer.indexOf("\n\n");
+      while (boundaryIdx !== -1) {
+        const rawBlock = buffer.slice(0, boundaryIdx);
+        buffer = buffer.slice(boundaryIdx + 2);
+        handleFrame(parseSseBlock(rawBlock));
+        if (finalResult !== null) {
+          return true;
+        }
+        boundaryIdx = buffer.indexOf("\n\n");
+      }
+      return false;
+    };
 
     const handleFrame = (frame) => {
       if (!frame) return;
@@ -261,20 +292,20 @@ async function streamAgentOrderRequest(body, options = {}) {
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
-      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
-      let boundaryIdx = buffer.indexOf("\n\n");
-      while (boundaryIdx !== -1) {
-        const rawBlock = buffer.slice(0, boundaryIdx);
-        buffer = buffer.slice(boundaryIdx + 2);
-        handleFrame(parseSseBlock(rawBlock));
-        if (finalResult !== null) {
-          return finalResult;
-        }
-        boundaryIdx = buffer.indexOf("\n\n");
+      appendNormalized(decoder.decode(value, { stream: true }));
+      if (drainFrames()) {
+        return finalResult;
       }
     }
 
-    buffer += decoder.decode().replace(/\r\n/g, "\n");
+    appendNormalized(decoder.decode());
+    if (pendingCr) {
+      buffer += "\n";
+      pendingCr = false;
+    }
+    if (drainFrames()) {
+      return finalResult;
+    }
     const trailing = buffer.trim();
     if (trailing) {
       handleFrame(parseSseBlock(trailing));
@@ -284,11 +315,11 @@ async function streamAgentOrderRequest(body, options = {}) {
       return finalResult;
     }
     if (!receivedAnyEvent) {
-      return await api.createAgentOrder(body, idempotencyKey, { signal: controller.signal });
+      throw new Error("Conexão de streaming encerrada sem eventos do servidor.");
     }
     throw new Error("Conexão de streaming encerrada antes da resposta final.");
   } catch (err) {
-    if (err?.name === "AbortError") {
+    if (err?.name === "AbortError" || (timedOut && err?.code === "USER_ABORT")) {
       const abortErr = new Error(
         timedOut ? "Tempo limite da requisição excedido." : "Solicitação cancelada pelo usuário.",
       );
