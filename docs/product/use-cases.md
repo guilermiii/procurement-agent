@@ -1,6 +1,6 @@
 # Casos de Uso — Procurement Agent
 
-Catálogo estruturado de casos de uso cobrindo todo o escopo **as-built** (`UC-01`..`UC-16`, schema `V1..V14`) do [Procurement Agent](../prd/conversational-agent.md).
+Catálogo estruturado de casos de uso cobrindo todo o escopo **as-built** (`UC-01`..`UC-16`, schema `V1..V15`) do [Procurement Agent](../prd/conversational-agent.md).
 
 ---
 

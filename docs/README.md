@@ -23,7 +23,7 @@ docs/
 | :--- | :--- |
 | [business-rules.md](product/business-rules.md) | **Fonte de verdade operacional** das regras determinísticas (`RN-00`..`RN-19`), precedência, locks, *Budget Hold*, RBAC e fronteira do agente. |
 | [flows.md](product/flows.md) | Diagramas de fluxo ponta a ponta (API direta, agente conversacional V1–V3, SSE, preview/confirmação, inclusão no catálogo, aprovação humana HITL, expiração TTL/LGPD e cadastros mestres). |
-| [use-cases.md](product/use-cases.md) | Catálogo de casos de uso (`UC-01`..`UC-15`) com atores, pré-condições, fluxos principais/alternativos e regras `RN-*` vinculadas. |
+| [use-cases.md](product/use-cases.md) | Catálogo de casos de uso (`UC-01`..`UC-16`) com atores, pré-condições, fluxos principais/alternativos e regras `RN-*` vinculadas. |
 | [personas-and-roles.md](product/personas-and-roles.md) | Personas de produto × roles JWT (`SecurityConfig`), matriz de permissões por endpoint/view e regras de Segregação de Funções (SoD). |
 | [glossary.md](product/glossary.md) | Glossário do domínio (CAPEX/OPEX, TCV, DoA, SoD, *Shadow IT*, *Budget Hold*, *Anti-Split 24h*, InfoSec/DPA, `beneficiaryTeam`, `responseMode`). |
 
@@ -57,6 +57,7 @@ docs/
 
 | Arquivo local | Status | Escopo |
 | :--- | :--- | :--- |
+| `docs/specs/performance-optimization-spec.md` | Implemented | Otimização de desempenho `HIGH`/`MEDIUM`, `V15`, paginação retrocompatível e linters zero-dep (`PROCU-50`..`PROCU-54`). |
 | `docs/specs/conversational-agent-spec.md` | Implemented | Experiência conversacional V1 (`RF-01`..`RF-06` + correções Red-Team `RT-01`..`RT-08`). |
 | `docs/specs/frontend-ux-evolution-spec.md` | Implemented | Evolução UX do front-end e gestão de cadastros mestres (`PROCU-22`..`PROCU-27`). |
 | `docs/specs/v3-platform-spec.md` | Implemented *(histórica)* | OAuth2/JWT, TTL de *Budget Hold* e observabilidade (`PROCU-12`..`PROCU-14`). |

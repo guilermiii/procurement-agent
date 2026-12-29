@@ -1,6 +1,6 @@
 # Fluxos de Negócio — Procurement Agent
 
-Visão ponta a ponta dos principais fluxos operacionais **vigentes** (*as-built*, schema `V1..V14`) cobrindo API direta, agente conversacional V1–V3, streaming SSE, preview/confirmação, inclusão no catálogo, aprovação humana HITL, expiração TTL/LGPD e cadastros mestres (ver [conversational-agent.md](../prd/conversational-agent.md) e [ADR-0003](../adr/0003-conversational-multi-turn-and-query-mode.md)..[ADR-0007](../adr/0007-authenticated-step-event-streaming.md)).
+Visão ponta a ponta dos principais fluxos operacionais **vigentes** (*as-built*, schema `V1..V15`) cobrindo API direta, agente conversacional V1–V3, streaming SSE, preview/confirmação, inclusão no catálogo, aprovação humana HITL, expiração TTL/LGPD e cadastros mestres (ver [conversational-agent.md](../prd/conversational-agent.md) e [ADR-0003](../adr/0003-conversational-multi-turn-and-query-mode.md)..[ADR-0007](../adr/0007-authenticated-step-event-streaming.md)).
 
 > **Referências:** [business-rules.md](business-rules.md) · [use-cases.md](use-cases.md) · [personas-and-roles.md](personas-and-roles.md)
 
