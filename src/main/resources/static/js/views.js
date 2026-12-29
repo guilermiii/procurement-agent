@@ -360,24 +360,96 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     ]);
   }
 
-  // Tab 1: AI Assistant (Guided Chat UI - PROCU-33)
-  let activeConversationId = sessionStorage.getItem(AGENT_CONVERSATION_STORAGE_KEY) || null;
+  // Tab 1: AI Assistant (Guided Chat UI - PROCU-33 + Cross-session History & LGPD - PROCU-38)
+  const HISTORY_PAGE_SIZE = 20;
+
+  function readStoredConversationId() {
+    try {
+      return (
+        localStorage.getItem(AGENT_CONVERSATION_STORAGE_KEY) ||
+        sessionStorage.getItem(AGENT_CONVERSATION_STORAGE_KEY) ||
+        null
+      );
+    } catch {
+      return sessionStorage.getItem(AGENT_CONVERSATION_STORAGE_KEY) || null;
+    }
+  }
+
+  function writeStoredConversationId(nextId) {
+    if (nextId) {
+      sessionStorage.setItem(AGENT_CONVERSATION_STORAGE_KEY, nextId);
+      try {
+        localStorage.setItem(AGENT_CONVERSATION_STORAGE_KEY, nextId);
+      } catch {
+        // Ignore storage quota / privacy mode errors.
+      }
+    } else {
+      sessionStorage.removeItem(AGENT_CONVERSATION_STORAGE_KEY);
+      try {
+        localStorage.removeItem(AGENT_CONVERSATION_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors.
+      }
+    }
+  }
+
+  function isConversationExpired(conv) {
+    if (!conv) return false;
+    if (String(conv.status || "").toUpperCase() === "EXPIRED") {
+      return true;
+    }
+    if (conv.expiresAt) {
+      const expiresMs = Date.parse(conv.expiresAt);
+      if (Number.isFinite(expiresMs) && expiresMs <= Date.now()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function describeConversationStatus(conv) {
+    if (isConversationExpired(conv)) {
+      return { label: "Expirada", badgeClass: "badge badge-warning" };
+    }
+    const raw = String(conv?.status || "ACTIVE").toUpperCase();
+    if (raw === "COMPLETED") {
+      return { label: "Concluída", badgeClass: "badge badge-success" };
+    }
+    return { label: "Ativa", badgeClass: "badge badge-info" };
+  }
+
+  function formatShortDate(val) {
+    if (!val) return "—";
+    const parsed = new Date(val);
+    if (Number.isNaN(parsed.getTime())) return String(val);
+    return parsed.toLocaleDateString("pt-BR");
+  }
+
+  let activeConversationId = readStoredConversationId();
+  let activeConversationMeta = null;
   let agentSending = false;
   let activeStreamController = null;
   let conversationResetGeneration = 0;
   let agentKey = newIdempotencyKey();
+  let historyItems = [];
+  let historyPage = 0;
+  let historyHasMore = false;
+  let historyLoading = false;
+  let historySeq = 0;
+  let openConversationSeq = 0;
+  let deletingConversation = false;
 
-  function setActiveConversationId(nextId) {
+  function setActiveConversationId(nextId, meta = null) {
     activeConversationId = nextId ? String(nextId).trim() : null;
-    if (activeConversationId) {
-      sessionStorage.setItem(AGENT_CONVERSATION_STORAGE_KEY, activeConversationId);
-    } else {
-      sessionStorage.removeItem(AGENT_CONVERSATION_STORAGE_KEY);
-    }
+    activeConversationMeta = activeConversationId ? meta : null;
+    writeStoredConversationId(activeConversationId);
     updateConversationBadge();
+    updateLgpdAndExpiryState();
+    renderHistoryList();
   }
 
   const agentConvBadge = el("span", { class: "badge badge-neutral mono", text: "Nova conversa" });
+  const agentConvStatusBadge = el("span", { class: "badge badge-neutral hidden" });
 
   function updateConversationBadge() {
     if (activeConversationId) {
@@ -386,7 +458,385 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       agentConvBadge.textContent = "Nova conversa";
     }
   }
-  updateConversationBadge();
+
+  const agentHistoryRefreshBtn = el("button", {
+    id: "agent-history-refresh-btn",
+    type: "button",
+    class: "btn btn-secondary btn-sm",
+    text: "Atualizar",
+    onclick: () => {
+      loadConversationsHistory({ reset: true, restoreActive: false });
+    },
+  });
+
+  const agentHistoryList = el("ul", {
+    id: "agent-history-list",
+    class: "agent-history-list",
+    role: "list",
+    "aria-label": "Conversas salvas",
+  });
+
+  const agentHistoryLoadMoreBtn = el("button", {
+    id: "agent-history-load-more-btn",
+    type: "button",
+    class: "btn btn-secondary btn-sm agent-history-load-more hidden",
+    text: "Carregar mais",
+    onclick: () => {
+      if (!historyLoading && historyHasMore) {
+        loadConversationsHistory({ reset: false, restoreActive: false });
+      }
+    },
+  });
+
+  const agentHistoryPanel = el(
+    "aside",
+    {
+      id: "agent-history-panel",
+      class: "agent-history-panel",
+      "aria-label": "Histórico de conversas",
+    },
+    [
+      el("div", { class: "agent-history-header" }, [
+        el("h3", { class: "agent-history-title", text: "Histórico" }),
+        agentHistoryRefreshBtn,
+      ]),
+      agentHistoryList,
+      agentHistoryLoadMoreBtn,
+    ],
+  );
+
+  const agentDeleteConvBtn = el("button", {
+    id: "agent-delete-conversation-btn",
+    type: "button",
+    class: "btn btn-secondary btn-sm hidden",
+    text: "Excluir conversa",
+    onclick: () => {
+      if (!activeConversationId) return;
+      agentDeleteConfirmBox.classList.remove("hidden");
+      agentDeleteConfirmBtn.focus();
+    },
+  });
+
+  const agentDeleteCancelBtn = el("button", {
+    id: "agent-delete-cancel-btn",
+    type: "button",
+    class: "btn btn-secondary btn-sm",
+    text: "Cancelar",
+    onclick: () => {
+      agentDeleteConfirmBox.classList.add("hidden");
+      agentDeleteConvBtn.focus();
+    },
+  });
+
+  const agentDeleteConfirmBtn = el("button", {
+    id: "agent-delete-confirm-btn",
+    type: "button",
+    class: "btn btn-danger btn-sm",
+    text: "Confirmar exclusão",
+    onclick: async () => {
+      await handleDeleteActiveConversation();
+    },
+  });
+
+  const agentDeleteConfirmBox = el(
+    "div",
+    {
+      id: "agent-delete-confirm",
+      class: "agent-delete-confirm hidden",
+      role: "alertdialog",
+      "aria-label": "Confirmar exclusão de conversa",
+    },
+    [
+      el("p", {
+        class: "agent-delete-confirm-text",
+        text: "Excluir esta conversa permanentemente? Os registros fiscais de pedidos e auditoria (audit_logs) serão preservados para compliance.",
+      }),
+      el("div", { class: "agent-delete-confirm-actions" }, [agentDeleteConfirmBtn, agentDeleteCancelBtn]),
+    ],
+  );
+
+  const agentLgpdText = el("p", {
+    id: "agent-lgpd-retention-text",
+    class: "agent-lgpd-text",
+    text: "Política LGPD: conversas ficam disponíveis por até 30 dias (até a data de expiração) e podem ser excluídas voluntariamente a qualquer momento. Registros fiscais em audit_logs permanecem imutáveis.",
+  });
+
+  const agentExpiredHint = el("p", {
+    id: "agent-expired-hint",
+    class: "agent-expired-hint hidden",
+    text: "Esta conversa expirou e está em modo somente leitura (arquivada). Inicie uma nova conversa para enviar novas mensagens.",
+  });
+
+  const agentLgpdNotice = el(
+    "div",
+    { class: "agent-lgpd-notice", role: "note", "aria-label": "Política de retenção LGPD" },
+    [agentLgpdText, agentExpiredHint],
+  );
+
+  function updateLgpdAndExpiryState() {
+    const expired = isConversationExpired(activeConversationMeta);
+    if (activeConversationId) {
+      agentDeleteConvBtn.classList.remove("hidden");
+    } else {
+      agentDeleteConvBtn.classList.add("hidden");
+      agentDeleteConfirmBox.classList.add("hidden");
+    }
+
+    if (activeConversationMeta) {
+      const statusDesc = describeConversationStatus(activeConversationMeta);
+      agentConvStatusBadge.className = statusDesc.badgeClass;
+      agentConvStatusBadge.textContent = statusDesc.label;
+      agentConvStatusBadge.classList.remove("hidden");
+      const expiryLabel = formatShortDate(activeConversationMeta.expiresAt);
+      agentLgpdText.textContent = `Política LGPD: retenção até ${expiryLabel} (padrão 30 dias). Você pode excluir esta conversa voluntariamente; registros fiscais em audit_logs permanecem imutáveis.`;
+    } else {
+      agentConvStatusBadge.className = "badge badge-neutral hidden";
+      agentConvStatusBadge.textContent = "";
+      agentLgpdText.textContent =
+        "Política LGPD: conversas ficam disponíveis por até 30 dias (até a data de expiração) e podem ser excluídas voluntariamente a qualquer momento. Registros fiscais em audit_logs permanecem imutáveis.";
+    }
+
+    if (expired) {
+      agentExpiredHint.classList.remove("hidden");
+      agentTextarea.disabled = true;
+      agentSubmitBtn.disabled = true;
+    } else {
+      agentExpiredHint.classList.add("hidden");
+      agentTextarea.disabled = false;
+      if (!agentSending) {
+        agentSubmitBtn.disabled = false;
+      }
+    }
+  }
+
+  function renderHistoryList(errorMessage = null) {
+    agentHistoryList.replaceChildren();
+    if (errorMessage) {
+      agentHistoryList.append(el("li", { class: "agent-history-empty", text: errorMessage }));
+      agentHistoryLoadMoreBtn.classList.add("hidden");
+      return;
+    }
+    if (!historyItems.length) {
+      agentHistoryList.append(
+        el("li", {
+          class: "agent-history-empty",
+          text: historyLoading ? "Carregando histórico..." : "Nenhuma conversa anterior encontrada.",
+        }),
+      );
+      agentHistoryLoadMoreBtn.classList.add("hidden");
+      return;
+    }
+
+    for (const item of historyItems) {
+      const isSelected = activeConversationId && item.conversationId === activeConversationId;
+      const statusDesc = describeConversationStatus(item);
+      const itemBtn = el(
+        "button",
+        {
+          type: "button",
+          class: isSelected ? "agent-history-item is-active" : "agent-history-item",
+          "aria-current": isSelected ? "true" : null,
+          "data-conversation-id": item.conversationId,
+          onclick: () => {
+            openConversation(item.conversationId);
+          },
+        },
+        [
+          el("div", { class: "agent-history-item-top" }, [
+            el("span", {
+              class: "mono agent-history-item-id",
+              text: `#${String(item.conversationId || "").slice(0, 8)}`,
+            }),
+            el("span", { class: statusDesc.badgeClass, text: statusDesc.label }),
+          ]),
+          el("div", { class: "agent-history-item-meta" }, [
+            el("span", { text: item.department || "TI" }),
+            el("span", { class: "tabular-nums", text: `Expira: ${formatShortDate(item.expiresAt)}` }),
+          ]),
+        ],
+      );
+      agentHistoryList.append(el("li", { class: "agent-history-list-row" }, [itemBtn]));
+    }
+
+    if (historyHasMore) {
+      agentHistoryLoadMoreBtn.classList.remove("hidden");
+      agentHistoryLoadMoreBtn.disabled = historyLoading;
+      agentHistoryLoadMoreBtn.textContent = historyLoading ? "Carregando..." : "Carregar mais";
+    } else {
+      agentHistoryLoadMoreBtn.classList.add("hidden");
+    }
+  }
+
+  function renderHistoricalMessages(detail) {
+    agentThread.replaceChildren();
+    resultBox.className = "card result-card hidden";
+    resultBox.replaceChildren();
+    const messages = Array.isArray(detail?.messages) ? detail.messages : [];
+    for (const msg of messages) {
+      const role = String(msg?.role || "").toUpperCase();
+      if (role === "USER") {
+        appendUserBubble(msg.content || "");
+      } else {
+        let parsedPayload = null;
+        if (typeof msg?.structuredPayload === "string" && msg.structuredPayload.trim()) {
+          try {
+            parsedPayload = JSON.parse(msg.structuredPayload);
+          } catch {
+            parsedPayload = null;
+          }
+        } else if (msg?.structuredPayload && typeof msg.structuredPayload === "object") {
+          parsedPayload = msg.structuredPayload;
+        }
+        appendAssistantBubble({
+          conversationId: detail.conversationId,
+          responseMode: msg.responseMode || parsedPayload?.responseMode || "TRANSACTION",
+          status: parsedPayload?.status || null,
+          beneficiaryTeam: parsedPayload?.beneficiaryTeam || null,
+          justification: msg.content || parsedPayload?.justification || "Resposta recebida.",
+          catalogOptions: parsedPayload?.catalogOptions || null,
+          budgetSummaries: parsedPayload?.budgetSummaries || null,
+          orderSummaries: parsedPayload?.orderSummaries || null,
+          quickReplies: parsedPayload?.quickReplies || null,
+          catalogInclusion: parsedPayload?.catalogInclusion || null,
+          confirmationPreview: parsedPayload?.confirmationPreview || null,
+        });
+      }
+    }
+  }
+
+  async function openConversation(conversationId, { silentMissing = false } = {}) {
+    const cleanId = conversationId ? String(conversationId).trim() : "";
+    if (!cleanId) return;
+    const seq = ++openConversationSeq;
+    conversationResetGeneration += 1;
+    if (activeStreamController) {
+      activeStreamController.abort();
+    }
+    agentDeleteConfirmBox.classList.add("hidden");
+    try {
+      const detail = await api.getConversation(cleanId);
+      if (!isActive() || seq !== openConversationSeq) return;
+      const meta = {
+        conversationId: detail.conversationId,
+        department: detail.department,
+        status: detail.status,
+        expiresAt: detail.expiresAt,
+        createdAt: detail.createdAt,
+        updatedAt: detail.updatedAt,
+      };
+      setActiveConversationId(detail.conversationId, meta);
+      renderHistoricalMessages(detail);
+      agentKey = newIdempotencyKey();
+    } catch (err) {
+      if (!isActive() || seq !== openConversationSeq) return;
+      if (err?.status === 404) {
+        if (activeConversationId === cleanId) {
+          setActiveConversationId(null, null);
+        }
+        historyItems = historyItems.filter((item) => item.conversationId !== cleanId);
+        renderHistoryList();
+        if (!silentMissing) {
+          notify("Conversa não encontrada ou já excluída.", "warn");
+        }
+        return;
+      }
+      if (!silentMissing) {
+        notify(`Falha ao abrir conversa: ${err.message}`, "error");
+      }
+    }
+  }
+
+  async function loadConversationsHistory({ reset = true, restoreActive = false } = {}) {
+    if (!getToken()) {
+      historyItems = [];
+      historyHasMore = false;
+      renderHistoryList("Conecte uma sessão para ver seu histórico.");
+      return;
+    }
+    const seq = ++historySeq;
+    const nextPage = reset ? 0 : historyPage + 1;
+    historyLoading = true;
+    if (reset && !historyItems.length) {
+      renderHistoryList();
+    }
+    try {
+      const rows = await api.listConversations({ limit: HISTORY_PAGE_SIZE, page: nextPage });
+      if (!isActive() || seq !== historySeq) return;
+      const pageRows = Array.isArray(rows) ? rows : [];
+      historyPage = nextPage;
+      historyHasMore = pageRows.length >= HISTORY_PAGE_SIZE;
+      if (reset) {
+        historyItems = pageRows;
+      } else {
+        const seen = new Set(historyItems.map((item) => item.conversationId));
+        for (const row of pageRows) {
+          if (row?.conversationId && !seen.has(row.conversationId)) {
+            historyItems.push(row);
+            seen.add(row.conversationId);
+          }
+        }
+      }
+      if (activeConversationId) {
+        const matchingMeta = historyItems.find((item) => item.conversationId === activeConversationId);
+        if (matchingMeta) {
+          activeConversationMeta = matchingMeta;
+          updateLgpdAndExpiryState();
+        }
+      }
+      historyLoading = false;
+      renderHistoryList();
+      if (restoreActive && activeConversationId) {
+        await openConversation(activeConversationId, { silentMissing: true });
+      }
+    } catch (err) {
+      if (!isActive() || seq !== historySeq) return;
+      historyLoading = false;
+      if (err?.status === 401) {
+        historyItems = [];
+        historyHasMore = false;
+        renderHistoryList("Conecte uma sessão para ver seu histórico.");
+        return;
+      }
+      if (!historyItems.length) {
+        renderHistoryList("Histórico temporariamente indisponível.");
+      } else {
+        renderHistoryList();
+      }
+    }
+  }
+
+  async function handleDeleteActiveConversation() {
+    if (!activeConversationId || deletingConversation) return;
+    const targetId = activeConversationId;
+    deletingConversation = true;
+    agentDeleteConfirmBtn.disabled = true;
+    agentDeleteCancelBtn.disabled = true;
+    try {
+      await api.deleteConversation(targetId);
+      if (!isActive()) return;
+      conversationResetGeneration += 1;
+      if (activeStreamController) {
+        activeStreamController.abort();
+      }
+      historyItems = historyItems.filter((item) => item.conversationId !== targetId);
+      agentDeleteConfirmBox.classList.add("hidden");
+      setActiveConversationId(null, null);
+      agentThread.replaceChildren();
+      resultBox.className = "card result-card hidden";
+      resultBox.replaceChildren();
+      agentTextarea.value = "";
+      agentKey = newIdempotencyKey();
+      notify("Conversa excluída. Registros fiscais em auditoria foram preservados.", "info");
+    } catch (err) {
+      if (!isActive()) return;
+      agentDeleteConfirmBox.classList.add("hidden");
+      notify(err.message || "Falha ao excluir conversa.", "error", { ruleTriggered: err.ruleTriggered });
+    } finally {
+      deletingConversation = false;
+      agentDeleteConfirmBtn.disabled = false;
+      agentDeleteCancelBtn.disabled = false;
+    }
+  }
 
   const agentThread = el("div", {
     id: "agent-chat-thread",
@@ -399,14 +849,15 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
   const agentNewConvBtn = el("button", {
     id: "agent-new-conversation-btn",
     type: "button",
-    class: "btn btn-secondary",
+    class: "btn btn-secondary btn-sm",
     text: "Nova conversa",
     onclick: () => {
       conversationResetGeneration += 1;
+      openConversationSeq += 1;
       if (activeStreamController) {
         activeStreamController.abort();
       }
-      setActiveConversationId(null);
+      setActiveConversationId(null, null);
       agentThread.replaceChildren();
       resultBox.className = "card result-card hidden";
       resultBox.replaceChildren();
@@ -417,8 +868,12 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
   });
 
   const agentChatHeader = el("div", { class: "agent-chat-header" }, [
-    el("div", { class: "agent-chat-meta" }, [el("span", { text: "Sessão de conversa:" }), agentConvBadge]),
-    agentNewConvBtn,
+    el("div", { class: "agent-chat-meta" }, [
+      el("span", { text: "Sessão de conversa:" }),
+      agentConvBadge,
+      agentConvStatusBadge,
+    ]),
+    el("div", { class: "agent-chat-header-actions" }, [agentDeleteConvBtn, agentNewConvBtn]),
   ]);
 
   const agentTextarea = el("textarea", {
@@ -463,10 +918,13 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     },
   });
 
-  const agentForm = el("form", { id: "agent-order-form" }, [
-    sessionIdentityNote(session),
-    buildReadOnlyIdentityRow("agent"),
+  updateConversationBadge();
+  updateLgpdAndExpiryState();
+
+  const agentChatMain = el("div", { class: "agent-chat-main" }, [
     agentChatHeader,
+    agentDeleteConfirmBox,
+    agentLgpdNotice,
     agentThread,
     exampleChips,
     el("div", { class: "field" }, [
@@ -474,6 +932,14 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       agentTextarea,
     ]),
     el("div", { class: "agent-form-actions" }, [agentSubmitBtn, agentCancelBtn]),
+  ]);
+
+  const agentWorkspace = el("div", { class: "agent-workspace" }, [agentHistoryPanel, agentChatMain]);
+
+  const agentForm = el("form", { id: "agent-order-form" }, [
+    sessionIdentityNote(session),
+    buildReadOnlyIdentityRow("agent"),
+    agentWorkspace,
   ]);
 
   function scrollThreadToBottom() {
@@ -1066,7 +1532,8 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       if (!isActive()) return;
 
       if (resp.conversationId) {
-        setActiveConversationId(resp.conversationId);
+        setActiveConversationId(resp.conversationId, activeConversationMeta);
+        loadConversationsHistory({ reset: true, restoreActive: false });
       }
 
       appendAssistantBubble(resp);
@@ -1885,7 +2352,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
   }
 
   root.append(intakeCard, resultBox, listContainer, drawer);
-  await Promise.all([loadOrdersTable(), loadLookups()]);
+  await Promise.all([loadOrdersTable(), loadLookups(), loadConversationsHistory({ reset: true, restoreActive: true })]);
 }
 
 const REJECTION_QUICK_CHIPS = ["Fora do orçamento", "Usar alternativa homologada", "Falta justificativa"];

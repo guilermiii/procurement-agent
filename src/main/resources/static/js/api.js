@@ -321,6 +321,17 @@ export const api = {
       body: JSON.stringify(body),
       timeoutMs: 30_000,
     }),
+  listConversations: ({ limit = 20, page = 0 } = {}) => {
+    const qs = new URLSearchParams();
+    qs.set("limit", String(limit));
+    qs.set("page", String(page));
+    return request(`/api/agent/conversations?${qs.toString()}`);
+  },
+  getConversation: (conversationId) => request(`/api/agent/conversations/${encodeURIComponent(conversationId)}`),
+  deleteConversation: (conversationId) =>
+    request(`/api/agent/conversations/${encodeURIComponent(conversationId)}`, {
+      method: "DELETE",
+    }),
   decideApproval: (orderId, body) =>
     request(`/api/approvals/${encodeURIComponent(orderId)}/decision`, {
       method: "POST",
