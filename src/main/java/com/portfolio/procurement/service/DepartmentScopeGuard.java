@@ -13,6 +13,7 @@ public class DepartmentScopeGuard {
     public static final int MAX_BENEFICIARY_TEAM_LENGTH = 100;
 
     private static final Pattern COMBINING_MARKS = Pattern.compile("\\p{M}+");
+    private static final Pattern FORMAT_CHARS = Pattern.compile("\\p{Cf}+");
     private static final Pattern WHITESPACE = Pattern.compile("\\s+");
     private static final Pattern CONTROL_CHARS = Pattern.compile("[\\r\\n\\t\\p{Cntrl}]+");
 
@@ -144,7 +145,9 @@ public class DepartmentScopeGuard {
     }
 
     private static String normalize(String raw) {
-        String lower = raw.trim().toLowerCase(Locale.ROOT);
+        String withoutFormat = FORMAT_CHARS.matcher(raw).replaceAll("");
+        String nfkc = Normalizer.normalize(withoutFormat, Normalizer.Form.NFKC);
+        String lower = nfkc.trim().toLowerCase(Locale.ROOT);
         String nfd = Normalizer.normalize(lower, Normalizer.Form.NFD);
         String withoutAccents = COMBINING_MARKS.matcher(nfd).replaceAll("");
         return WHITESPACE.matcher(withoutAccents).replaceAll(" ").trim();

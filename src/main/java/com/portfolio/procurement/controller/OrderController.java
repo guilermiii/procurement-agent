@@ -6,6 +6,7 @@ import com.portfolio.procurement.security.JwtClaimExtractor;
 import com.portfolio.procurement.service.OrderService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import java.util.List;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
@@ -35,7 +36,7 @@ public class OrderController {
 
     @PostMapping
     public ResponseEntity<OrderResponse> createOrder(
-            @RequestHeader("Idempotency-Key") @NotBlank String idempotencyKey,
+            @RequestHeader("Idempotency-Key") @NotBlank @Size(max = 100) String idempotencyKey,
             @Valid @RequestBody CreateOrderRequest request,
             JwtAuthenticationToken authentication) {
         String requester = jwtClaimExtractor.extractSubject(authentication.getToken());
@@ -66,12 +67,22 @@ public class OrderController {
     }
 
     @GetMapping("/{id}")
-    public OrderResponse getById(@PathVariable Long id) {
-        return OrderResponse.from(orderService.findById(id));
+    public OrderResponse getById(@PathVariable Long id, JwtAuthenticationToken authentication) {
+        if (jwtClaimExtractor.hasPrivilegedReadAccess(authentication)) {
+            return OrderResponse.from(orderService.findById(id));
+        }
+        String requester = jwtClaimExtractor.extractSubject(authentication.getToken());
+        return OrderResponse.from(orderService.findByIdForRequester(id, requester));
     }
 
     @GetMapping
-    public List<OrderResponse> listAll() {
-        return orderService.findAll().stream().map(OrderResponse::from).toList();
+    public List<OrderResponse> listAll(JwtAuthenticationToken authentication) {
+        if (jwtClaimExtractor.hasPrivilegedReadAccess(authentication)) {
+            return orderService.findAll().stream().map(OrderResponse::from).toList();
+        }
+        String requester = jwtClaimExtractor.extractSubject(authentication.getToken());
+        return orderService.findAllByRequester(requester).stream()
+                .map(OrderResponse::from)
+                .toList();
     }
 }

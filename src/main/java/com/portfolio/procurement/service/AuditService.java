@@ -60,4 +60,8 @@ public class AuditService {
     public List<AuditLog> findAll() {
         return auditLogRepository.findAll(Sort.by(Sort.Direction.DESC, "createdAt", "id"));
     }
+
+    public List<AuditLog> findByRequester(String requester) {
+        return auditLogRepository.findByRequesterNormalizedOrderByCreatedAtDescIdDesc(requester);
+    }
 }

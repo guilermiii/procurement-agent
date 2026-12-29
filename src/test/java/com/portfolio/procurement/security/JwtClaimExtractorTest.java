@@ -83,4 +83,29 @@ class JwtClaimExtractorTest {
         assertThatThrownBy(() -> extractor.extractApproverRole(employeeOnly))
                 .isInstanceOf(AccessDeniedException.class);
     }
+
+    @Test
+    void identifiesPrivilegedReadRolesCorrectly() {
+        assertThat(
+                        extractor.hasPrivilegedReadAccess(
+                                List.of(new SimpleGrantedAuthority("ROLE_IT_MANAGER"))))
+                .isTrue();
+        assertThat(
+                        extractor.hasPrivilegedReadAccess(
+                                List.of(new SimpleGrantedAuthority("ROLE_IT_DIRECTOR"))))
+                .isTrue();
+        assertThat(
+                        extractor.hasPrivilegedReadAccess(
+                                List.of(new SimpleGrantedAuthority("ROLE_ADMIN"))))
+                .isTrue();
+        assertThat(
+                        extractor.hasPrivilegedReadAccess(
+                                List.of(new SimpleGrantedAuthority("ROLE_OPS"))))
+                .isTrue();
+        assertThat(
+                        extractor.hasPrivilegedReadAccess(
+                                List.of(new SimpleGrantedAuthority("ROLE_EMPLOYEE"))))
+                .isFalse();
+        assertThat(extractor.hasPrivilegedReadAccess(List.of())).isFalse();
+    }
 }

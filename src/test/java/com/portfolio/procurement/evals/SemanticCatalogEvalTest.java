@@ -49,7 +49,7 @@ class SemanticCatalogEvalTest {
                     1L, new float[] {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f}, // monitor 27 polegadas
                     2L, new float[] {0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f}, // notebook
                     3L, new float[] {0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f}, // jira software
-                    4L, new float[] {0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f}, // zoom pro
+                    4L, new float[] {0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f}, // crm corporativo
                     5L, new float[] {0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f}, // mouse sem fio
                     6L, new float[] {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f} // estacao dock usb
                     );
@@ -62,7 +62,7 @@ class SemanticCatalogEvalTest {
                     new float[] {0.10f, 0.95f, 0.0f, 0.0f, 0.0f, 0.05f},
                     "ferramenta para acompanhar sprints e backlog",
                     new float[] {0.0f, 0.0f, 0.94f, 0.15f, 0.0f, 0.0f},
-                    "plataforma de reuniao em video com clientes",
+                    "sistema para gestao de clientes e funil de vendas",
                     new float[] {0.0f, 0.0f, 0.12f, 0.97f, 0.0f, 0.0f},
                     "periferico ergonomico para apontar na tela",
                     new float[] {0.12f, 0.0f, 0.0f, 0.0f, 0.93f, 0.08f},
@@ -236,11 +236,11 @@ class SemanticCatalogEvalTest {
                         3L),
                 withId(
                         new CatalogItem(
-                                "zoom pro",
+                                "crm corporativo",
                                 ItemCategory.SAAS,
-                                "video_conferencing",
+                                "crm",
                                 BillingCycle.MONTHLY,
-                                DataClassification.CONFIDENTIAL,
+                                DataClassification.RESTRICTED_PII,
                                 true),
                         4L),
                 withId(
