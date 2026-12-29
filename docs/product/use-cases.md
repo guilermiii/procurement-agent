@@ -1,6 +1,6 @@
 # Casos de Uso — Procurement Agent
 
-Catálogo estruturado de casos de uso cobrindo o comportamento **vigente** (`UC-01`..`UC-09`) e o escopo **conversacional V1** planejado em [conversational-agent.md](../prd/conversational-agent.md) (`UC-10`..`UC-12`; spec local: `docs/specs/conversational-agent-spec.md`).
+Catálogo estruturado de casos de uso cobrindo todo o escopo **as-built** (`UC-01`..`UC-16`, schema `V1..V14`) do [Procurement Agent](../prd/conversational-agent.md).
 
 ---
 
@@ -17,9 +17,13 @@ Catálogo estruturado de casos de uso cobrindo o comportamento **vigente** (`UC-
 | `UC-07` | Gerir fornecedores, catálogo e cotações | `IT_DIRECTOR` / `ADMIN` | `RN-00`, `RN-18` | Implementado |
 | `UC-08` | Submeter pedido em linguagem natural (*one-shot*) | Colaborador de TI | `RN-00`..`RN-12`, `RN-15`, `RN-16`, `RN-19` | Implementado |
 | `UC-09` | Consultar orçamento, estoque, pedidos e auditoria (REST) | Qualquer autenticado | `RN-00`, `RN-16` | Implementado |
-| `UC-10` | Esclarecer pedido ambíguo *multi-turn* (*"monitores"*) | Colaborador de TI | PRD `RF-02`, `RF-04`, `RF-05`, `RF-06` | Planejado (V1) |
-| `UC-11` | Tratar item fora do catálogo sem `404` (*"windows-server"*) | Colaborador de TI / Compras | PRD `RF-02`, `RF-07` (V2 ticket) | Planejado (V1/V2) |
-| `UC-12` | Responder consultas *read-only* sem efeito colateral | Colaborador de TI | PRD `RF-01`, `RF-03` | Planejado (V1) |
+| `UC-10` | Esclarecer pedido ambíguo *multi-turn* (*"monitores"*) | Colaborador de TI | PRD `RF-02`, `RF-04`, `RF-05`, `RF-06` | Implementado (V1) |
+| `UC-11` | Tratar item fora do catálogo sem `404` e abrir inclusão (`V12`/`V14`) | Colaborador de TI / Compras | PRD `RF-02`, `RF-07`, `RN-19` | Implementado (V1/V2) |
+| `UC-12` | Responder consultas *read-only* sem efeito colateral | Colaborador de TI | PRD `RF-01`, `RF-03`, `RN-19` | Implementado (V1) |
+| `UC-13` | Confirmar pedido *multi-turn* via preview determinístico revalidado | Colaborador de TI | PRD `RF-08`, `RN-15`, `RN-19` | Implementado (V2) |
+| `UC-14` | Acompanhar progresso em tempo real via `fetch` SSE autenticado | Colaborador de TI | PRD `RF-09`, `ADR-0007` | Implementado (V2) |
+| `UC-15` | Navegar histórico entre sessões e excluir conversa (LGPD) | Colaborador de TI / Sistema | PRD `RF-11`, `RN-19` | Implementado (V3) |
+| `UC-16` | Buscar catálogo com ranking híbrido lexical + `pgvector` (feature flag) | Colaborador de TI / Admin | PRD `RF-10`, `ADR-0004` | Implementado (V3) |
 
 ---
 
@@ -94,7 +98,7 @@ Catálogo estruturado de casos de uso cobrindo o comportamento **vigente** (`UC-
 - **Ator:** qualquer usuário autenticado (`GET /api/budgets`, `/api/inventory`, `/api/orders`, `/api/audit/**`, `/api/catalog`, `/api/suppliers`).
 - **Observação:** `GET /api/orders` atualmente tem escopo global (não filtrado por `jwt.sub`); no V1, a tool `listMyOrders` do agente filtrará estritamente pelo solicitante do JWT.
 
-### `UC-10` — Esclarecer Pedido Ambíguo *Multi-Turn* *(Planejado — V1)*
+### `UC-10` — Esclarecer Pedido Ambíguo *Multi-Turn* *(Implementado — V1)*
 - **Ator:** Colaborador de TI.
 - **Fluxo principal:**
   1. Usuário envia *"preciso de monitores para o time de engenharia"*.
@@ -103,7 +107,7 @@ Catálogo estruturado de casos de uso cobrindo o comportamento **vigente** (`UC-
   4. Backend injeta janela deslizante do histórico, cria PO `PENDING_APPROVAL` (`IT_MANAGER`) com `beneficiaryTeam = "engenharia"` e reserva `(TI, CAPEX)`.
 - **Exceções:** outro usuário tentando usar o `conversationId` → `404`; menção explícita a setor externo (`Financeiro`) → `REJECTED` (`DEPARTMENT_NOT_ALLOWED`, zero débito em `TI`).
 
-### `UC-11` — Tratar Item Fora do Catálogo sem `404` *(Planejado — V1; ticket estruturado em V2)*
+### `UC-11` — Tratar Item Fora do Catálogo e Solicitar Inclusão *(Implementado — V1/V2)*
 - **Ator:** Colaborador de TI.
 - **Fluxo principal:**
   1. Usuário envia *"preciso de licenças de windows-server"*.
@@ -111,10 +115,29 @@ Catálogo estruturado de casos de uso cobrindo o comportamento **vigente** (`UC-
   3. Agente **não retorna `404`**: informa que não está homologado, lista itens de software próximos e pede edição/quantidade/justificativa (`NEEDS_CLARIFICATION`, zero PO).
   4. Se o agente ainda assim chamar `submitPurchaseOrder`, o backend persiste `REJECTED` (`CATALOG_ITEM_NOT_FOUND`) em vez de lançar `404`.
 
-### `UC-12` — Consultar Informações em Modo *Read-Only* *(Planejado — V1)*
+### `UC-12` — Consultar Informações em Modo *Read-Only* *(Implementado — V1)*
 - **Ator:** Colaborador de TI.
 - **Fluxo principal:**
-  1. Usuário pergunta *"qual meu orçamento?"*, *"existe cabo HDMI no estoque?"*, *"como está meu pedido #12?"* ou *"por que o trello gratuito é bloqueado?"*.
-  2. `AgentIntentClassifier` classifica como `QUERY` (precedência sobre verbos de compra em perguntas/hipóteses).
-  3. Agente executa apenas tools *read-only* isoladas por `ToolContext` (`listMyOrders` filtrado por `jwt.sub`; `getDepartmentBudgets` filtrado por `jwt.department_id`).
+  1. Usuário pergunta *"qual meu orçamento?"*, *"existe cabo HDMI no estoque?"*, *"como está meu pedido #12?"*, *"por que o trello gratuito é bloqueado?"* ou hipotéticas (*"Oi, e se eu pedir..."*, *"simular compra de..."*).
+  2. `AgentIntentClassifier` classifica como `QUERY` (sem rebaixar locuções operacionais como `"e se possível"`).
+  3. Agente executa apenas tools *read-only* isoladas por `ToolContext` (`listMyOrders` filtrado por `jwt.sub`; `getDepartmentBudgets` filtrado por `jwt.department_id`), sem `submitPurchaseOrder` nem `reportPolicyRejection`.
   4. Retorna `responseMode = QUERY`, `status = null`, `purchaseOrderId = null`, cards estruturados e **zero** efeito colateral em `purchase_orders`.
+
+### `UC-13` — Confirmar Pedido via Preview Determinístico (`POST /api/agent/orders/confirm`, *V2*)
+- **Ator:** Colaborador de TI.
+- **Fluxo principal:**
+  1. Quando `requireConfirmationPreview = true` e o pedido exige aprovação humana (ou é *multi-turn*), o backend devolve `CLARIFICATION` (`CONFIRMATION_REQUIRED`) com `confirmationPreview`.
+  2. Usuário clica em **"Confirmar envio"** (ou **"Ajustar"**) — UI envia `Idempotency-Key` nova e os campos de binding (`supplierId`, preço, total, `expenseType`, `deliveryDays`, `predictedStatus`, `expectedApproverRole`).
+  3. Backend revalida `DepartmentScopeGuard`, expiração da conversa e binding completo (`409 PREVIEW_*_CHANGED` se desatualizado) antes de gravar a PO.
+
+### `UC-14` — Streaming Autenticado de Etapas (`POST /api/agent/orders/stream`, *V2*)
+- **Ator:** Colaborador de TI via `fetch()` SSE com `Authorization: Bearer` e `Idempotency-Key`.
+- **Fluxo principal:** emite eventos `step` (sem dados sensíveis, com `traceId`/`spanId`) até `result` ou `error` (com `ruleTriggered`). Concorrência protegida por `Semaphore` (`503 STREAM_CAPACITY_EXCEEDED`), timeout `504 GATEWAY_TIMEOUT` e fallback automático apenas para `404`/`405`/`501` ou erro de rede pré-stream.
+
+### `UC-15` — Histórico Entre Sessões e Retenção LGPD (`V3`)
+- **Ator:** Colaborador de TI / `ConversationExpirationJob`.
+- **Fluxo principal:** sidebar lista conversas paginadas do próprio usuário; reabertura restaura badges (`status`) e cards (`PROCU-34`/`PROCU-35`); titular pode excluir via `DELETE /api/agent/conversations/{id}` (`204`, scrub de `response_payload`). Job automático em 3 estágios expira (`P30D`), purga (`P7D`) preservando chaves fiscais com PO e `audit_logs`, e remove chaves sem PO após `P37D`.
+
+### `UC-16` — Busca Semântica Híbrida no Catálogo (`pgvector`, *V3*)
+- **Ator:** Colaborador de TI / `IT_DIRECTOR` ou `ADMIN`.
+- **Fluxo principal:** com `CATALOG_EMBEDDINGS_ENABLED=true`, `MasterDataAdminService` indexa embeddings de forma assíncrona pós-commit e `POST /api/catalog/embeddings/reindex` dispara backfill idempotente protegido contra concorrência. `CatalogLookupService.searchCatalogScored` combina score lexical + similaridade de cosseno (índice HNSW), limitando matches puramente vetoriais a `49 < 70`.
