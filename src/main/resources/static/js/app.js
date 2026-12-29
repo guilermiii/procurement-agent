@@ -3,12 +3,15 @@ import { decodeJwtSession, describeApproverRole, describeRuleTriggered } from ".
 import {
   cleanupApprovalsListeners,
   cleanupOrdersListeners,
+  cleanupSuppliersListeners,
   renderApprovalsView,
   renderAuditView,
   renderOrdersView,
   renderResourcesView,
   renderSuppliersView,
 } from "./views.js";
+
+const DT_FORMATTER = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "medium" });
 
 const root = document.getElementById("app-root");
 const banner = document.getElementById("banner");
@@ -111,7 +114,7 @@ function updateSessionUi() {
     ["Status", session.isExpired ? "Expirado" : session.validFormat ? "Ativo" : "Formato inválido"],
   ];
   if (session.validFormat && session.exp !== null) {
-    items.push(["Expira em", new Date(session.exp * 1000).toLocaleString("pt-BR")]);
+    items.push(["Expira em", DT_FORMATTER.format(new Date(session.exp * 1000))]);
   }
   for (const [k, v] of items) {
     const span = document.createElement("span");
@@ -187,6 +190,7 @@ async function navigate(view, updateHash = true) {
   const isActive = () => seq === navigationSeq;
   cleanupApprovalsListeners();
   cleanupOrdersListeners();
+  cleanupSuppliersListeners();
 
   navButtons.forEach((btn) => {
     const active = btn.dataset.view === target;
