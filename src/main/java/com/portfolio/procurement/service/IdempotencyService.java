@@ -1,5 +1,6 @@
 package com.portfolio.procurement.service;
 
+import com.portfolio.procurement.dto.AgentOrderConfirmRequest;
 import com.portfolio.procurement.dto.CreateOrderRequest;
 import com.portfolio.procurement.model.IdempotencyKeyRecord;
 import com.portfolio.procurement.repository.IdempotencyKeyRepository;
@@ -9,6 +10,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -46,7 +48,7 @@ public class IdempotencyService {
             Long purchaseOrderId,
             int responseStatus,
             String responsePayload) {
-        return idempotencyKeyRepository.save(
+        return idempotencyKeyRepository.saveAndFlush(
                 new IdempotencyKeyRecord(
                         key, requestHash, purchaseOrderId, responseStatus, responsePayload));
     }
@@ -66,10 +68,55 @@ public class IdempotencyService {
     }
 
     public String computeAgentHash(String requester, String message) {
-        return computeAgentHash(requester, PolicyService.ALLOWED_DEPARTMENT, message);
+        return computeAgentHash(requester, PolicyService.ALLOWED_DEPARTMENT, message, null);
     }
 
     public String computeAgentHash(String requester, String department, String message) {
+        return computeAgentHash(requester, department, message, null);
+    }
+
+    public String computeAgentHash(
+            String requester, String department, String message, UUID conversationId) {
+        return computeAgentHash(requester, department, message, conversationId, false);
+    }
+
+    public String computeAgentHash(
+            String requester,
+            String department,
+            String message,
+            UUID conversationId,
+            boolean requireConfirmationPreview) {
+        String normalizedDept =
+                department != null && !department.isBlank()
+                        ? department.trim().toUpperCase()
+                        : PolicyService.ALLOWED_DEPARTMENT;
+        String canonical;
+        if (conversationId == null) {
+            canonical =
+                    String.join(
+                            "|",
+                            "AGENT",
+                            requester.trim().toLowerCase(),
+                            normalizedDept,
+                            message.trim());
+        } else {
+            canonical =
+                    String.join(
+                            "|",
+                            "AGENT_CONV",
+                            requester.trim().toLowerCase(),
+                            normalizedDept,
+                            conversationId.toString(),
+                            message.trim());
+        }
+        if (requireConfirmationPreview) {
+            canonical = canonical + "|PREVIEW";
+        }
+        return sha256(canonical);
+    }
+
+    public String computeAgentConfirmHash(
+            String requester, String department, AgentOrderConfirmRequest request) {
         String normalizedDept =
                 department != null && !department.isBlank()
                         ? department.trim().toUpperCase()
@@ -77,10 +124,16 @@ public class IdempotencyService {
         String canonical =
                 String.join(
                         "|",
-                        "AGENT",
+                        "AGENT_CONFIRM",
                         requester.trim().toLowerCase(),
                         normalizedDept,
-                        message.trim());
+                        Objects.toString(request.conversationId(), "NEW"),
+                        request.itemName().trim().toLowerCase(),
+                        String.valueOf(request.quantity()),
+                        Objects.toString(request.supplierId(), "AUTO"),
+                        Objects.toString(request.maxDeliveryDays(), "NONE"),
+                        request.expectedUnitPrice().stripTrailingZeros().toPlainString(),
+                        request.expectedTotalAmount().stripTrailingZeros().toPlainString());
         return sha256(canonical);
     }
 

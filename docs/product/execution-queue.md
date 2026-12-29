@@ -7,13 +7,9 @@
 
 ---
 
-## 1. `Conversational Agent V1` (`Todo`)
+## 1. `Conversational Agent V1` (`Concluído`)
 
-| Ordem | ID | Título | Dependência direta | `complexity` / `difficulty` | Paralelizável? |
-| :---: | :--- | :--- | :--- | :--- | :--- |
-| 1 | **PROCU-32** | `[V1 Slice 3A] Persist multi-turn conversations (V11), sub isolation, and beneficiary_team` | `PROCU-39` *(concluída)* | `medium` / `medium` | Não |
-| 2 | **PROCU-40** | `[V1 Slice 3B] Harden multi-turn concurrency, TRANSACTION replay, and LGPD expiration job` | `PROCU-32` | `high` / `medium` | Não |
-| 3 | **PROCU-33** | `[V1 Slice 4] Evolve AI Assistant tab into guided chat UI with cards and deterministic quick replies` | `PROCU-40` *(integração real)* | `medium` / `medium` | **Sim** *(com mocks Playwright)* |
+*(Todas as slices do V1 — `PROCU-30`, `PROCU-31`, `PROCU-39`, `PROCU-32`, `PROCU-40` e `PROCU-33` — foram concluídas.)*
 
 ### Por que esta ordem?
 - **Princípio:** `ferramentas/contratos` → `guarda de intenção e escopo` → `banco/persistência` → `concorrência/replay/TTL` → `interface`.
@@ -30,10 +26,8 @@
 
 | Ordem | ID | Título | Dependência direta | `complexity` / `difficulty` |
 | :---: | :--- | :--- | :--- | :--- |
-| 1 | **PROCU-34** | `[V2] Add structured catalog inclusion request flow for uncataloged items (RF-07)` | V1 concluído | `medium` / `medium` |
-| 2 | **PROCU-35** | `[V2] Require explicit confirmation preview before submitting multi-turn or high-value orders (RF-08)` | V1 concluído | `medium` / `medium` |
-| 3 | **PROCU-36** | `[V2 RF-09A] Add ADR and backend authenticated step-event streaming endpoint` | V1 concluído + nova ADR | `medium` / `medium` |
-| 4 | **PROCU-41** | `[V2 RF-09B] Consume progressive step feedback via fetch streaming in AI Assistant UI` | `PROCU-36` | `medium` / `medium` |
+| 1 | **PROCU-36** | `[V2 RF-09A] Add ADR and backend authenticated step-event streaming endpoint` | V1 concluído + nova ADR | `medium` / `medium` |
+| 2 | **PROCU-41** | `[V2 RF-09B] Consume progressive step feedback via fetch streaming in AI Assistant UI` | `PROCU-36` | `medium` / `medium` |
 
 ---
 

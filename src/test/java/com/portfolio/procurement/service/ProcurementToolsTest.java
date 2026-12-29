@@ -336,6 +336,7 @@ class ProcurementToolsTest {
         assertThat(miss.matches()).isEmpty();
         assertThat(miss.similarSoftwareItems()).containsExactly(jira);
         assertThat(collector.catalogOptions()).containsExactly(monitor);
+        assertThat(collector.isUncatalogedItemNotFound()).isTrue();
     }
 
     @Test

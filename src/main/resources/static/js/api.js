@@ -91,6 +91,13 @@ export const api = {
       body: JSON.stringify(body),
       timeoutMs: 60_000,
     }),
+  confirmAgentOrder: (body, idempotencyKey = newIdempotencyKey()) =>
+    request("/api/agent/orders/confirm", {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify(body),
+      timeoutMs: 30_000,
+    }),
   decideApproval: (orderId, body) =>
     request(`/api/approvals/${encodeURIComponent(orderId)}/decision`, {
       method: "POST",
@@ -119,6 +126,22 @@ export const api = {
     }),
   createCatalogItem: (body) =>
     request("/api/catalog", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  listCatalogInclusionRequests: (status) =>
+    request(
+      status
+        ? `/api/catalog/inclusion-requests?status=${encodeURIComponent(status)}`
+        : "/api/catalog/inclusion-requests",
+    ),
+  createCatalogInclusionRequest: (body) =>
+    request("/api/catalog/inclusion-requests", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  triageCatalogInclusionRequest: (id, body) =>
+    request(`/api/catalog/inclusion-requests/${encodeURIComponent(id)}/triage`, {
       method: "POST",
       body: JSON.stringify(body),
     }),

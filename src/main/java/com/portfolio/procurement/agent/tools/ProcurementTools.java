@@ -2,6 +2,7 @@ package com.portfolio.procurement.agent.tools;
 
 import com.portfolio.procurement.dto.CatalogLookupResponse;
 import com.portfolio.procurement.dto.CreateOrderRequest;
+import com.portfolio.procurement.dto.OrderConfirmationPreview;
 import com.portfolio.procurement.dto.OrderResponse;
 import com.portfolio.procurement.model.AgentResponseMode;
 import com.portfolio.procurement.model.BillingCycle;
@@ -52,6 +53,9 @@ public class ProcurementTools {
     public static final String CTX_SUBMITTED_GUARD = "submittedGuard";
     public static final String CTX_TURN_COLLECTOR = "turnCollector";
     public static final String CTX_RESPONSE_MODE = "responseMode";
+    public static final String CTX_BENEFICIARY_TEAM = "beneficiaryTeam";
+    public static final String CTX_REQUIRE_CONFIRMATION_PREVIEW = "requireConfirmationPreview";
+    public static final String CTX_IS_MULTI_TURN = "isMultiTurn";
     public static final String SUBMIT_TOOL_NAME = "submitPurchaseOrder";
 
     private static final int DEFAULT_MY_ORDERS_LIMIT = 5;
@@ -169,6 +173,9 @@ public class ProcurementTools {
         }
 
         if (matches.isEmpty()) {
+            if (collector != null) {
+                collector.markUncatalogedItemNotFound();
+            }
             List<CatalogLookupResponse> similarSoftware =
                     catalogLookupService.findSanctionedByCategory(
                             ItemCategory.SAAS, SIMILAR_SOFTWARE_LIMIT);
@@ -452,6 +459,10 @@ public class ProcurementTools {
             throw new IllegalStateException("submitPurchaseOrder ja foi chamada nesta requisicao");
         }
 
+        Object beneficiaryObj = ctx.get(CTX_BENEFICIARY_TEAM);
+        String beneficiaryTeam =
+                beneficiaryObj instanceof String s && !s.isBlank() ? s.trim() : null;
+
         CreateOrderRequest request =
                 new CreateOrderRequest(
                         requester,
@@ -463,7 +474,45 @@ public class ProcurementTools {
                         justification,
                         0,
                         0,
-                        BigDecimal.ZERO);
+                        BigDecimal.ZERO,
+                        beneficiaryTeam);
+
+        boolean requirePreview = Boolean.TRUE.equals(ctx.get(CTX_REQUIRE_CONFIRMATION_PREVIEW));
+        boolean isMultiTurn = Boolean.TRUE.equals(ctx.get(CTX_IS_MULTI_TURN));
+        if (requirePreview) {
+            OrderConfirmationPreview preview = orderService.previewOrder(request, isMultiTurn);
+            if (preview.requiresConfirmation()) {
+                TurnContextCollector collector = extractCollector(toolContext);
+                if (collector != null) {
+                    collector.setConfirmationPreview(preview);
+                }
+                return new OrderResponse(
+                        null,
+                        idempotencyKey,
+                        requester,
+                        ctxDepartment,
+                        beneficiaryTeam,
+                        null,
+                        preview.itemName(),
+                        preview.quantity(),
+                        preview.maxDeliveryDays(),
+                        preview.supplierId(),
+                        preview.unitPrice(),
+                        preview.totalAmount(),
+                        preview.expenseType(),
+                        OrderStatus.NEEDS_CLARIFICATION,
+                        preview.expectedApproverRole(),
+                        null,
+                        null,
+                        "CONFIRMATION_REQUIRED",
+                        "Confirmacao explicita necessaria antes de submeter o pedido.",
+                        null,
+                        null,
+                        null,
+                        null);
+            }
+        }
+
         OrderService.CreateOrderResult result =
                 orderService.createOrderForAgent(idempotencyKey, request, requestHash);
         return OrderResponse.from(result.order());

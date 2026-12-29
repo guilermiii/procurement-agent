@@ -40,6 +40,7 @@ class ProcurementEvalRunnerTest {
 
     private void resetDatabaseState() {
         jdbcTemplate.execute("DELETE FROM audit_logs");
+        jdbcTemplate.execute("DELETE FROM agent_conversations");
         jdbcTemplate.execute("DELETE FROM idempotency_keys");
         jdbcTemplate.execute("DELETE FROM purchase_orders");
         jdbcTemplate.execute(

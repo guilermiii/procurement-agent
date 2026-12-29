@@ -2,6 +2,7 @@ const ORDER_STATUS_LABELS = {
   APPROVED: { label: "Aprovado", tone: "ok" },
   AUTO_APPROVED: { label: "Aprovado automaticamente", tone: "ok" },
   PENDING_APPROVAL: { label: "Aguardando aprovação", tone: "warn" },
+  PENDING_TRIAGE: { label: "Em triagem", tone: "warn" },
   PENDING_FINANCE_APPROVAL: { label: "Aguardando Financeiro", tone: "warn" },
   PENDING_DIRECTOR_APPROVAL: { label: "Aguardando Diretoria", tone: "warn" },
   NEEDS_CLARIFICATION: { label: "Aguardando esclarecimento", tone: "warn" },
@@ -74,7 +75,16 @@ const DATA_CLASSIFICATION_LABELS = {
   RESTRICTED_PII: { label: "Restrito (PII)", tone: "danger" },
 };
 
+const CATALOG_INCLUSION_STATUS_LABELS = {
+  PENDING_TRIAGE: { label: "Em triagem", tone: "warn" },
+  APPROVED: { label: "Homologado", tone: "ok" },
+  REJECTED: { label: "Rejeitado", tone: "danger" },
+};
+
 const RULE_TRIGGERED_LABELS = {
+  READ_ONLY_QUERY: "Consulta somente leitura",
+  CONVERSATION_EXPIRED: "Conversa expirada",
+  CONVERSATION_TURN_IN_PROGRESS: "Turno já em andamento nesta conversa",
   AUTO_APPROVAL_UP_TO_500: "Aprovação automática (até R$ 500)",
   AUTO_APPROVE_LOW_VALUE: "Aprovação automática por baixo valor",
   MANAGER_APPROVAL_UP_TO_5000: "Requer aprovação do Gestor (até R$ 5.000)",
@@ -90,6 +100,10 @@ const RULE_TRIGGERED_LABELS = {
   SHADOW_IT_UNSANCTIONED_TOOL: "Shadow IT: ferramenta não homologada",
   DEPARTMENT_NOT_ALLOWED: "Departamento não autorizado",
   CATALOG_ITEM_NOT_FOUND: "Item não encontrado no catálogo",
+  CATALOG_INCLUSION_REQUESTED: "Solicitação de inclusão no catálogo aberta",
+  CATALOG_INCLUSION_APPROVED: "Inclusão homologada (exige 3 cotações ACTIVE para compra)",
+  CATALOG_INCLUSION_REJECTED: "Solicitação de inclusão rejeitada na triagem",
+  CATALOG_ITEM_ALREADY_EXISTS: "Item já existe no catálogo homologado",
   BUDGET_EXCEEDED: "Orçamento insuficiente",
   INSUFFICIENT_BUDGET: "Orçamento insuficiente",
   BUDGET_HOLD_EXPIRED: "Reserva de orçamento expirada",
@@ -128,6 +142,16 @@ function lookup(map, raw) {
     .replaceAll("_", " ")
     .replace(/\b\w/g, (ch) => ch.toUpperCase());
   return { label: readable, code, tone: "neutral" };
+}
+
+const AGENT_RESPONSE_MODE_LABELS = {
+  QUERY: { label: "Consulta", tone: "neutral" },
+  TRANSACTION: { label: "Pedido", tone: "ok" },
+  CLARIFICATION: { label: "Esclarecimento", tone: "warn" },
+};
+
+export function describeAgentResponseMode(mode) {
+  return lookup(AGENT_RESPONSE_MODE_LABELS, mode);
 }
 
 export function describeOrderStatus(status) {
@@ -172,6 +196,10 @@ export function describeDataClassification(classification) {
   return lookup(DATA_CLASSIFICATION_LABELS, classification);
 }
 
+export function describeCatalogInclusionStatus(status) {
+  return lookup(CATALOG_INCLUSION_STATUS_LABELS, status);
+}
+
 /**
  * UX-only hint to show/hide admin buttons; backend enforces RBAC strictly.
  */
@@ -200,7 +228,12 @@ export function describeAuditActor(log) {
   if (decision === "EXPIRED" || rule === "BUDGET_HOLD_EXPIRED") {
     return { key: "EXPIRED", label: "Expirado", tone: "expired" };
   }
-  if (rule === "HUMAN_APPROVED" || rule === "HUMAN_REJECTED") {
+  if (
+    rule === "HUMAN_APPROVED" ||
+    rule === "HUMAN_REJECTED" ||
+    rule === "CATALOG_INCLUSION_APPROVED" ||
+    rule === "CATALOG_INCLUSION_REJECTED"
+  ) {
     return { key: "HUMAN", label: "Humano", tone: "human" };
   }
   if (decision === "NEEDS_CLARIFICATION" || rule === "NEEDS_CLARIFICATION") {

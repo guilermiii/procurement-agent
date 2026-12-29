@@ -1,6 +1,7 @@
 package com.portfolio.procurement.agent.tools;
 
 import com.portfolio.procurement.dto.CatalogLookupResponse;
+import com.portfolio.procurement.dto.OrderConfirmationPreview;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -18,6 +19,24 @@ public final class TurnContextCollector {
             new LinkedHashMap<>();
     private final Map<String, ProcurementTools.BudgetSummary> budgetSummariesByKey =
             new LinkedHashMap<>();
+    private boolean uncatalogedItemNotFound;
+    private OrderConfirmationPreview confirmationPreview;
+
+    public synchronized void setConfirmationPreview(OrderConfirmationPreview preview) {
+        this.confirmationPreview = preview;
+    }
+
+    public synchronized OrderConfirmationPreview confirmationPreview() {
+        return confirmationPreview;
+    }
+
+    public synchronized void markUncatalogedItemNotFound() {
+        this.uncatalogedItemNotFound = true;
+    }
+
+    public synchronized boolean isUncatalogedItemNotFound() {
+        return uncatalogedItemNotFound;
+    }
 
     public synchronized void addCatalogOption(CatalogLookupResponse option) {
         if (option == null || option.itemName() == null) {

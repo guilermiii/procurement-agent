@@ -2,6 +2,7 @@ package com.portfolio.procurement.service;
 
 import com.portfolio.procurement.dto.ApprovalDecisionRequest;
 import com.portfolio.procurement.dto.CreateOrderRequest;
+import com.portfolio.procurement.dto.OrderConfirmationPreview;
 import com.portfolio.procurement.model.ApproverRole;
 import com.portfolio.procurement.model.Budget;
 import com.portfolio.procurement.model.BudgetState;
@@ -141,6 +142,272 @@ public class OrderService {
 
     public record CreateOrderResult(PurchaseOrder order, boolean created) {}
 
+    @Transactional(readOnly = true)
+    public OrderConfirmationPreview previewOrder(CreateOrderRequest request, boolean multiTurn) {
+        if (request.requester() == null || request.requester().isBlank()) {
+            throw new IllegalArgumentException("Solicitante obrigatorio");
+        }
+        if (request.department() == null || request.department().isBlank()) {
+            throw new IllegalArgumentException("Departamento obrigatorio");
+        }
+        if (request.itemName() == null || request.itemName().isBlank()) {
+            throw new IllegalArgumentException("Nome do item obrigatorio");
+        }
+        if (request.quantity() == null || request.quantity() <= 0) {
+            throw new IllegalArgumentException("Quantidade deve ser positiva");
+        }
+        String requester = request.requester().trim();
+        String department = request.department().trim();
+        String itemName = request.itemName().trim();
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        LocalDate todayUtc = LocalDate.now(clock);
+
+        if (!PolicyService.ALLOWED_DEPARTMENT.equalsIgnoreCase(department)) {
+            return rejectedPreview(
+                    itemName,
+                    request.quantity(),
+                    request.maxDeliveryDays(),
+                    null,
+                    "DEPARTMENT_NOT_ALLOWED",
+                    "Apenas o departamento TI e permitido",
+                    request.beneficiaryTeam(),
+                    multiTurn);
+        }
+
+        Optional<CatalogItem> catalogItemOpt =
+                catalogItemRepository.findByNormalizedItemName(itemName);
+        if (catalogItemOpt.isEmpty()) {
+            String safeItemName =
+                    itemName.length() > MAX_ITEM_NAME_LENGTH
+                            ? itemName.substring(0, MAX_ITEM_NAME_LENGTH)
+                            : itemName;
+            return rejectedPreview(
+                    safeItemName,
+                    request.quantity(),
+                    request.maxDeliveryDays(),
+                    null,
+                    RULE_CATALOG_ITEM_NOT_FOUND,
+                    "Item nao homologado no catalogo de TI: " + safeItemName,
+                    request.beneficiaryTeam(),
+                    multiTurn);
+        }
+        CatalogItem catalogItem = catalogItemOpt.get();
+
+        if (!catalogItem.isSanctioned()) {
+            List<CatalogItem> alternatives =
+                    catalogItemRepository.findByCapabilityKeyAndSanctionedTrueOrderByItemNameAsc(
+                            catalogItem.getCapabilityKey());
+            String altNames =
+                    alternatives.stream()
+                            .map(CatalogItem::getItemName)
+                            .collect(Collectors.joining(", "));
+            String reason =
+                    altNames.isEmpty()
+                            ? "Ferramenta nao homologada (Shadow IT)."
+                            : "Ferramenta nao homologada (Shadow IT). Alternativas homologadas: "
+                                    + altNames;
+            return rejectedPreview(
+                    catalogItem.getItemName(),
+                    request.quantity(),
+                    request.maxDeliveryDays(),
+                    request.supplierId(),
+                    "SHADOW_IT_UNSANCTIONED_TOOL",
+                    reason,
+                    request.beneficiaryTeam(),
+                    multiTurn);
+        }
+
+        String inventoryReason = checkInternalInventory(catalogItem, request.quantity());
+        if (inventoryReason != null) {
+            return rejectedPreview(
+                    catalogItem.getItemName(),
+                    request.quantity(),
+                    request.maxDeliveryDays(),
+                    request.supplierId(),
+                    "INTERNAL_STOCK_OR_LICENSE_AVAILABLE",
+                    inventoryReason,
+                    request.beneficiaryTeam(),
+                    multiTurn);
+        }
+
+        Supplier requestedSupplier = null;
+        if (request.supplierId() != null) {
+            Optional<Supplier> supplierOpt = supplierRepository.findById(request.supplierId());
+            if (supplierOpt.isEmpty()) {
+                return rejectedPreview(
+                        catalogItem.getItemName(),
+                        request.quantity(),
+                        request.maxDeliveryDays(),
+                        request.supplierId(),
+                        "QUOTE_NOT_FOUND_FOR_SUPPLIER",
+                        "Fornecedor nao encontrado: " + request.supplierId(),
+                        request.beneficiaryTeam(),
+                        multiTurn);
+            }
+            requestedSupplier = supplierOpt.get();
+            if (requestedSupplier.getStatus() != SupplierStatus.ACTIVE) {
+                return rejectedPreview(
+                        catalogItem.getItemName(),
+                        request.quantity(),
+                        request.maxDeliveryDays(),
+                        requestedSupplier.getId(),
+                        "SUPPLIER_BLOCKED",
+                        "Fornecedor bloqueado nao pode receber pedidos",
+                        request.beneficiaryTeam(),
+                        multiTurn);
+            }
+            if (quoteRepository
+                    .findBySupplierIdAndCatalogItemId(
+                            requestedSupplier.getId(), catalogItem.getId())
+                    .isEmpty()) {
+                return rejectedPreview(
+                        catalogItem.getItemName(),
+                        request.quantity(),
+                        request.maxDeliveryDays(),
+                        requestedSupplier.getId(),
+                        "QUOTE_NOT_FOUND_FOR_SUPPLIER",
+                        "Cotacao nao encontrada para o fornecedor informado",
+                        request.beneficiaryTeam(),
+                        multiTurn);
+            }
+        }
+
+        List<Quote> activeQuotes =
+                quoteRepository.findByCatalogItemIdAndSupplierStatus(
+                        catalogItem.getId(), SupplierStatus.ACTIVE);
+        if (activeQuotes.size() < PolicyService.MINIMUM_ACTIVE_QUOTES) {
+            return rejectedPreview(
+                    catalogItem.getItemName(),
+                    request.quantity(),
+                    request.maxDeliveryDays(),
+                    request.supplierId(),
+                    "MINIMUM_THREE_QUOTES_REQUIRED",
+                    "Minimo de 3 cotacoes de fornecedores ACTIVE obrigatorio",
+                    request.beneficiaryTeam(),
+                    multiTurn);
+        }
+
+        List<Quote> compliantQuotes =
+                activeQuotes.stream()
+                        .filter(
+                                q ->
+                                        policyService.isInfosecCompliant(
+                                                q.getSupplier(),
+                                                catalogItem.getCategory(),
+                                                catalogItem.getDataClassification(),
+                                                todayUtc))
+                        .toList();
+        if (compliantQuotes.isEmpty()
+                || (requestedSupplier != null
+                        && !policyService.isInfosecCompliant(
+                                requestedSupplier,
+                                catalogItem.getCategory(),
+                                catalogItem.getDataClassification(),
+                                todayUtc))) {
+            return rejectedPreview(
+                    catalogItem.getItemName(),
+                    request.quantity(),
+                    request.maxDeliveryDays(),
+                    request.supplierId(),
+                    "INFOSEC_COMPLIANCE_FAILED",
+                    "Fornecedor nao atende aos requisitos de InfoSec/SOC 2/LGPD para classificacao "
+                            + catalogItem.getDataClassification(),
+                    request.beneficiaryTeam(),
+                    multiTurn);
+        }
+
+        PolicyService.QuoteSelectionResult selection =
+                policyService.selectOptimalQuote(
+                        compliantQuotes, request.maxDeliveryDays(), request.supplierId());
+        if (selection.rejection() != null) {
+            return rejectedPreview(
+                    catalogItem.getItemName(),
+                    request.quantity(),
+                    request.maxDeliveryDays(),
+                    request.supplierId(),
+                    selection.rejection().ruleTriggered(),
+                    selection.rejection().reason(),
+                    request.beneficiaryTeam(),
+                    multiTurn);
+        }
+
+        Quote selectedQuote = selection.selectedQuote();
+        Supplier selectedSupplier = selectedQuote.getSupplier();
+        BigDecimal unitPrice = selectedQuote.getUnitPrice();
+        BigDecimal totalAmount =
+                policyService.calculateTcv(
+                        unitPrice, catalogItem.getBillingCycle(), request.quantity());
+        ExpenseType expenseType =
+                policyService.classifyExpenseType(catalogItem.getCategory(), unitPrice);
+
+        Budget budget =
+                budgetRepository
+                        .findByDepartmentIgnoreCaseAndExpenseType(
+                                PolicyService.ALLOWED_DEPARTMENT, expenseType)
+                        .orElseThrow(
+                                () ->
+                                        new ResourceNotFoundException(
+                                                "Orcamento do departamento TI/"
+                                                        + expenseType
+                                                        + " nao encontrado"));
+        BigDecimal recentSpend24h =
+                orderRepository.sumRecentSpend24h(requester, now.minusHours(24));
+
+        PolicyService.PolicyDecision decision =
+                policyService.evaluateWithDoA(
+                        department,
+                        selectedSupplier,
+                        budget,
+                        totalAmount,
+                        recentSpend24h,
+                        request.quantity(),
+                        activeQuotes.size());
+
+        return new OrderConfirmationPreview(
+                catalogItem.getItemName(),
+                request.quantity(),
+                selectedSupplier.getId(),
+                selectedSupplier.getName(),
+                selectedQuote.getDeliveryDays(),
+                request.maxDeliveryDays(),
+                unitPrice,
+                totalAmount,
+                expenseType,
+                decision.requiredApproverRole(),
+                decision.status(),
+                decision.ruleTriggered(),
+                request.beneficiaryTeam(),
+                decision.reason(),
+                multiTurn);
+    }
+
+    private static OrderConfirmationPreview rejectedPreview(
+            String itemName,
+            int quantity,
+            Integer maxDeliveryDays,
+            Long supplierId,
+            String ruleTriggered,
+            String reason,
+            String beneficiaryTeam,
+            boolean multiTurn) {
+        return new OrderConfirmationPreview(
+                itemName,
+                quantity,
+                supplierId,
+                null,
+                null,
+                maxDeliveryDays,
+                BigDecimal.ZERO,
+                BigDecimal.ZERO,
+                null,
+                null,
+                OrderStatus.REJECTED,
+                ruleTriggered,
+                beneficiaryTeam,
+                reason,
+                multiTurn);
+    }
+
     @Transactional
     public CreateOrderResult createOrder(String idempotencyKey, CreateOrderRequest request) {
         return createOrderInternal(idempotencyKey, request, null, false);
@@ -152,10 +419,22 @@ public class OrderService {
         return createOrderInternal(idempotencyKey, request, overrideRequestHash, false);
     }
 
+    public record ExpectedPreview(BigDecimal unitPrice, BigDecimal totalAmount, Long supplierId) {}
+
     @Transactional
     public CreateOrderResult createOrderForAgent(
             String idempotencyKey, CreateOrderRequest request, String overrideRequestHash) {
-        return createOrderInternal(idempotencyKey, request, overrideRequestHash, true);
+        return createOrderInternal(idempotencyKey, request, overrideRequestHash, true, null);
+    }
+
+    @Transactional
+    public CreateOrderResult confirmOrderForAgent(
+            String idempotencyKey,
+            CreateOrderRequest request,
+            String overrideRequestHash,
+            ExpectedPreview expectedPreview) {
+        return createOrderInternal(
+                idempotencyKey, request, overrideRequestHash, true, expectedPreview);
     }
 
     private CreateOrderResult createOrderInternal(
@@ -163,6 +442,16 @@ public class OrderService {
             CreateOrderRequest request,
             String overrideRequestHash,
             boolean rejectMissingCatalogItem) {
+        return createOrderInternal(
+                idempotencyKey, request, overrideRequestHash, rejectMissingCatalogItem, null);
+    }
+
+    private CreateOrderResult createOrderInternal(
+            String idempotencyKey,
+            CreateOrderRequest request,
+            String overrideRequestHash,
+            boolean rejectMissingCatalogItem,
+            ExpectedPreview expectedPreview) {
         if (request.requester() == null || request.requester().isBlank()) {
             throw new IllegalArgumentException("Solicitante obrigatorio");
         }
@@ -215,7 +504,8 @@ public class OrderService {
                     "DEPARTMENT_NOT_ALLOWED",
                     "Apenas o departamento TI e permitido",
                     request,
-                    now);
+                    now,
+                    expectedPreview);
         }
 
         // Fase 1 — RN-02: Lookup no catalogo + Combate a Shadow IT
@@ -240,7 +530,8 @@ public class OrderService {
                         RULE_CATALOG_ITEM_NOT_FOUND,
                         "Item nao homologado no catalogo de TI: " + safeItemName,
                         request,
-                        now);
+                        now,
+                        expectedPreview);
             }
             throw new ResourceNotFoundException("Item nao encontrado no catalogo: " + itemName);
         }
@@ -272,7 +563,8 @@ public class OrderService {
                     "SHADOW_IT_UNSANCTIONED_TOOL",
                     reason,
                     request,
-                    now);
+                    now,
+                    expectedPreview);
         }
 
         // Fase 1 — RN-03: Estoque interno / Pool de licencas SaaS
@@ -291,7 +583,8 @@ public class OrderService {
                     "INTERNAL_STOCK_OR_LICENSE_AVAILABLE",
                     inventoryReason,
                     request,
-                    now);
+                    now,
+                    expectedPreview);
         }
 
         // Fase 2 — RN-04: Elegibilidade do fornecedor (quando informado)
@@ -319,7 +612,8 @@ public class OrderService {
                         "SUPPLIER_BLOCKED",
                         "Fornecedor bloqueado nao pode receber pedidos",
                         request,
-                        now);
+                        now,
+                        expectedPreview);
             }
             if (quoteRepository
                     .findBySupplierIdAndCatalogItemId(
@@ -338,7 +632,8 @@ public class OrderService {
                         "QUOTE_NOT_FOUND_FOR_SUPPLIER",
                         "Cotacao nao encontrada para o fornecedor informado",
                         request,
-                        now);
+                        now,
+                        expectedPreview);
             }
         }
 
@@ -360,7 +655,8 @@ public class OrderService {
                     "MINIMUM_THREE_QUOTES_REQUIRED",
                     "Minimo de 3 cotacoes de fornecedores ACTIVE obrigatorio",
                     request,
-                    now);
+                    now,
+                    expectedPreview);
         }
 
         // Fase 2 — RN-05: Gate InfoSec / SOC 2 / LGPD em UTC
@@ -396,7 +692,8 @@ public class OrderService {
                     "Fornecedor nao atende aos requisitos de InfoSec/SOC 2/LGPD para classificacao "
                             + catalogItem.getDataClassification(),
                     request,
-                    now);
+                    now,
+                    expectedPreview);
         }
 
         // Fase 2 — RN-07: SLA e melhor cotacao elegivel
@@ -417,7 +714,8 @@ public class OrderService {
                     selection.rejection().ruleTriggered(),
                     selection.rejection().reason(),
                     request,
-                    now);
+                    now,
+                    expectedPreview);
         }
 
         Quote selectedQuote = selection.selectedQuote();
@@ -430,6 +728,25 @@ public class OrderService {
                         unitPrice, catalogItem.getBillingCycle(), request.quantity());
         ExpenseType expenseType =
                 policyService.classifyExpenseType(catalogItem.getCategory(), unitPrice);
+
+        if (expectedPreview != null) {
+            if (unitPrice.compareTo(expectedPreview.unitPrice()) != 0
+                    || totalAmount.compareTo(expectedPreview.totalAmount()) != 0) {
+                throw new ConflictException(
+                        "Preco ou valor total divergente do preview (preview: R$ "
+                                + expectedPreview.totalAmount()
+                                + ", atual: R$ "
+                                + totalAmount
+                                + "). Solicite um novo preview antes de confirmar.",
+                        "PREVIEW_PRICE_CHANGED");
+            }
+            if (expectedPreview.supplierId() != null
+                    && !expectedPreview.supplierId().equals(selectedSupplier.getId())) {
+                throw new ConflictException(
+                        "O fornecedor elegivel mudou desde o preview. Solicite um novo preview antes de confirmar.",
+                        "PREVIEW_SUPPLIER_CHANGED");
+            }
+        }
 
         // Ordem global aciclica de locks: advisory lock por requester -> Budget(TI, expenseType)
         // FOR UPDATE
@@ -458,6 +775,14 @@ public class OrderService {
                         request.quantity(),
                         activeQuotes.size());
 
+        if (expectedPreview != null && decision.status() == OrderStatus.REJECTED) {
+            throw new UnprocessableEntityException(
+                    decision.ruleTriggered(),
+                    decision.reason() != null
+                            ? decision.reason()
+                            : "Pedido nao pode ser confirmado pelas regras vigentes.");
+        }
+
         PurchaseOrder order =
                 new PurchaseOrder(
                         idempotencyKey,
@@ -476,6 +801,7 @@ public class OrderService {
                         decision.reason(),
                         now);
         order.setRequiredApproverRole(decision.requiredApproverRole());
+        order.setBeneficiaryTeam(request.beneficiaryTeam());
 
         if (decision.status() == OrderStatus.APPROVED) {
             budget.debitAuto(totalAmount);
@@ -570,7 +896,15 @@ public class OrderService {
             String ruleTriggered,
             String reason,
             CreateOrderRequest request,
-            OffsetDateTime now) {
+            OffsetDateTime now,
+            ExpectedPreview expectedPreview) {
+        if (expectedPreview != null) {
+            throw new UnprocessableEntityException(
+                    ruleTriggered,
+                    reason != null
+                            ? reason
+                            : "Pedido nao pode ser confirmado pelas regras vigentes.");
+        }
         PurchaseOrder order =
                 new PurchaseOrder(
                         idempotencyKey,
@@ -588,6 +922,7 @@ public class OrderService {
                         ruleTriggered,
                         reason,
                         now);
+        order.setBeneficiaryTeam(request.beneficiaryTeam());
 
         PurchaseOrder saved = orderRepository.save(order);
         try {

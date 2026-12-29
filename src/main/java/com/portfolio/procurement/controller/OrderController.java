@@ -51,7 +51,8 @@ public class OrderController {
                         request.agentJustification(),
                         request.promptTokens(),
                         request.completionTokens(),
-                        request.estimatedCostUsd());
+                        request.estimatedCostUsd(),
+                        request.beneficiaryTeam());
         try {
             OrderService.CreateOrderResult result =
                     orderService.createOrder(idempotencyKey, boundRequest);
