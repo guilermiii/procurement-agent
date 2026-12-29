@@ -6,6 +6,7 @@ import com.portfolio.procurement.dto.AgentStreamErrorEvent;
 import com.portfolio.procurement.service.ConflictException;
 import com.portfolio.procurement.service.ResourceNotFoundException;
 import com.portfolio.procurement.service.UnprocessableEntityException;
+import com.portfolio.procurement.service.UpstreamAiFailureSupport;
 import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
@@ -293,6 +294,26 @@ public class AgentStepStreamService {
         if (ex instanceof IllegalArgumentException) {
             return new AgentStreamErrorEvent(
                     400, "BAD_REQUEST", "Requisição inválida.", null, now, traceId, spanId);
+        }
+        if (UpstreamAiFailureSupport.isUpstreamAiException(ex)) {
+            if (UpstreamAiFailureSupport.isTimeoutFailure(ex)) {
+                return new AgentStreamErrorEvent(
+                        504,
+                        "GATEWAY_TIMEOUT",
+                        UpstreamAiFailureSupport.SAFE_LLM_TIMEOUT_MESSAGE,
+                        UpstreamAiFailureSupport.RULE_LLM_TIMEOUT,
+                        now,
+                        traceId,
+                        spanId);
+            }
+            return new AgentStreamErrorEvent(
+                    502,
+                    "BAD_GATEWAY",
+                    UpstreamAiFailureSupport.SAFE_LLM_UNAVAILABLE_MESSAGE,
+                    UpstreamAiFailureSupport.RULE_LLM_UNAVAILABLE,
+                    now,
+                    traceId,
+                    spanId);
         }
         return new AgentStreamErrorEvent(
                 500,

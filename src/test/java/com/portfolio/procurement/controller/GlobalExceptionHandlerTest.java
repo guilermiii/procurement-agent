@@ -101,8 +101,11 @@ class GlobalExceptionHandlerTest {
                         new HttpTimeoutException("request timed out"));
         RestClientException streamCancelled =
                 new RestClientException("Stream cancelled while calling https://internal/api");
+        RestClientException streamCanceledUs =
+                new RestClientException("Stream canceled while calling https://internal/api");
 
-        for (Exception ex : List.of(socketTimeout, httpTimeout, streamCancelled)) {
+        for (Exception ex :
+                List.of(socketTimeout, httpTimeout, streamCancelled, streamCanceledUs)) {
             ProblemDetail detail = handler.handleUpstreamAiFailure(ex);
 
             assertThat(detail.getStatus()).isEqualTo(HttpStatus.GATEWAY_TIMEOUT.value());

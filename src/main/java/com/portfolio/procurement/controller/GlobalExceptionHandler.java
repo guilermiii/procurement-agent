@@ -3,13 +3,9 @@ package com.portfolio.procurement.controller;
 import com.portfolio.procurement.service.ConflictException;
 import com.portfolio.procurement.service.ResourceNotFoundException;
 import com.portfolio.procurement.service.UnprocessableEntityException;
+import com.portfolio.procurement.service.UpstreamAiFailureSupport;
 import jakarta.validation.ConstraintViolationException;
 import java.net.SocketTimeoutException;
-import java.net.http.HttpTimeoutException;
-import java.util.Collections;
-import java.util.IdentityHashMap;
-import java.util.Locale;
-import java.util.Set;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -31,12 +27,6 @@ public class GlobalExceptionHandler {
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
     private static final String SAFE_CONFLICT_MESSAGE =
             "Conflito de integridade dos dados. Verifique se o registro ja existe ou tente novamente.";
-    private static final String SAFE_LLM_TIMEOUT_MESSAGE =
-            "O assistente de IA excedeu o tempo limite. Tente novamente.";
-    private static final String SAFE_LLM_UNAVAILABLE_MESSAGE =
-            "Serviço de IA temporariamente indisponível. Tente novamente em instantes.";
-    private static final String RULE_LLM_TIMEOUT = "LLM_TIMEOUT";
-    private static final String RULE_LLM_UNAVAILABLE = "LLM_UNAVAILABLE";
 
     @ExceptionHandler(ResourceNotFoundException.class)
     public ProblemDetail handleNotFound(ResourceNotFoundException ex) {
@@ -107,41 +97,30 @@ public class GlobalExceptionHandler {
         SocketTimeoutException.class
     })
     public ProblemDetail handleUpstreamAiFailure(Exception ex) {
-        if (isTimeoutFailure(ex)) {
-            log.warn("Upstream AI timeout detected", ex);
+        String rootCauseType = UpstreamAiFailureSupport.rootCauseClassName(ex);
+        if (UpstreamAiFailureSupport.isTimeoutFailure(ex)) {
+            log.warn(
+                    "Upstream AI timeout detected type={} rootCause={}",
+                    ex.getClass().getName(),
+                    rootCauseType);
             ProblemDetail detail =
                     ProblemDetail.forStatusAndDetail(
-                            HttpStatus.GATEWAY_TIMEOUT, SAFE_LLM_TIMEOUT_MESSAGE);
+                            HttpStatus.GATEWAY_TIMEOUT,
+                            UpstreamAiFailureSupport.SAFE_LLM_TIMEOUT_MESSAGE);
             detail.setTitle("Gateway Timeout");
-            detail.setProperty("ruleTriggered", RULE_LLM_TIMEOUT);
+            detail.setProperty("ruleTriggered", UpstreamAiFailureSupport.RULE_LLM_TIMEOUT);
             return detail;
         }
-        log.warn("Upstream AI service failure detected", ex);
+        log.warn(
+                "Upstream AI service failure detected type={} rootCause={}",
+                ex.getClass().getName(),
+                rootCauseType);
         ProblemDetail detail =
                 ProblemDetail.forStatusAndDetail(
-                        HttpStatus.BAD_GATEWAY, SAFE_LLM_UNAVAILABLE_MESSAGE);
+                        HttpStatus.BAD_GATEWAY,
+                        UpstreamAiFailureSupport.SAFE_LLM_UNAVAILABLE_MESSAGE);
         detail.setTitle("Bad Gateway");
-        detail.setProperty("ruleTriggered", RULE_LLM_UNAVAILABLE);
+        detail.setProperty("ruleTriggered", UpstreamAiFailureSupport.RULE_LLM_UNAVAILABLE);
         return detail;
-    }
-
-    private static boolean isTimeoutFailure(Throwable throwable) {
-        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
-        Throwable current = throwable;
-        while (current != null && visited.add(current)) {
-            if (current instanceof SocketTimeoutException
-                    || current instanceof HttpTimeoutException) {
-                return true;
-            }
-            String message = current.getMessage();
-            if (message != null) {
-                String lower = message.toLowerCase(Locale.ROOT);
-                if (lower.contains("timed out") || lower.contains("stream cancelled")) {
-                    return true;
-                }
-            }
-            current = current.getCause();
-        }
-        return false;
     }
 }
