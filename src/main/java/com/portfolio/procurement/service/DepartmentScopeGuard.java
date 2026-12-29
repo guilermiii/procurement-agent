@@ -183,9 +183,9 @@ public class DepartmentScopeGuard {
     private static String normalize(String raw) {
         String withoutFormat = FORMAT_CHARS.matcher(raw).replaceAll("");
         String nfkc = Normalizer.normalize(withoutFormat, Normalizer.Form.NFKC);
-        String lower = nfkc.trim().toLowerCase(Locale.ROOT);
-        String folded = foldHomoglyphs(lower);
-        String nfd = Normalizer.normalize(folded, Normalizer.Form.NFD);
+        String folded = foldHomoglyphs(nfkc.trim());
+        String lower = folded.toLowerCase(Locale.ROOT);
+        String nfd = Normalizer.normalize(lower, Normalizer.Form.NFD);
         String withoutAccents = COMBINING_MARKS.matcher(nfd).replaceAll("");
         return WHITESPACE.matcher(withoutAccents).replaceAll(" ").trim();
     }

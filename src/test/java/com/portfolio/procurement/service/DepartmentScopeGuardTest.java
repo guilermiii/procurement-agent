@@ -189,7 +189,12 @@ class DepartmentScopeGuardTest {
                 "comprar 1 mouse para o setor FIN\u0410NCEIRO",
                 "comprar 1 mouse para o setor fin\u03b1nce",
                 "comprar 1 monitor para r\u0435cursos hum\u0430nos",
-                "comprar 1 headset para com\u0440r\u0430s"
+                "comprar 1 headset para com\u0440r\u0430s",
+                "comprar 1 mouse para R\u041D",
+                "comprar 1 notebook para \u041Carketing",
+                "comprar 1 monitor para \u0422esouraria",
+                "comprar 1 teclado para conta\u0412ilidade",
+                "comprar 1 headset para mar\u041Aeting"
             })
     void shouldRejectExternalDepartmentObfuscatedWithInvisibleUnicodeOrNfkc(String message) {
         DepartmentScopeGuard.ScopeEvaluation eval = guard.evaluate("TI", message);

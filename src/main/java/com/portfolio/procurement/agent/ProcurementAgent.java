@@ -1965,7 +1965,7 @@ public final class ProcurementAgent {
             for (AgentMessage msg : history) {
                 String content = msg.getContent() != null ? msg.getContent() : "";
                 if (msg.getRole() == AgentMessageRole.USER) {
-                    messages.add(new UserMessage(content));
+                    messages.add(new UserMessage(sanitizeUntrustedProtocolMarkers(content)));
                 } else if (msg.getRole() == AgentMessageRole.ASSISTANT) {
                     messages.add(new AssistantMessage(content));
                 }
