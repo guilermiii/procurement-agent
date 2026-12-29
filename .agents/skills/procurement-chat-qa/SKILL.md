@@ -17,7 +17,7 @@ Orquestra QA exaustivo do chat do **Procurement Agent** (conversas contínuas de
 - **Playwright local-only e Pitest sob demanda:** execute `cd e2e && npx playwright test` apenas localmente ao alterar UI (`src/main/resources/static/`), e `mvn test-compile pitest:mutationCoverage -Pmutation-testing` apenas quando solicitado ou ao endurecer regras financeiras.
 - **Segredos protegidos:** nunca imprima, grave em JSON ou ecoe `JWT_SECRET`, `DEEPSEEK_API_KEY`, `CATALOG_EMBEDDINGS_API_KEY` ou JWTs completos. Use `scripts/run_qa_session.py` para mintar tokens efêmeros em memória.
 - **Fronteira de ambiente:** no host local, o app responde em `http://localhost:8088/` (`procurement-agent`) e o banco em `5432` (`procurement-postgres`). A porta `8080` pertence ao proxy do Plane — nunca confunda as duas.
-- **Escopo excluído:** não altere Cloud CD (`PROCU-16`) nem edite migrations Flyway já existentes (`V1..V14`).
+- **Escopo excluído:** não altere Cloud CD (`PROCU-16`) nem edite migrations Flyway já existentes (`V1..V15`).
 - **Modo somente relatório:** se o usuário pedir explicitamente *"apenas testar"* ou *"sem alterar código"*, execute os Passos 1–3 e entregue o relatório sem abrir branch, subagente engenheiro ou PR.
 
 ## Recursos da Skill (carregar sob demanda)
@@ -94,7 +94,7 @@ Quando houver bugs reais `CRITICAL`, `HIGH` ou `MEDIUM`:
 ### Passo 6: Merge, Promoção para `main` e Rebuild do Container
 
 1. Mergeie `feature/*` em `develop` (`gh pr merge <PR> --merge --delete-branch`), sincronize `develop` e abra PR de promoção `develop -> main` (`gh pr create --base main --head develop`).
-2. Acompanhe os 4 checks do CI no PR de promoção (`frontend-lint` push/PR e `verify` push/PR) quando houver mudança de código. Em PRs que alteram apenas `.agents/**`, `docs/**` ou `*.md`, o `.github/workflows/ci.yml` ignora o disparo via `paths-ignore` — confirme explicitamente o status do PR antes do merge.
+2. Acompanhe os 4 checks do CI no PR de promoção (`frontend-lint` push/PR e `verify` push/PR) quando houver mudança de código ou em `docs/**` (ex.: `docs/product/rule-catalog.md`). Em PRs que alteram apenas `.agents/**` ou `*.md` na raiz, o `.github/workflows/ci.yml` ignora o disparo via `paths-ignore` — confirme explicitamente o status do PR antes do merge.
 3. Reconstrua a imagem `procurement-agent:local` e reinicie o container preservando variáveis de ambiente via arquivo temporário `0600` apagado no `finally` (nunca ecoe valores) até `/actuator/health` responder `UP`.
 4. Após CI 4/4 verde no PR de promoção, mergeie em `main` e sincronize `git checkout main && git pull origin main`.
 
