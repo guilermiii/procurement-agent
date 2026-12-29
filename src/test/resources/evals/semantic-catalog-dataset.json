@@ -51,9 +51,9 @@
   {
     "id": "SEM-04",
     "type": "semantic",
-    "query": "plataforma de reuniao em video com clientes",
-    "expectedItem": "zoom pro",
-    "description": "Descricao conceitual de videoconferencia corporativa"
+    "query": "sistema para gestao de clientes e funil de vendas",
+    "expectedItem": "crm corporativo",
+    "description": "Descricao conceitual de plataforma CRM corporativa (seed V9)"
   },
   {
     "id": "SEM-05",

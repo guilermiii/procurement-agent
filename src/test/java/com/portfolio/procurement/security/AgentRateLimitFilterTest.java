@@ -9,7 +9,14 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -121,6 +128,131 @@ class AgentRateLimitFilterTest {
         assertThat(execute(filter, "POST", "/api/agent/orders", "carol").getStatus())
                 .isEqualTo(HttpStatus.OK.value());
         assertThat(filter.trackedBucketCount()).isEqualTo(1);
+    }
+
+    @Test
+    void overCapacityEvictsExpiredFirstThenOldestActiveBucket() throws Exception {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-29T10:00:00Z"));
+        AgentRateLimitFilter filter =
+                new AgentRateLimitFilter(true, 1, Duration.ofMinutes(1), 3, clock, objectMapper);
+
+        // User oldest starts at t=0
+        assertThat(execute(filter, "POST", "/api/agent/orders", "oldest").getStatus())
+                .isEqualTo(HttpStatus.OK.value());
+
+        // User middle starts at t=10s
+        clock.advance(Duration.ofSeconds(10));
+        assertThat(execute(filter, "POST", "/api/agent/orders", "middle").getStatus())
+                .isEqualTo(HttpStatus.OK.value());
+
+        // User newest starts at t=20s (bucket count is now 3 == maxBuckets)
+        clock.advance(Duration.ofSeconds(10));
+        assertThat(execute(filter, "POST", "/api/agent/orders", "newest").getStatus())
+                .isEqualTo(HttpStatus.OK.value());
+        assertThat(filter.trackedBucketCount()).isEqualTo(3);
+
+        // 4th distinct user at t=25s triggers overCapacity sweep:
+        // none expired yet, so "oldest" must be evicted while "middle" and "newest" remain
+        clock.advance(Duration.ofSeconds(5));
+        assertThat(execute(filter, "POST", "/api/agent/orders", "fourth").getStatus())
+                .isEqualTo(HttpStatus.OK.value());
+        assertThat(filter.trackedBucketCount()).isEqualTo(3);
+
+        // "middle" and "newest" must still be rate-limited (429)
+        assertThat(execute(filter, "POST", "/api/agent/orders", "middle").getStatus())
+                .isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
+        assertThat(execute(filter, "POST", "/api/agent/orders", "newest").getStatus())
+                .isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
+
+        // "oldest" was evicted, so it gets a fresh bucket (200)
+        // First advance slightly? No, fourth is newest, so oldest triggers another eviction
+        assertThat(execute(filter, "POST", "/api/agent/orders", "oldest").getStatus())
+                .isEqualTo(HttpStatus.OK.value());
+    }
+
+    @Test
+    void overCapacityEvictionPrefersExpiredBucketsOverActiveOnes() throws Exception {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-29T10:00:00Z"));
+        AgentRateLimitFilter filter =
+                new AgentRateLimitFilter(true, 1, Duration.ofSeconds(30), 2, clock, objectMapper);
+
+        assertThat(execute(filter, "POST", "/api/agent/orders", "expired-user").getStatus())
+                .isEqualTo(HttpStatus.OK.value());
+
+        clock.advance(Duration.ofSeconds(20));
+        assertThat(execute(filter, "POST", "/api/agent/orders", "active-user").getStatus())
+                .isEqualTo(HttpStatus.OK.value());
+
+        // At t=35s, "expired-user" is expired (35s >= 30s) while "active-user" is still active (15s
+        // < 30s)
+        clock.advance(Duration.ofSeconds(15));
+        assertThat(execute(filter, "POST", "/api/agent/orders", "new-user").getStatus())
+                .isEqualTo(HttpStatus.OK.value());
+        assertThat(filter.trackedBucketCount()).isEqualTo(2);
+
+        // "active-user" must remain tracked and rate-limited
+        assertThat(execute(filter, "POST", "/api/agent/orders", "active-user").getStatus())
+                .isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
+    }
+
+    @Test
+    void concurrentRequestsUnderOverCapacityStayBoundedAndThreadSafe() throws Exception {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-29T10:00:00Z"));
+        int maxBuckets = 16;
+        AgentRateLimitFilter filter =
+                new AgentRateLimitFilter(
+                        true, 2, Duration.ofMinutes(1), maxBuckets, clock, objectMapper);
+
+        int threads = 12;
+        int requestsPerThread = 20;
+        CountDownLatch startLatch = new CountDownLatch(1);
+        AtomicInteger okCount = new AtomicInteger();
+        AtomicInteger limitedCount = new AtomicInteger();
+        List<Future<?>> futures = new ArrayList<>();
+
+        try (ExecutorService executor = Executors.newFixedThreadPool(threads)) {
+            for (int t = 0; t < threads; t++) {
+                final int threadId = t;
+                futures.add(
+                        executor.submit(
+                                () -> {
+                                    startLatch.await();
+                                    try {
+                                        for (int r = 0; r < requestsPerThread; r++) {
+                                            String user = "user-" + ((threadId * 100) + r);
+                                            int status =
+                                                    execute(
+                                                                    filter,
+                                                                    "POST",
+                                                                    "/api/agent/orders",
+                                                                    user)
+                                                            .getStatus();
+                                            if (status == HttpStatus.OK.value()) {
+                                                okCount.incrementAndGet();
+                                            } else if (status
+                                                    == HttpStatus.TOO_MANY_REQUESTS.value()) {
+                                                limitedCount.incrementAndGet();
+                                            } else {
+                                                throw new AssertionError(
+                                                        "Unexpected status: " + status);
+                                            }
+                                        }
+                                    } finally {
+                                        SecurityContextHolder.clearContext();
+                                    }
+                                    return null;
+                                }));
+            }
+            startLatch.countDown();
+            for (Future<?> future : futures) {
+                future.get(10, TimeUnit.SECONDS);
+            }
+        }
+
+        assertThat(okCount.get() + limitedCount.get()).isEqualTo(threads * requestsPerThread);
+        // Under heavy concurrent burst with single-flight sweeping, bucket map stays small and
+        // bounded.
+        assertThat(filter.trackedBucketCount()).isLessThanOrEqualTo(maxBuckets + threads);
     }
 
     private MockHttpServletResponse execute(

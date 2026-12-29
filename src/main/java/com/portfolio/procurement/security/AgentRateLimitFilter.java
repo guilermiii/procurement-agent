@@ -9,9 +9,13 @@ import java.io.IOException;
 import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -48,6 +52,7 @@ public class AgentRateLimitFilter extends OncePerRequestFilter {
 
     private final ConcurrentHashMap<String, WindowState> buckets = new ConcurrentHashMap<>();
     private final AtomicLong lastSweepMillis = new AtomicLong(0L);
+    private final AtomicBoolean sweeping = new AtomicBoolean(false);
 
     public AgentRateLimitFilter(
             boolean enabled, int maxRequests, Duration window, ObjectMapper objectMapper) {
@@ -86,9 +91,9 @@ public class AgentRateLimitFilter extends OncePerRequestFilter {
             HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
             throws ServletException, IOException {
         long nowMillis = clock.millis();
-        evictStaleBucketsIfNeeded(nowMillis);
-
         String key = resolveClientKey(request);
+        evictStaleBucketsIfNeeded(nowMillis, key);
+
         WindowState updated =
                 buckets.compute(
                         key,
@@ -123,28 +128,42 @@ public class AgentRateLimitFilter extends OncePerRequestFilter {
         return buckets.size();
     }
 
-    private void evictStaleBucketsIfNeeded(long nowMillis) {
+    private void evictStaleBucketsIfNeeded(long nowMillis, String incomingKey) {
         long lastSweep = lastSweepMillis.get();
         boolean intervalElapsed = nowMillis - lastSweep >= windowMillis;
-        boolean overCapacity = buckets.size() >= maxBuckets;
+        boolean overCapacity = buckets.size() >= maxBuckets && !buckets.containsKey(incomingKey);
         if (!intervalElapsed && !overCapacity) {
             return;
         }
-        if (!lastSweepMillis.compareAndSet(lastSweep, nowMillis) && !overCapacity) {
+        if (!sweeping.compareAndSet(false, true)) {
             return;
         }
-        buckets.entrySet()
-                .removeIf(
-                        entry -> nowMillis - entry.getValue().windowStartMillis() >= windowMillis);
-        if (buckets.size() >= maxBuckets) {
-            // Hard bound against memory exhaustion under extreme key cardinality.
-            int toDrop = buckets.size() - maxBuckets + 1;
-            var it = buckets.keySet().iterator();
-            while (toDrop > 0 && it.hasNext()) {
-                it.next();
-                it.remove();
-                toDrop--;
+        try {
+            if (intervalElapsed) {
+                lastSweepMillis.set(nowMillis);
             }
+            buckets.entrySet()
+                    .removeIf(
+                            entry ->
+                                    nowMillis - entry.getValue().windowStartMillis()
+                                            >= windowMillis);
+            if (buckets.size() >= maxBuckets && !buckets.containsKey(incomingKey)) {
+                // Hard bound against memory exhaustion: evict oldest windows first.
+                int toDrop = buckets.size() - maxBuckets + 1;
+                List<Map.Entry<String, WindowState>> oldestEntries =
+                        buckets.entrySet().stream()
+                                .filter(e -> !e.getKey().equals(incomingKey))
+                                .sorted(
+                                        Comparator.comparingLong(
+                                                e -> e.getValue().windowStartMillis()))
+                                .limit(toDrop)
+                                .toList();
+                for (Map.Entry<String, WindowState> entry : oldestEntries) {
+                    buckets.remove(entry.getKey(), entry.getValue());
+                }
+            }
+        } finally {
+            sweeping.set(false);
         }
     }
 
