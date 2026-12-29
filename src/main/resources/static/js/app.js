@@ -1,4 +1,4 @@
-import { getToken, setToken } from "./api.js";
+import { clearConversationStorageForSubject, getToken, setToken } from "./api.js";
 import { decodeJwtSession, describeApproverRole, describeRuleTriggered } from "./domain.js";
 import {
   cleanupApprovalsListeners,
@@ -222,9 +222,11 @@ sessionCloseBtn.addEventListener("click", closeSessionDialog);
 
 sessionForm.addEventListener("submit", (e) => {
   e.preventDefault();
+  const prevSub = decodeJwtSession(getToken())?.sub;
   const value = sessionTokenInput.value.trim();
   setToken(value);
   if (!value) {
+    clearConversationStorageForSubject(prevSub);
     updateApprovalsBadge(0);
   }
   updateSessionUi();
@@ -234,8 +236,10 @@ sessionForm.addEventListener("submit", (e) => {
 });
 
 sessionClearBtn.addEventListener("click", () => {
+  const prevSub = decodeJwtSession(getToken())?.sub;
   sessionTokenInput.value = "";
   setToken("");
+  clearConversationStorageForSubject(prevSub);
   updateApprovalsBadge(0);
   updateSessionUi();
   closeSessionDialog();

@@ -17,7 +17,7 @@ public interface AgentConversationRepository extends JpaRepository<AgentConversa
     @Query(
             "SELECT c FROM AgentConversation c "
                     + "WHERE LOWER(TRIM(c.ownerSub)) = LOWER(TRIM(:ownerSub)) "
-                    + "ORDER BY c.updatedAt DESC")
+                    + "ORDER BY c.updatedAt DESC, c.id DESC")
     List<AgentConversation> findByOwnerSubNormalizedOrderByUpdatedAtDesc(
             @Param("ownerSub") String ownerSub, Pageable pageable);
 

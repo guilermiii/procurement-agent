@@ -2569,4 +2569,140 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator("#agent-chat-thread")).toBeEmpty();
     await expect(page.locator("#banner-content")).toContainText("Conversa excluída");
   });
+
+  test("PROCU-38 regression: switching conversations during delete or aborting stream into expired conversation keeps state consistent", async ({
+    page,
+  }) => {
+    const convA = "33333333-3333-4333-8333-333333333333";
+    const convB = "44444444-4444-4444-8444-444444444444";
+    const expiredId = "55555555-5555-4555-8555-555555555555";
+    const futureExpiry = new Date(Date.now() + 20 * 24 * 60 * 60 * 1000).toISOString();
+    const pastExpiry = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
+
+    let releaseDelete;
+    const deleteGate = new Promise((resolve) => {
+      releaseDelete = resolve;
+    });
+    let conversations = [
+      {
+        conversationId: convA,
+        department: "TI",
+        status: "ACTIVE",
+        expiresAt: futureExpiry,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+      {
+        conversationId: convB,
+        department: "TI",
+        status: "ACTIVE",
+        expiresAt: futureExpiry,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+      {
+        conversationId: expiredId,
+        department: "TI",
+        status: "EXPIRED",
+        expiresAt: pastExpiry,
+        createdAt: pastExpiry,
+        updatedAt: pastExpiry,
+      },
+    ];
+
+    const detailsById = {
+      [convA]: {
+        conversationId: convA,
+        department: "TI",
+        status: "ACTIVE",
+        expiresAt: futureExpiry,
+        messages: [{ id: 1, role: "USER", content: "Conversa A ativa." }],
+      },
+      [convB]: {
+        conversationId: convB,
+        department: "TI",
+        status: "ACTIVE",
+        expiresAt: futureExpiry,
+        messages: [{ id: 2, role: "USER", content: "Conversa B preservada." }],
+      },
+      [expiredId]: {
+        conversationId: expiredId,
+        department: "TI",
+        status: "EXPIRED",
+        expiresAt: pastExpiry,
+        messages: [{ id: 3, role: "USER", content: "Conversa expirada arquivada." }],
+      },
+    };
+
+    await page.route("**/api/orders", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/agent/conversations?*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(conversations),
+      }),
+    );
+    await page.route("**/api/agent/conversations/*", async (route) => {
+      const id = route.request().url().split("/").pop();
+      if (route.request().method() === "DELETE") {
+        await deleteGate;
+        conversations = conversations.filter((c) => c.conversationId !== id);
+        return route.fulfill({ status: 204 });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(detailsById[id] || {}),
+      });
+    });
+    await page.route("**/api/agent/orders/stream", async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      await route.fulfill({
+        status: 200,
+        contentType: "text/event-stream",
+        body: 'event: result\ndata: {"responseMode":"QUERY","justification":"ok"}\n\n',
+      });
+    });
+
+    await page.goto("/#new-order");
+    await connectSession(page, SAMPLE_JWT);
+    await page.click('button:has-text("Assistente IA")');
+
+    // Race 1: start deleting A, switch to B before DELETE resolves -> B stays open
+    await page.click(`#agent-history-list button[data-conversation-id="${convA}"]`);
+    await expect(page.locator("#agent-chat-thread")).toContainText("Conversa A ativa.");
+    await page.click("#agent-delete-conversation-btn");
+    await page.click("#agent-delete-confirm-btn");
+    await page.click(`#agent-history-list button[data-conversation-id="${convB}"]`);
+    await expect(page.locator("#agent-chat-thread")).toContainText("Conversa B preservada.");
+    releaseDelete();
+    await expect(page.locator(`#agent-history-list button[data-conversation-id="${convA}"]`)).toHaveCount(0);
+    await expect(page.locator("#agent-chat-thread")).toContainText("Conversa B preservada.");
+
+    // Race 2: start streaming on B, switch to expired conversation -> submit stays disabled
+    await page.fill("#agent-message", "Verificar estoque de monitores");
+    await page.click('#panel-agent button[type="submit"]');
+    await page.click(`#agent-history-list button[data-conversation-id="${expiredId}"]`);
+    await expect(page.locator("#agent-expired-hint")).toBeVisible();
+    await expect(page.locator("#agent-message")).toBeDisabled();
+    await expect(page.locator('#panel-agent button[type="submit"]')).toBeDisabled();
+    await page.waitForTimeout(150);
+    await expect(page.locator('#panel-agent button[type="submit"]')).toBeDisabled();
+
+    // Disconnect clears scoped conversation key from localStorage/sessionStorage
+    await page.click("#session-chip");
+    await page.click("#session-clear-btn");
+    const remainingKeys = await page.evaluate(() =>
+      Object.keys(localStorage).filter((k) => k.startsWith("procurement_agent_conversation_id")),
+    );
+    expect(remainingKeys).toHaveLength(0);
+  });
 });

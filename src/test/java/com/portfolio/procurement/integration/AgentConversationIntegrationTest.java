@@ -703,10 +703,11 @@ class AgentConversationIntegrationTest extends AbstractPostgresIntegrationTest {
                         base.minusMinutes(5),
                         base.plusMinutes(20)));
 
+        String msgKey = "lgpd-msg-" + UUID.randomUUID();
         messageRepository.saveAndFlush(
                 new AgentMessage(
                         conv1,
-                        "lgpd-msg-" + UUID.randomUUID(),
+                        msgKey,
                         AgentMessageRole.USER,
                         "Mensagem da conversa 1",
                         null,
@@ -716,6 +717,15 @@ class AgentConversationIntegrationTest extends AbstractPostgresIntegrationTest {
                         0,
                         BigDecimal.ZERO,
                         base));
+        idempotencyKeyRepository.saveAndFlush(
+                new IdempotencyKeyRecord(
+                        msgKey,
+                        "hash-lgpd-" + UUID.randomUUID(),
+                        null,
+                        200,
+                        "{\"conversationId\":\""
+                                + conv1
+                                + "\",\"justification\":\"Dados pessoais da conversa\"}"));
 
         // Ensure an audit_log entry exists before deletion and remains immutable afterwards
         long auditCountBefore = auditLogRepository.count();
@@ -764,7 +774,8 @@ class AgentConversationIntegrationTest extends AbstractPostgresIntegrationTest {
         assertThat(bobDeleteResp.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
         assertThat(conversationRepository.findById(conv1)).isPresent();
 
-        // Owner deletes active conversation -> 204, messages cascaded, audit_logs preserved
+        // Owner deletes active conversation -> 204, messages cascaded, idempotency payload
+        // scrubbed, audit_logs preserved
         ResponseEntity<Void> aliceDeleteResp =
                 restTemplate.exchange(
                         "/api/agent/conversations/" + conv1,
@@ -774,6 +785,11 @@ class AgentConversationIntegrationTest extends AbstractPostgresIntegrationTest {
         assertThat(aliceDeleteResp.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
         assertThat(conversationRepository.findById(conv1)).isEmpty();
         assertThat(messageRepository.findByConversationIdOrderByCreatedAtAscIdAsc(conv1)).isEmpty();
+        assertThat(idempotencyKeyRepository.findById(msgKey))
+                .isPresent()
+                .get()
+                .extracting(IdempotencyKeyRecord::getResponsePayload)
+                .isNull();
         assertThat(auditLogRepository.findById(audit.getId())).isPresent();
         assertThat(auditLogRepository.count()).isGreaterThanOrEqualTo(auditCountBefore + 1);
 

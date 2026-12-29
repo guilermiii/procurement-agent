@@ -86,6 +86,27 @@ class CatalogEmbeddingIntegrationTest {
                             itemName);
             assertThat(nonNullEmbeddings).isZero();
             assertThat(embeddingIndexService.reindexMissingEmbeddings()).isZero();
+
+            // Admin/Director can trigger manual reindex endpoint; regular employees get 403
+            mockMvc.perform(
+                            post("/api/catalog/embeddings/reindex")
+                                    .header(
+                                            "Authorization",
+                                            "Bearer "
+                                                    + TestJwtHelper.token(
+                                                            "emp-pgvec",
+                                                            "TI",
+                                                            List.of("EMPLOYEE"))))
+                    .andExpect(status().isForbidden());
+
+            mockMvc.perform(
+                            post("/api/catalog/embeddings/reindex")
+                                    .header(
+                                            "Authorization",
+                                            "Bearer "
+                                                    + TestJwtHelper.token(
+                                                            "admin-pgvec", "TI", List.of("ADMIN"))))
+                    .andExpect(status().isOk());
         }
     }
 

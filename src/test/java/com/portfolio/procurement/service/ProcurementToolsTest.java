@@ -656,6 +656,43 @@ class ProcurementToolsTest {
     }
 
     @Test
+    void shouldNotAutoSelectPurelyVectorMatchInInventoryOrQuoteTools() {
+        CatalogLookupResponse monitor27 =
+                new CatalogLookupResponse(
+                        11L,
+                        "monitor 27 polegadas",
+                        ItemCategory.HARDWARE,
+                        "hardware_monitor",
+                        BillingCycle.ONE_TIME,
+                        DataClassification.INTERNAL,
+                        true,
+                        new BigDecimal("1800.00"),
+                        ExpenseType.CAPEX,
+                        0,
+                        3);
+
+        when(catalogItemRepository.findByNormalizedItemName("tela grande para edicao"))
+                .thenReturn(Optional.empty());
+        when(quoteRepository.findActiveQuotesByItemName(
+                        "tela grande para edicao", SupplierStatus.ACTIVE))
+                .thenReturn(List.of());
+        when(catalogLookupService.searchCatalogScored("tela grande para edicao", 5))
+                .thenReturn(
+                        List.of(
+                                new CatalogLookupService.ScoredCatalogMatch(
+                                        monitor27, CatalogLookupService.MAX_VECTOR_ONLY_SCORE)));
+
+        var invResult =
+                procurementTools.checkInternalInventoryAndCatalog(
+                        "tela grande para edicao", new ToolContext(Map.of()));
+        assertThat(invResult.found()).isFalse();
+        assertThat(invResult.suggestedItems()).containsExactly(monitor27);
+
+        var quotes = procurementTools.listQuotesForItem("tela grande para edicao");
+        assertThat(quotes).isEmpty();
+    }
+
+    @Test
     void shouldFailClosedInSubmitPurchaseOrderWhenResponseModeIsQuery() {
         ToolContext queryCtx =
                 new ToolContext(
