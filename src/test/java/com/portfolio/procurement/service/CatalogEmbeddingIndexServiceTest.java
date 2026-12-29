@@ -162,7 +162,7 @@ class CatalogEmbeddingIndexServiceTest {
                                 true),
                         2L);
 
-        when(jdbcTemplate.queryForList(anyString(), eq(Long.class), eq(5)))
+        when(jdbcTemplate.queryForList(anyString(), eq(Long.class), eq(0L), eq(5)))
                 .thenReturn(List.of(1L, 2L));
         when(catalogItemRepository.findById(1L)).thenReturn(Optional.of(okItem));
         when(catalogItemRepository.findById(2L)).thenReturn(Optional.of(failingItem));
@@ -175,6 +175,87 @@ class CatalogEmbeddingIndexServiceTest {
                 .thenReturn(1);
 
         assertThat(service.reindexMissingEmbeddings()).isEqualTo(1);
+    }
+
+    @Test
+    void rejectsDimensionMismatchOnStartupWhenEnabled() {
+        CatalogEmbeddingIndexService enabledMismatch =
+                new CatalogEmbeddingIndexService(
+                        enabledProps(512, 10),
+                        embeddingProvider,
+                        catalogItemRepository,
+                        jdbcTemplate,
+                        FIXED_CLOCK);
+
+        assertThatThrownBy(enabledMismatch::afterPropertiesSet)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("1536");
+
+        CatalogEmbeddingIndexService disabledMismatch =
+                new CatalogEmbeddingIndexService(
+                        new CatalogEmbeddingProperties(
+                                false,
+                                "stub-embed-v1",
+                                512,
+                                10,
+                                "http://localhost:0",
+                                "",
+                                "/v1/embeddings",
+                                Boolean.TRUE),
+                        embeddingProvider,
+                        catalogItemRepository,
+                        jdbcTemplate,
+                        FIXED_CLOCK);
+        disabledMismatch.afterPropertiesSet();
+    }
+
+    @Test
+    void advancesReindexCursorAndWrapsAroundToAvoidStarvation() throws Exception {
+        CatalogEmbeddingProperties props = enabledProps(2, 2);
+        CatalogEmbeddingIndexService service =
+                new CatalogEmbeddingIndexService(
+                        props, embeddingProvider, catalogItemRepository, jdbcTemplate, FIXED_CLOCK);
+        CatalogItem failingItem =
+                withId(
+                        new CatalogItem(
+                                "Item Falho",
+                                ItemCategory.PERIPHERAL,
+                                "peripheral_fail",
+                                BillingCycle.ONE_TIME,
+                                DataClassification.INTERNAL,
+                                true),
+                        1L);
+        CatalogItem okItem =
+                withId(
+                        new CatalogItem(
+                                "Item Novo",
+                                ItemCategory.PERIPHERAL,
+                                "peripheral_ok",
+                                BillingCycle.ONE_TIME,
+                                DataClassification.INTERNAL,
+                                true),
+                        5L);
+
+        when(jdbcTemplate.queryForList(anyString(), eq(Long.class), eq(0L), eq(2)))
+                .thenReturn(List.of(1L));
+        when(jdbcTemplate.queryForList(anyString(), eq(Long.class), eq(1L), eq(2)))
+                .thenReturn(List.of(5L));
+        when(jdbcTemplate.queryForList(anyString(), eq(Long.class), eq(5L), eq(2)))
+                .thenReturn(List.of());
+        when(catalogItemRepository.findById(1L)).thenReturn(Optional.of(failingItem));
+        when(catalogItemRepository.findById(5L)).thenReturn(Optional.of(okItem));
+        when(embeddingProvider.model()).thenReturn("stub-embed-v1");
+        when(embeddingProvider.embed(anyString()))
+                .thenThrow(new RuntimeException("persistent error on id=1"))
+                .thenReturn(Optional.of(new float[] {0.5f, -0.5f}));
+        when(jdbcTemplate.update(
+                        anyString(), anyString(), anyString(), any(Timestamp.class), eq(5L)))
+                .thenReturn(1);
+
+        assertThat(service.reindexMissingEmbeddings()).isZero();
+        assertThat(service.reindexMissingEmbeddings()).isEqualTo(1);
+        // Third call sees empty tail at cursor=5, wraps around to 0, retries id=1
+        assertThat(service.reindexMissingEmbeddings()).isZero();
     }
 
     @Test
@@ -194,7 +275,8 @@ class CatalogEmbeddingIndexServiceTest {
                 batchSize,
                 "http://localhost:0",
                 "dummy-key",
-                "/v1/embeddings");
+                "/v1/embeddings",
+                Boolean.TRUE);
     }
 
     private static CatalogItem withId(CatalogItem item, Long id) throws Exception {

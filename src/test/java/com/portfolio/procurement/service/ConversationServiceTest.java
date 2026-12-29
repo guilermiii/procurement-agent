@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -16,6 +17,7 @@ import com.portfolio.procurement.model.AgentMessageRole;
 import com.portfolio.procurement.model.AgentResponseMode;
 import com.portfolio.procurement.repository.AgentConversationRepository;
 import com.portfolio.procurement.repository.AgentMessageRepository;
+import com.portfolio.procurement.repository.IdempotencyKeyRepository;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
@@ -29,6 +31,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -42,6 +45,7 @@ class ConversationServiceTest {
 
     @Mock private AgentConversationRepository conversationRepository;
     @Mock private AgentMessageRepository messageRepository;
+    @Mock private IdempotencyKeyRepository idempotencyKeyRepository;
 
     private ConversationService conversationService;
 
@@ -50,7 +54,13 @@ class ConversationServiceTest {
         Clock clock = Clock.fixed(FIXED_INSTANT, ZoneOffset.UTC);
         conversationService =
                 new ConversationService(
-                        conversationRepository, messageRepository, clock, Duration.ofDays(30), 2);
+                        conversationRepository,
+                        messageRepository,
+                        idempotencyKeyRepository,
+                        clock,
+                        Duration.ofDays(30),
+                        2,
+                        null);
     }
 
     @Test
@@ -335,7 +345,7 @@ class ConversationServiceTest {
     }
 
     @Test
-    void shouldDeleteOwnedConversation() {
+    void shouldClearIdempotencyPayloadsBeforeDeletingOwnedConversation() {
         UUID convId = UUID.randomUUID();
         AgentConversation conv =
                 new AgentConversation(
@@ -347,11 +357,14 @@ class ConversationServiceTest {
                         FIXED_NOW);
         when(conversationRepository.findByIdAndOwnerSubNormalizedForUpdate(convId, "alice"))
                 .thenReturn(Optional.of(conv));
+        when(idempotencyKeyRepository.clearResponsePayloadByConversationId(convId)).thenReturn(2);
 
         conversationService.deleteConversation(convId, " alice ");
 
-        verify(conversationRepository).delete(conv);
-        verify(conversationRepository).flush();
+        InOrder order = inOrder(idempotencyKeyRepository, conversationRepository);
+        order.verify(idempotencyKeyRepository).clearResponsePayloadByConversationId(convId);
+        order.verify(conversationRepository).delete(conv);
+        order.verify(conversationRepository).flush();
     }
 
     @Test

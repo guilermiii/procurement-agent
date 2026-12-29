@@ -2,6 +2,7 @@ package com.portfolio.procurement.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -70,7 +71,13 @@ class CatalogVectorSearchServiceTest {
         when(embeddingProvider.embed("tela grande"))
                 .thenReturn(Optional.of(new float[] {0.1f, 0.2f, 0.3f}));
         when(jdbcTemplate.query(
-                        anyString(), any(RowMapper.class), anyString(), anyString(), anyInt()))
+                        anyString(),
+                        any(RowMapper.class),
+                        anyString(),
+                        anyString(),
+                        anyDouble(),
+                        anyString(),
+                        anyInt()))
                 .thenThrow(new DataAccessResourceFailureException("pgvector unavailable"));
 
         assertThat(service.searchSimilar("tela grande", 5)).isEmpty();
@@ -87,6 +94,8 @@ class CatalogVectorSearchServiceTest {
                         anyString(),
                         any(RowMapper.class),
                         eq("[0.5,0.5,0.0]"),
+                        eq("[0.5,0.5,0.0]"),
+                        eq(1.0 - CatalogVectorSearchService.DEFAULT_MIN_SIMILARITY),
                         eq("[0.5,0.5,0.0]"),
                         eq(5)))
                 .thenReturn(
@@ -127,6 +136,7 @@ class CatalogVectorSearchServiceTest {
                 10,
                 "http://localhost:0",
                 "dummy-key",
-                "/v1/embeddings");
+                "/v1/embeddings",
+                Boolean.TRUE);
     }
 }

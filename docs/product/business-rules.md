@@ -1,7 +1,7 @@
 # Regras de Negócio — IT Procurement Agent
 
-> **Fonte de verdade operacional (`as-built`, schema `V1..V10`):** regras implementadas em `PolicyService`, `OrderService`, `BudgetHoldExpirationJob`, `MasterDataAdminService`, `ProcurementAgent` e `SecurityConfig`. Evoluções planejadas para o V1 conversacional (`V11`) estão marcadas explicitamente como *(Planejado V1)*.  
-> **Referências arquiteturais:** [ADR-0001](../adr/0001-minimalist-frontend-stack.md) · [ADR-0002](../adr/0002-backend-stack-and-architecture.md) · [ADR-0003](../adr/0003-conversational-multi-turn-and-query-mode.md) · [ADR-0004](../adr/0004-deterministic-lexical-catalog-search.md) · [ADR-0005](../adr/0005-department-scope-guard-and-beneficiary-team.md) · [ADR-0006](../adr/0006-guided-chat-ui-and-progressive-feedback.md) *(spec histórica local: `docs/specs/it-procurement-spec.md`)*
+> **Fonte de verdade operacional (`as-built`, schema `V1..V13`):** regras implementadas em `PolicyService`, `OrderService`, `BudgetHoldExpirationJob`, `MasterDataAdminService`, `CatalogInclusionRequestService`, `ConversationService`, `ConversationExpirationJob`, `CatalogEmbeddingIndexService`, `CatalogVectorSearchService`, `ProcurementAgent` e `SecurityConfig`.  
+> **Referências arquiteturais:** [ADR-0001](../adr/0001-minimalist-frontend-stack.md) · [ADR-0002](../adr/0002-backend-stack-and-architecture.md) · [ADR-0003](../adr/0003-conversational-multi-turn-and-query-mode.md) · [ADR-0004](../adr/0004-deterministic-lexical-catalog-search.md) · [ADR-0005](../adr/0005-department-scope-guard-and-beneficiary-team.md) · [ADR-0006](../adr/0006-guided-chat-ui-and-progressive-feedback.md) · [ADR-0007](../adr/0007-authenticated-step-event-streaming.md) *(spec histórica local: `docs/specs/it-procurement-spec.md`)*
 
 ---
 
@@ -9,7 +9,7 @@
 
 - **RN-00 (Autenticação Stateless e Identidade Vinculada ao Token):**
   - Todos os endpoints `/api/**` exigem JWT válido (`401 Unauthorized` em `ProblemDetail` se ausente, inválido ou expirado). Apenas assets estáticos da UI (`/`, `/index.html`, `/styles.css`, `/js/**`) e probes `/actuator/health`, `/actuator/health/liveness`, `/actuator/health/readiness` são públicos.
-  - `requester`, `department`, `approver` e `approverRole` são extraídos **exclusivamente** do JWT (`sub`, `department_id` e `roles`/`scope`/`scp`) via `JwtClaimExtractor` — nunca confiados ao body JSON ou ao LLM. *(Ressalva as-built pré-V1: `getDepartmentBudgets` e `submitPurchaseOrder` em `ProcurementTools.java` ainda expõem `@ToolParam department`, a ser removido no V1 conforme [ADR-0005](../adr/0005-department-scope-guard-and-beneficiary-team.md); além disso, `GET /api/budgets?department=` aceita query param autenticado.)*
+  - `requester`, `department`, `approver` e `approverRole` são extraídos **exclusivamente** do JWT (`sub`, `department_id` e `roles`/`scope`/`scp`) via `JwtClaimExtractor` — nunca confiados ao body JSON ou ao LLM. (`getDepartmentBudgets` e `submitPurchaseOrder` em `ProcurementTools.java` leem identidade/departamento exclusivamente do `ToolContext`; `GET /api/budgets?department=` aceita query param autenticado.)
   - Aprovação humana (`POST /api/approvals/{orderId}/decision`) exige `ROLE_IT_MANAGER` ou `ROLE_IT_DIRECTOR` (`403 Forbidden` para outros papéis).
   - Endpoints `/actuator/prometheus` e `/actuator/info` exigem `ROLE_OPS` ou `ROLE_ADMIN`.
   - Mutações administrativas de cadastros mestres (`POST`/`PATCH` em `/api/suppliers/**` e `/api/catalog/**`) exigem `ROLE_IT_DIRECTOR` ou `ROLE_ADMIN`; leituras `GET` são liberadas a qualquer usuário autenticado.
@@ -21,7 +21,7 @@
 ### Fase 1 — Pré-Cotação (sem lock de orçamento)
 1. **RN-01 (Departamento):** apenas `TI` (case-insensitive) é permitido. Outros departamentos → `REJECTED` (`DEPARTMENT_NOT_ALLOWED`, sem lookup no catálogo).
 2. **RN-02 (Catálogo & *Shadow IT*):** item é buscado em `catalog_items` por `LOWER(TRIM(item_name))`.
-   - Item inexistente: **as-built atual:** `OrderService` lança `ResourceNotFoundException` (`404 Not Found`) tanto em `POST /api/orders` quanto via tool do agente. *(Planejado V1 — [ADR-0004](../adr/0004-deterministic-lexical-catalog-search.md): chamadas via tool passam a retornar `REJECTED` com `CATALOG_ITEM_NOT_FOUND`, mantendo `404` na API REST direta.)*
+   - Item inexistente: `OrderService` lança `ResourceNotFoundException` (`404 Not Found`) na API REST direta (`POST /api/orders`); chamadas via tool do agente seguem o fluxo de busca lexical/híbrida e solicitação de inclusão no catálogo ([ADR-0004](../adr/0004-deterministic-lexical-catalog-search.md)).
    - Se `sanctioned = false` → `REJECTED` (`SHADOW_IT_UNSANCTIONED_TOOL`) listando alternativas homologadas da mesma `capability_key`.
 3. **RN-03 (Estoque Interno / Pool SaaS):** soma `SUM(available_quantity)` em `internal_inventory` (`HARDWARE_STOCK` agrupado por `catalog_item_id` para hardware/periféricos; `SAAS_LICENSE_POOL` agrupado por `capability_key` para SaaS). Se `SUM >= quantity` → `REJECTED` (`INTERNAL_STOCK_OR_LICENSE_AVAILABLE`) listando os `source_reference`.
 
@@ -85,4 +85,5 @@
 - **RN-19 (Fronteira *untrusted* e Fallbacks do Agente):**
   - Sem PO persistida, o agente **nunca** pode retornar `APPROVED` ou `PENDING_APPROVAL` — apenas `REJECTED` (`AGENT_REJECTED`) ou `NEEDS_CLARIFICATION`.
   - Se o LLM deixar de chamar `submitPurchaseOrder`, `ProcurementAgent` aplica fallbacks determinísticos para **Shadow IT** (`sanctioned = false` citado por nome inteiro na mensagem) e para **estoque interno / pool SaaS** (quando departamento é `TI` e a mensagem contém verbo de compra + quantidade explícita com saldo suficiente).
-  - *(Estado atual pré-V1: ainda não existe separação `QUERY`/`TRANSACTION` — o fallback de *Shadow IT* pode disparar mesmo em perguntas informativas que citem o nome inteiro de um item não homologado. Correção prevista em [ADR-0003](../adr/0003-conversational-multi-turn-and-query-mode.md).)*
+  - Consultas informativas usam o modo `QUERY` (somente leitura) com ferramentas de busca sem `submitPurchaseOrder`, evitando acionamento indevido de fluxos transacionais ([ADR-0003](../adr/0003-conversational-multi-turn-and-query-mode.md)).
+  - **Retenção e Exclusão LGPD (`RF-11`):** o titular pode excluir voluntariamente suas conversas via `DELETE /api/agent/conversations/{id}` (Anti-IDOR `404`), removendo `agent_messages` em cascata, definindo `catalog_inclusion_requests.conversation_id = NULL` e limpando `idempotency_keys.response_payload` para o mesmo `idempotency_key`, preservando as linhas de `idempotency_keys`, `purchase_orders` e `audit_logs` para compliance fiscal.
