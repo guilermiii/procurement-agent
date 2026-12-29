@@ -367,6 +367,38 @@ body {
   padding: 1.5rem 2rem 2.5rem;
 }
 
+.main-content--assistant {
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.main-content--assistant > .banner {
+  margin: 0.75rem 1rem 0;
+  flex-shrink: 0;
+}
+
+.main-content--assistant > #app-root {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .page-header {
   display: flex;
   align-items: center;

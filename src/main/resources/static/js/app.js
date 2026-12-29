@@ -3,6 +3,7 @@ import { decodeJwtSession, describeApproverRole } from "./domain.js";
 import { el } from "./ui/dom.js";
 import { createBannerController } from "./ui/feedback.js";
 import { cleanupApprovalsListeners, renderApprovalsView } from "./views/approvals.js";
+import { cleanupAssistantListeners, renderAssistantView } from "./views/assistant.js";
 import { renderAuditView } from "./views/audit.js";
 import { cleanupOrdersListeners, renderOrdersView } from "./views/orders.js";
 import { renderResourcesView } from "./views/resources.js";
@@ -12,6 +13,7 @@ const DT_FORMATTER = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", time
 const LEADING_HASH_RE = /^#/;
 
 const root = document.getElementById("app-root");
+const mainContent = document.querySelector(".main-content");
 const sidebar = document.getElementById("sidebar");
 const sidebarBackdrop = document.getElementById("sidebar-backdrop");
 const mobileMenuBtn = document.getElementById("mobile-menu-btn");
@@ -148,7 +150,7 @@ function closeSessionDialog() {
 const currentHashView = () => {
   const raw = location.hash.replace(LEADING_HASH_RE, "").trim();
   const base = raw.split("?")[0].split("/")[0];
-  return base || "orders";
+  return base || "assistant";
 };
 
 const currentHashQuery = () => {
@@ -158,12 +160,11 @@ const currentHashQuery = () => {
 };
 
 const VIEWS = {
-  // Slice 1 keeps the existing intake/orders view powering both #orders and #assistant
-  // until Slice 2 promotes #assistant to the dedicated 3-column split-view.
   assistant: (ctx) =>
-    renderOrdersView(root, notify, openSessionDialog, {
+    renderAssistantView(root, notify, openSessionDialog, {
       onPendingCountChange: updateApprovalsBadge,
       isActive: ctx.isActive,
+      navigate: (route) => navigate(route),
     }),
   orders: (ctx) =>
     renderOrdersView(root, notify, openSessionDialog, {
@@ -192,13 +193,17 @@ const VIEWS = {
 };
 
 async function navigate(view, updateHash = true) {
-  const target = VIEWS[view] ? view : "orders";
+  const target = VIEWS[view] ? view : "assistant";
   const seq = ++navigationSeq;
   const isActive = () => seq === navigationSeq;
+  cleanupAssistantListeners();
   cleanupApprovalsListeners();
   cleanupOrdersListeners();
   cleanupSuppliersListeners();
   setMobileSidebarOpen(false);
+  if (mainContent) {
+    mainContent.classList.toggle("main-content--assistant", target === "assistant");
+  }
 
   navButtons.forEach((btn) => {
     const active = btn.dataset.view === target;

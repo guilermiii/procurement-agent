@@ -25,6 +25,7 @@ class StaticAssetHttpCachingIntegrationTest extends AbstractPostgresIntegrationT
         "/styles/views.css",
         "/js/ui/dom.js",
         "/js/ui/feedback.js",
+        "/js/views/assistant.js",
         "/js/views/orders.js",
         "/js/views/approvals.js",
         "/js/views/resources.js",
