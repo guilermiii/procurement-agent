@@ -378,6 +378,83 @@ class OrderConfirmationPreviewServiceTest {
         assertEquals("QUOTE_NOT_FOUND_FOR_SUPPLIER", result.order().getRuleTriggered());
     }
 
+    @Test
+    void previewReusesActiveQuotesWithoutCallingSupplierRepositoryForActiveQuotedSupplier() {
+        CatalogItem mouse =
+                catalogItem(
+                        1L,
+                        "mouse sem fio",
+                        ItemCategory.PERIPHERAL,
+                        BillingCycle.ONE_TIME,
+                        DataClassification.INTERNAL,
+                        true);
+        mockQuotes(mouse, new BigDecimal("150.00"), 2);
+        mockBudget(ExpenseType.OPEX, "10000.00");
+
+        OrderConfirmationPreview preview =
+                orderService.previewOrder(
+                        new CreateOrderRequest(
+                                "alice",
+                                "TI",
+                                "mouse sem fio",
+                                1,
+                                10L,
+                                null,
+                                null,
+                                0,
+                                0,
+                                BigDecimal.ZERO),
+                        false);
+
+        assertEquals(OrderStatus.APPROVED, preview.predictedStatus());
+        assertEquals(10L, preview.supplierId());
+        org.mockito.Mockito.verify(supplierRepository, org.mockito.Mockito.never()).findById(any());
+        org.mockito.Mockito.verify(quoteRepository, org.mockito.Mockito.never())
+                .findBySupplierIdAndCatalogItemId(any(), any());
+    }
+
+    @Test
+    void previewPreservesSupplierBlockedPrecedenceWhenFewerThanThreeQuotes() {
+        CatalogItem mouse =
+                catalogItem(
+                        1L,
+                        "mouse sem fio",
+                        ItemCategory.PERIPHERAL,
+                        BillingCycle.ONE_TIME,
+                        DataClassification.INTERNAL,
+                        true);
+        Supplier blocked = new Supplier("BlockedCorp", SupplierStatus.BLOCKED);
+        setId(blocked, 77L);
+        when(catalogItemRepository.findByNormalizedItemName("mouse sem fio"))
+                .thenReturn(Optional.of(mouse));
+        when(inventoryRepository.findByCatalogItemIdAndInventoryTypeAndAvailableQuantityGreaterThan(
+                        any(), any(), any(Integer.class)))
+                .thenReturn(List.of());
+        when(quoteRepository.findByCatalogItemIdAndSupplierStatus(1L, SupplierStatus.ACTIVE))
+                .thenReturn(List.of());
+        when(supplierRepository.findById(77L)).thenReturn(Optional.of(blocked));
+
+        OrderConfirmationPreview preview =
+                orderService.previewOrder(
+                        new CreateOrderRequest(
+                                "alice",
+                                "TI",
+                                "mouse sem fio",
+                                1,
+                                77L,
+                                null,
+                                null,
+                                0,
+                                0,
+                                BigDecimal.ZERO),
+                        false);
+
+        assertEquals(OrderStatus.REJECTED, preview.predictedStatus());
+        assertEquals("SUPPLIER_BLOCKED", preview.ruleTriggered());
+        org.mockito.Mockito.verify(quoteRepository, org.mockito.Mockito.never())
+                .findBySupplierIdAndCatalogItemId(any(), any());
+    }
+
     private void mockQuotes(CatalogItem item, BigDecimal bestPrice, int deliveryDays) {
         when(catalogItemRepository.findByNormalizedItemName(item.getItemName()))
                 .thenReturn(Optional.of(item));

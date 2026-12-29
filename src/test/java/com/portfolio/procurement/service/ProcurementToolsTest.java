@@ -770,6 +770,33 @@ class ProcurementToolsTest {
     }
 
     @Test
+    void shouldCacheReadOnlyToolCallbacksAndReturnDefensiveClone() {
+        ToolCallback[] first = procurementTools.readOnlyToolCallbacks();
+        ToolCallback[] second = procurementTools.readOnlyToolCallbacks();
+
+        assertThat(first).isNotEmpty();
+        assertThat(second).hasSameSizeAs(first);
+        assertThat(second).isNotSameAs(first);
+
+        for (int i = 0; i < first.length; i++) {
+            assertThat(second[i]).isSameAs(first[i]);
+        }
+
+        List<String> names =
+                java.util.Arrays.stream(first).map(cb -> cb.getToolDefinition().name()).toList();
+        assertThat(names)
+                .doesNotContain(
+                        ProcurementTools.SUBMIT_TOOL_NAME,
+                        ProcurementTools.REPORT_POLICY_REJECTION_TOOL_NAME);
+
+        ToolCallback originalFirstElement = first[0];
+        first[0] = null;
+
+        ToolCallback[] third = procurementTools.readOnlyToolCallbacks();
+        assertThat(third[0]).isSameAs(originalFirstElement);
+    }
+
+    @Test
     void shouldRejectDisallowedOrUnknownPolicyRejectionCodesAndQueryMode() {
         TurnContextCollector collector = new TurnContextCollector();
         ToolContext txCtx =

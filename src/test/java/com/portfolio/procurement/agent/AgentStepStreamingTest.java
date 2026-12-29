@@ -575,6 +575,200 @@ class AgentStepStreamingTest {
         assertThat(interrupted.get()).isTrue();
     }
 
+    @Test
+    void timeoutDuringSlowSendDoesNotRunConcurrentEmitterIoAndInterruptsWorkerImmediately()
+            throws Exception {
+        ProcurementAgent agent = mock(ProcurementAgent.class);
+        AgentStepStreamService service =
+                new AgentStepStreamService(agent, Duration.ofSeconds(10), 1);
+
+        CountDownLatch sendEntered = new CountDownLatch(1);
+        CountDownLatch releaseSend = new CountDownLatch(1);
+        CountDownLatch workerInterrupted = new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger concurrentIo =
+                new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger maxConcurrentIo =
+                new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger sendCalls =
+                new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger completeCalls =
+                new java.util.concurrent.atomic.AtomicInteger();
+
+        SseEmitter emitter =
+                new SseEmitter(10_000L) {
+                    @Override
+                    public void send(SseEventBuilder builder) throws java.io.IOException {
+                        int active = concurrentIo.incrementAndGet();
+                        maxConcurrentIo.accumulateAndGet(active, Math::max);
+                        try {
+                            if (sendCalls.incrementAndGet() == 1) {
+                                sendEntered.countDown();
+                                boolean wasInterrupted = false;
+                                while (true) {
+                                    try {
+                                        releaseSend.await(5, TimeUnit.SECONDS);
+                                        break;
+                                    } catch (InterruptedException ex) {
+                                        wasInterrupted = true;
+                                    }
+                                }
+                                if (wasInterrupted) {
+                                    Thread.currentThread().interrupt();
+                                }
+                            }
+                        } finally {
+                            concurrentIo.decrementAndGet();
+                        }
+                    }
+
+                    @Override
+                    public void complete() {
+                        int active = concurrentIo.incrementAndGet();
+                        maxConcurrentIo.accumulateAndGet(active, Math::max);
+                        try {
+                            completeCalls.incrementAndGet();
+                        } finally {
+                            concurrentIo.decrementAndGet();
+                        }
+                    }
+                };
+
+        AtomicBoolean closed = new AtomicBoolean(false);
+        AgentStepStreamService.SseStreamSink sink =
+                new AgentStepStreamService.SseStreamSink(emitter, closed);
+        AtomicReference<Thread> workerRef = new AtomicReference<>();
+
+        Thread worker =
+                Thread.ofVirtual()
+                        .name("agent-sse-slow-send")
+                        .start(
+                                () -> {
+                                    try {
+                                        sink.sendStep(
+                                                new AgentStepEvent(
+                                                        "STEP_1",
+                                                        "Slow",
+                                                        "IN_PROGRESS",
+                                                        java.time.Instant.now(),
+                                                        "t-slow",
+                                                        "s-slow"));
+                                        if (Thread.currentThread().isInterrupted()) {
+                                            workerInterrupted.countDown();
+                                        }
+                                        // Must not emit another step or result after timeout closed
+                                        sink.sendStep(
+                                                new AgentStepEvent(
+                                                        "STEP_2",
+                                                        "After timeout",
+                                                        "IN_PROGRESS",
+                                                        java.time.Instant.now(),
+                                                        "t-slow",
+                                                        "s-slow"));
+                                        sink.sendFinalResultAndComplete(null);
+                                    } finally {
+                                        sink.complete();
+                                    }
+                                });
+        workerRef.set(worker);
+
+        assertThat(sendEntered.await(5, TimeUnit.SECONDS)).isTrue();
+
+        // Timeout fires while worker holds ioLock in slow emitter.send():
+        // must return immediately without blocking and without touching emitter concurrently.
+        long startNanos = System.nanoTime();
+        service.handleTimeout(sink, "t-slow", "s-slow", workerRef);
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+
+        assertThat(elapsedMs).isLessThan(1_000L);
+        assertThat(closed.get()).isTrue();
+        assertThat(maxConcurrentIo.get()).isEqualTo(1);
+        assertThat(sendCalls.get()).isEqualTo(1);
+        assertThat(completeCalls.get()).isZero();
+
+        releaseSend.countDown();
+        worker.join(2_000L);
+
+        assertThat(worker.isAlive()).isFalse();
+        assertThat(workerInterrupted.await(1, TimeUnit.SECONDS)).isTrue();
+        assertThat(maxConcurrentIo.get()).isEqualTo(1);
+        // No step or result emitted after timeout closed
+        assertThat(sendCalls.get()).isEqualTo(1);
+        assertThat(completeCalls.get()).isLessThanOrEqualTo(1);
+    }
+
+    @Test
+    void sseStreamSinkPreventsEventsAfterFinalResultAndReleasesSemaphoreOnTimeout()
+            throws Exception {
+        ProcurementAgent agent = mock(ProcurementAgent.class);
+        AgentStepStreamService service =
+                new AgentStepStreamService(agent, Duration.ofSeconds(10), 1);
+
+        java.util.concurrent.atomic.AtomicInteger sendCalls =
+                new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger completeCalls =
+                new java.util.concurrent.atomic.AtomicInteger();
+        SseEmitter emitter =
+                new SseEmitter(10_000L) {
+                    @Override
+                    public void send(SseEventBuilder builder) {
+                        sendCalls.incrementAndGet();
+                    }
+
+                    @Override
+                    public void complete() {
+                        completeCalls.incrementAndGet();
+                    }
+                };
+
+        AtomicBoolean closed = new AtomicBoolean(false);
+        AgentStepStreamService.SseStreamSink sink =
+                new AgentStepStreamService.SseStreamSink(emitter, closed);
+
+        assertThat(sink.sendFinalResultAndComplete(null)).isTrue();
+        sink.sendStep(
+                new AgentStepEvent(
+                        "LATE", "Late step", "IN_PROGRESS", java.time.Instant.now(), "t", "s"));
+        service.handleTimeout(sink, "t", "s", null);
+        sink.complete();
+
+        assertThat(closed.get()).isTrue();
+        assertThat(sendCalls.get()).isEqualTo(1);
+        assertThat(completeCalls.get()).isEqualTo(1);
+
+        // Also test handleTimeout when ioLock is free -> emits 504 once and completes once
+        sendCalls.set(0);
+        completeCalls.set(0);
+        AtomicBoolean closedTimeout = new AtomicBoolean(false);
+        AgentStepStreamService.SseStreamSink timeoutSink =
+                new AgentStepStreamService.SseStreamSink(emitter, closedTimeout);
+        service.handleTimeout(timeoutSink, "t2", "s2", null);
+        service.handleTimeout(timeoutSink, "t2", "s2", null);
+        timeoutSink.sendStep(
+                new AgentStepEvent(
+                        "AFTER",
+                        "After timeout",
+                        "IN_PROGRESS",
+                        java.time.Instant.now(),
+                        "t2",
+                        "s2"));
+        assertThat(timeoutSink.sendFinalResultAndComplete(null)).isFalse();
+        assertThat(sendCalls.get()).isEqualTo(1);
+        assertThat(completeCalls.get()).isEqualTo(1);
+
+        // Test container onCompletion / onError prevents subsequent complete/send
+        sendCalls.set(0);
+        completeCalls.set(0);
+        AtomicBoolean closedContainer = new AtomicBoolean(false);
+        AgentStepStreamService.SseStreamSink containerSink =
+                new AgentStepStreamService.SseStreamSink(emitter, closedContainer);
+        containerSink.markContainerClosed();
+        service.handleTimeout(containerSink, "t3", "s3", null);
+        containerSink.complete();
+        assertThat(sendCalls.get()).isZero();
+        assertThat(completeCalls.get()).isZero();
+        assertThat(service.availablePermits()).isEqualTo(1);
+    }
+
     private static boolean waitForPermit(AgentStepStreamService service, long timeoutMs)
             throws InterruptedException {
         long deadline = System.currentTimeMillis() + timeoutMs;

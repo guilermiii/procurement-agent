@@ -2,8 +2,10 @@ package com.portfolio.procurement.controller;
 
 import com.portfolio.procurement.dto.CreateOrderRequest;
 import com.portfolio.procurement.dto.OrderResponse;
+import com.portfolio.procurement.model.OrderStatus;
 import com.portfolio.procurement.security.JwtClaimExtractor;
 import com.portfolio.procurement.service.OrderService;
+import com.portfolio.procurement.service.PaginationSupport;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
@@ -19,6 +21,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -76,12 +79,18 @@ public class OrderController {
     }
 
     @GetMapping
-    public List<OrderResponse> listAll(JwtAuthenticationToken authentication) {
+    public List<OrderResponse> listAll(
+            @RequestParam(required = false) OrderStatus status,
+            @RequestParam(defaultValue = "" + PaginationSupport.DEFAULT_LIST_LIMIT) int limit,
+            @RequestParam(defaultValue = "0") int page,
+            JwtAuthenticationToken authentication) {
         if (jwtClaimExtractor.hasPrivilegedReadAccess(authentication)) {
-            return orderService.findAll().stream().map(OrderResponse::from).toList();
+            return orderService.findAll(status, limit, page).stream()
+                    .map(OrderResponse::from)
+                    .toList();
         }
         String requester = jwtClaimExtractor.extractSubject(authentication.getToken());
-        return orderService.findAllByRequester(requester).stream()
+        return orderService.findAllByRequester(requester, status, limit, page).stream()
                 .map(OrderResponse::from)
                 .toList();
     }

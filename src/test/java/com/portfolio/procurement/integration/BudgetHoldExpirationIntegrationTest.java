@@ -282,4 +282,118 @@ class BudgetHoldExpirationIntegrationTest extends AbstractPostgresIntegrationTes
         assertThat(nullHoldNode.has("holdExpiresAt")).isTrue();
         assertThat(nullHoldNode.get("holdExpiresAt").isNull()).isTrue();
     }
+
+    @Test
+    void shouldExpireMultipleBucketsInCanonicalOrderAndPreserveAccountingInvariants() {
+        BigDecimal capexReservedBefore = reservedBudget("TI", "CAPEX");
+        BigDecimal capexAvailableBefore = availableBudget("TI", "CAPEX");
+        BigDecimal opexReservedBefore = reservedBudget("TI", "OPEX");
+        BigDecimal opexAvailableBefore = availableBudget("TI", "OPEX");
+
+        // Create 2 CAPEX pending holds (monitor 27 polegadas)
+        ResponseEntity<OrderResponse> capex1 =
+                postOrder(
+                        "ttl-mb-c1-" + UUID.randomUUID(),
+                        new CreateOrderRequest(
+                                "mb-user-c1-" + UUID.randomUUID(),
+                                "TI",
+                                "monitor 27 polegadas",
+                                1,
+                                null,
+                                null,
+                                "multi-bucket capex 1",
+                                0,
+                                0,
+                                BigDecimal.ZERO));
+        ResponseEntity<OrderResponse> capex2 =
+                postOrder(
+                        "ttl-mb-c2-" + UUID.randomUUID(),
+                        new CreateOrderRequest(
+                                "mb-user-c2-" + UUID.randomUUID(),
+                                "TI",
+                                "monitor 27 polegadas",
+                                1,
+                                null,
+                                null,
+                                "multi-bucket capex 2",
+                                0,
+                                0,
+                                BigDecimal.ZERO));
+        assertThat(capex1.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(capex2.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(capex1.getBody().status()).isEqualTo(OrderStatus.PENDING_APPROVAL);
+        assertThat(capex2.getBody().status()).isEqualTo(OrderStatus.PENDING_APPROVAL);
+
+        // Create 2 OPEX pending holds (mouse sem fio qty 10 -> > 500 -> PENDING_APPROVAL)
+        ResponseEntity<OrderResponse> opex1 =
+                postOrder(
+                        "ttl-mb-o1-" + UUID.randomUUID(),
+                        new CreateOrderRequest(
+                                "mb-user-o1-" + UUID.randomUUID(),
+                                "TI",
+                                "mouse sem fio",
+                                10,
+                                null,
+                                null,
+                                "multi-bucket opex 1",
+                                0,
+                                0,
+                                BigDecimal.ZERO));
+        ResponseEntity<OrderResponse> opex2 =
+                postOrder(
+                        "ttl-mb-o2-" + UUID.randomUUID(),
+                        new CreateOrderRequest(
+                                "mb-user-o2-" + UUID.randomUUID(),
+                                "TI",
+                                "mouse sem fio",
+                                10,
+                                null,
+                                null,
+                                "multi-bucket opex 2",
+                                0,
+                                0,
+                                BigDecimal.ZERO));
+        assertThat(opex1.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(opex2.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(opex1.getBody().status()).isEqualTo(OrderStatus.PENDING_APPROVAL);
+        assertThat(opex2.getBody().status()).isEqualTo(OrderStatus.PENDING_APPROVAL);
+
+        Timestamp past = Timestamp.from(Instant.now().minusSeconds(120));
+        // Normalize mixed-case/whitespace department in DB for one row in each bucket
+        jdbcTemplate.update(
+                "UPDATE purchase_orders SET hold_expires_at = ?, department = ' ti ' WHERE id = ?",
+                past,
+                capex1.getBody().id());
+        jdbcTemplate.update(
+                "UPDATE purchase_orders SET hold_expires_at = ? WHERE id IN (?, ?, ?)",
+                past,
+                capex2.getBody().id(),
+                opex1.getBody().id(),
+                opex2.getBody().id());
+
+        int expired = expirationJob.expireDueHolds();
+        assertThat(expired).isGreaterThanOrEqualTo(4);
+
+        for (Long id :
+                List.of(
+                        capex1.getBody().id(),
+                        capex2.getBody().id(),
+                        opex1.getBody().id(),
+                        opex2.getBody().id())) {
+            Map<String, Object> row =
+                    jdbcTemplate.queryForMap(
+                            "SELECT status, budget_state, rule_triggered FROM purchase_orders WHERE id = ?",
+                            id);
+            assertThat(row.get("status")).isEqualTo(OrderStatus.REJECTED.name());
+            assertThat(row.get("budget_state")).isEqualTo(BudgetState.RELEASED.name());
+            assertThat(row.get("rule_triggered")).isEqualTo(OrderService.RULE_BUDGET_HOLD_EXPIRED);
+        }
+
+        assertThat(reservedBudget("TI", "CAPEX")).isEqualByComparingTo(capexReservedBefore);
+        assertThat(availableBudget("TI", "CAPEX")).isEqualByComparingTo(capexAvailableBefore);
+        assertThat(reservedBudget("TI", "OPEX")).isEqualByComparingTo(opexReservedBefore);
+        assertThat(availableBudget("TI", "OPEX")).isEqualByComparingTo(opexAvailableBefore);
+        assertBudgetInvariant("TI", "CAPEX");
+        assertBudgetInvariant("TI", "OPEX");
+    }
 }

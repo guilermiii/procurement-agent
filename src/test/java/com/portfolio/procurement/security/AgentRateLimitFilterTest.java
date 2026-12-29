@@ -171,6 +171,49 @@ class AgentRateLimitFilterTest {
     }
 
     @Test
+    void overCapacityDropsMultipleOldestEntriesInSinglePassWithoutExceedingBound()
+            throws Exception {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-29T10:00:00Z"));
+        AgentRateLimitFilter filter =
+                new AgentRateLimitFilter(true, 1, Duration.ofMinutes(1), 5, clock, objectMapper);
+
+        // Fill 5 buckets at staggered timestamps: u1 (oldest) .. u5 (newest)
+        for (int i = 1; i <= 5; i++) {
+            assertThat(execute(filter, "POST", "/api/agent/orders", "u" + i).getStatus())
+                    .isEqualTo(HttpStatus.OK.value());
+            clock.advance(Duration.ofSeconds(5));
+        }
+        assertThat(filter.trackedBucketCount()).isEqualTo(5);
+
+        // Incoming u6 triggers linear eviction of u1 (oldest) while keeping u2..u5
+        assertThat(execute(filter, "POST", "/api/agent/orders", "u6").getStatus())
+                .isEqualTo(HttpStatus.OK.value());
+        assertThat(filter.trackedBucketCount()).isEqualTo(5);
+
+        // u2..u5 remain tracked and rate-limited
+        for (int i = 2; i <= 5; i++) {
+            assertThat(execute(filter, "POST", "/api/agent/orders", "u" + i).getStatus())
+                    .isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
+        }
+
+        // u1 was evicted so it gets a fresh bucket (evicting u2 now)
+        assertThat(execute(filter, "POST", "/api/agent/orders", "u1").getStatus())
+                .isEqualTo(HttpStatus.OK.value());
+        assertThat(filter.trackedBucketCount()).isEqualTo(5);
+
+        // Directly verify multi-drop helper keeps the exact newest entries without sorting the map
+        filter.evictOldestBuckets(3, "u-new");
+        assertThat(filter.trackedBucketCount()).isEqualTo(2);
+        // After u1 evicted u2, buckets held u3 (t=10s), u4 (t=15s), u5 (t=20s), u6 (t=25s), u1
+        // (t=25s).
+        // Dropping 3 oldest entries must retain u6 and u1 (both t=25s).
+        assertThat(execute(filter, "POST", "/api/agent/orders", "u6").getStatus())
+                .isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
+        assertThat(execute(filter, "POST", "/api/agent/orders", "u1").getStatus())
+                .isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
+    }
+
+    @Test
     void overCapacityEvictionPrefersExpiredBucketsOverActiveOnes() throws Exception {
         MutableClock clock = new MutableClock(Instant.parse("2026-12-29T10:00:00Z"));
         AgentRateLimitFilter filter =

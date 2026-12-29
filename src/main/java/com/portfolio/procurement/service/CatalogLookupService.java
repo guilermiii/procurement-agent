@@ -2,7 +2,9 @@ package com.portfolio.procurement.service;
 
 import com.portfolio.procurement.dto.CatalogLookupResponse;
 import com.portfolio.procurement.dto.SupplierLookupResponse;
+import com.portfolio.procurement.model.BillingCycle;
 import com.portfolio.procurement.model.CatalogItem;
+import com.portfolio.procurement.model.DataClassification;
 import com.portfolio.procurement.model.ExpenseType;
 import com.portfolio.procurement.model.InternalInventory;
 import com.portfolio.procurement.model.InventoryType;
@@ -19,13 +21,16 @@ import java.text.Normalizer;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -37,6 +42,7 @@ public class CatalogLookupService {
 
     public static final int DEFAULT_SEARCH_LIMIT = 5;
     public static final int MAX_SEARCH_LIMIT = 10;
+    public static final long CATALOG_SNAPSHOT_TTL_MILLIS = 60_000L;
     public static final int SCORE_EXACT_ITEM_NAME = 100;
     public static final int SCORE_EXACT_CAPABILITY_KEY = 85;
     public static final int SCORE_ALL_TOKENS_ITEM_NAME = 70;
@@ -128,17 +134,38 @@ public class CatalogLookupService {
                     "laptop", "notebook",
                     "winserver", "windows server");
 
-    private static final Comparator<CatalogItem> ALPHABETICAL_ITEM_ORDER =
-            Comparator.comparing((CatalogItem c) -> c.getItemName().toLowerCase(Locale.ROOT))
+    private static final Comparator<CatalogItemSnapshot> ALPHABETICAL_SNAPSHOT_ORDER =
+            Comparator.comparing((CatalogItemSnapshot c) -> c.itemName().toLowerCase(Locale.ROOT))
                     .thenComparing(
-                            CatalogItem::getId, Comparator.nullsLast(Comparator.naturalOrder()));
+                            CatalogItemSnapshot::id,
+                            Comparator.nullsLast(Comparator.naturalOrder()));
 
-    private static final Comparator<CatalogItem> DEFAULT_SEARCH_ITEM_ORDER =
-            Comparator.comparing(CatalogItem::isSanctioned)
+    private static final Comparator<CatalogItemSnapshot> DEFAULT_SEARCH_SNAPSHOT_ORDER =
+            Comparator.comparing(CatalogItemSnapshot::sanctioned)
                     .reversed()
-                    .thenComparing(ALPHABETICAL_ITEM_ORDER);
+                    .thenComparing(ALPHABETICAL_SNAPSHOT_ORDER);
 
     public record ScoredCatalogMatch(CatalogLookupResponse item, int score) {}
+
+    /**
+     * Immutable pre-normalized lexical metadata snapshot of {@link CatalogItem}. Never holds {@link
+     * Quote}, {@link Supplier}, {@link InternalInventory}, or InfoSec validity state.
+     */
+    public record CatalogItemSnapshot(
+            Long id,
+            String itemName,
+            ItemCategory category,
+            String capabilityKey,
+            BillingCycle billingCycle,
+            DataClassification dataClassification,
+            boolean sanctioned,
+            String rawItemName,
+            String rawCapabilityKey,
+            String singularItemName,
+            String singularCapabilityKey,
+            List<String> itemTokens) {}
+
+    private record SnapshotEntry(List<CatalogItemSnapshot> items, long expiresAtMillis) {}
 
     private record CatalogEnrichment(
             Map<Long, BigDecimal> minPriceByItemId,
@@ -146,7 +173,7 @@ public class CatalogLookupService {
             Map<Long, Integer> hardwareStockByItemId,
             Map<String, Integer> saasPoolByCapabilityKey) {}
 
-    private record ScoredEntity(CatalogItem entity, int score) {}
+    private record ScoredEntry(CatalogItemSnapshot snapshot, int score) {}
 
     private final CatalogItemRepository catalogItemRepository;
     private final SupplierRepository supplierRepository;
@@ -155,6 +182,9 @@ public class CatalogLookupService {
     private final PolicyService policyService;
     private final Clock clock;
     private final CatalogVectorSearchService vectorSearchService;
+    private final AtomicLong generation = new AtomicLong(0L);
+    private final Object snapshotLock = new Object();
+    private volatile SnapshotEntry cachedSnapshot;
 
     public CatalogLookupService(
             CatalogItemRepository catalogItemRepository,
@@ -194,38 +224,62 @@ public class CatalogLookupService {
                         : CatalogVectorSearchService.disabled();
     }
 
+    public void invalidateCatalogCache() {
+        synchronized (snapshotLock) {
+            generation.incrementAndGet();
+            cachedSnapshot = null;
+        }
+    }
+
+    @Transactional(readOnly = true)
+    public List<CatalogItemSnapshot> getCatalogSnapshot() {
+        return loadCatalogSnapshot();
+    }
+
     @Transactional(readOnly = true)
     public List<CatalogLookupResponse> listCatalog(String query) {
-        CatalogEnrichment enrichment = buildCatalogEnrichment();
-        List<CatalogItem> allItems = catalogItemRepository.findAll();
+        List<CatalogItemSnapshot> snapshot = loadCatalogSnapshot();
 
         if (query == null || query.isBlank()) {
-            return allItems.stream()
-                    .sorted(ALPHABETICAL_ITEM_ORDER)
-                    .map(item -> toCatalogResponse(item, enrichment))
-                    .toList();
+            List<CatalogItemSnapshot> ordered =
+                    snapshot.stream().sorted(ALPHABETICAL_SNAPSHOT_ORDER).toList();
+            if (ordered.isEmpty()) {
+                return List.of();
+            }
+            CatalogEnrichment enrichment = buildCatalogEnrichment(ordered);
+            return ordered.stream().map(item -> toCatalogResponse(item, enrichment)).toList();
         }
 
         String rawNormalized = normalizeBasic(query);
         String searchNormalized = normalizeSearchTerm(query);
         List<String> queryTokens = tokenize(searchNormalized);
 
-        return allItems.stream()
-                .map(
-                        item ->
-                                new ScoredEntity(
-                                        item,
-                                        scoreCatalogItem(
+        List<ScoredEntry> matches =
+                snapshot.stream()
+                        .map(
+                                item ->
+                                        new ScoredEntry(
                                                 item,
-                                                rawNormalized,
-                                                searchNormalized,
-                                                queryTokens)))
-                .filter(entry -> entry.score() > 0)
-                .sorted(
-                        Comparator.comparingInt(ScoredEntity::score)
-                                .reversed()
-                                .thenComparing(ScoredEntity::entity, DEFAULT_SEARCH_ITEM_ORDER))
-                .map(entry -> toCatalogResponse(entry.entity(), enrichment))
+                                                scoreCatalogItem(
+                                                        item,
+                                                        rawNormalized,
+                                                        searchNormalized,
+                                                        queryTokens)))
+                        .filter(entry -> entry.score() > 0)
+                        .sorted(
+                                Comparator.comparingInt(ScoredEntry::score)
+                                        .reversed()
+                                        .thenComparing(
+                                                ScoredEntry::snapshot,
+                                                DEFAULT_SEARCH_SNAPSHOT_ORDER))
+                        .toList();
+        if (matches.isEmpty()) {
+            return List.of();
+        }
+        CatalogEnrichment enrichment =
+                buildCatalogEnrichment(matches.stream().map(ScoredEntry::snapshot).toList());
+        return matches.stream()
+                .map(entry -> toCatalogResponse(entry.snapshot(), enrichment))
                 .toList();
     }
 
@@ -237,13 +291,19 @@ public class CatalogLookupService {
     @Transactional(readOnly = true)
     public List<ScoredCatalogMatch> searchCatalogScored(String rawQuery, int limit) {
         int effectiveLimit = normalizeLimit(limit);
-        CatalogEnrichment enrichment = buildCatalogEnrichment();
-        List<CatalogItem> allItems = catalogItemRepository.findAll();
+        List<CatalogItemSnapshot> snapshot = loadCatalogSnapshot();
 
         if (rawQuery == null || rawQuery.isBlank()) {
-            return allItems.stream()
-                    .sorted(DEFAULT_SEARCH_ITEM_ORDER)
-                    .limit(effectiveLimit)
+            List<CatalogItemSnapshot> selected =
+                    snapshot.stream()
+                            .sorted(DEFAULT_SEARCH_SNAPSHOT_ORDER)
+                            .limit(effectiveLimit)
+                            .toList();
+            if (selected.isEmpty()) {
+                return List.of();
+            }
+            CatalogEnrichment enrichment = buildCatalogEnrichment(selected);
+            return selected.stream()
                     .map(item -> new ScoredCatalogMatch(toCatalogResponse(item, enrichment), 0))
                     .toList();
         }
@@ -254,30 +314,44 @@ public class CatalogLookupService {
 
         Map<Long, Double> vectorSimilarityByItemId = resolveVectorSimilarities(rawQuery);
 
-        return allItems.stream()
-                .map(
-                        item -> {
-                            int lexicalScore =
-                                    scoreCatalogItem(
-                                            item, rawNormalized, searchNormalized, queryTokens);
-                            double vectorSimilarity =
-                                    item.getId() != null
-                                            ? vectorSimilarityByItemId.getOrDefault(
-                                                    item.getId(), 0.0)
-                                            : 0.0;
-                            int hybridScore = combineHybridScore(lexicalScore, vectorSimilarity);
-                            return new ScoredEntity(item, hybridScore);
-                        })
-                .filter(entry -> entry.score() > 0)
-                .sorted(
-                        Comparator.comparingInt(ScoredEntity::score)
-                                .reversed()
-                                .thenComparing(ScoredEntity::entity, DEFAULT_SEARCH_ITEM_ORDER))
-                .limit(effectiveLimit)
+        List<ScoredEntry> matches =
+                snapshot.stream()
+                        .map(
+                                item -> {
+                                    int lexicalScore =
+                                            scoreCatalogItem(
+                                                    item,
+                                                    rawNormalized,
+                                                    searchNormalized,
+                                                    queryTokens);
+                                    double vectorSimilarity =
+                                            item.id() != null
+                                                    ? vectorSimilarityByItemId.getOrDefault(
+                                                            item.id(), 0.0)
+                                                    : 0.0;
+                                    int hybridScore =
+                                            combineHybridScore(lexicalScore, vectorSimilarity);
+                                    return new ScoredEntry(item, hybridScore);
+                                })
+                        .filter(entry -> entry.score() > 0)
+                        .sorted(
+                                Comparator.comparingInt(ScoredEntry::score)
+                                        .reversed()
+                                        .thenComparing(
+                                                ScoredEntry::snapshot,
+                                                DEFAULT_SEARCH_SNAPSHOT_ORDER))
+                        .limit(effectiveLimit)
+                        .toList();
+        if (matches.isEmpty()) {
+            return List.of();
+        }
+        CatalogEnrichment enrichment =
+                buildCatalogEnrichment(matches.stream().map(ScoredEntry::snapshot).toList());
+        return matches.stream()
                 .map(
                         entry ->
                                 new ScoredCatalogMatch(
-                                        toCatalogResponse(entry.entity(), enrichment),
+                                        toCatalogResponse(entry.snapshot(), enrichment),
                                         entry.score()))
                 .toList();
     }
@@ -322,13 +396,17 @@ public class CatalogLookupService {
     @Transactional(readOnly = true)
     public List<CatalogLookupResponse> findSanctionedByCategory(ItemCategory category, int limit) {
         int effectiveLimit = limit <= 0 ? 3 : Math.min(limit, MAX_SEARCH_LIMIT);
-        CatalogEnrichment enrichment = buildCatalogEnrichment();
-        return catalogItemRepository.findAll().stream()
-                .filter(item -> item.isSanctioned() && item.getCategory() == category)
-                .sorted(ALPHABETICAL_ITEM_ORDER)
-                .limit(effectiveLimit)
-                .map(item -> toCatalogResponse(item, enrichment))
-                .toList();
+        List<CatalogItemSnapshot> selected =
+                loadCatalogSnapshot().stream()
+                        .filter(item -> item.sanctioned() && item.category() == category)
+                        .sorted(ALPHABETICAL_SNAPSHOT_ORDER)
+                        .limit(effectiveLimit)
+                        .toList();
+        if (selected.isEmpty()) {
+            return List.of();
+        }
+        CatalogEnrichment enrichment = buildCatalogEnrichment(selected);
+        return selected.stream().map(item -> toCatalogResponse(item, enrichment)).toList();
     }
 
     @Transactional(readOnly = true)
@@ -336,10 +414,14 @@ public class CatalogLookupService {
         if (itemId == null) {
             return Optional.empty();
         }
-        CatalogEnrichment enrichment = buildCatalogEnrichment();
         return catalogItemRepository
                 .findById(itemId)
-                .map(item -> toCatalogResponse(item, enrichment));
+                .map(
+                        item -> {
+                            CatalogItemSnapshot snapshot = toCatalogItemSnapshot(item);
+                            CatalogEnrichment enrichment = buildItemEnrichment(snapshot);
+                            return toCatalogResponse(snapshot, enrichment);
+                        });
     }
 
     public String normalizeSearchTerm(String raw) {
@@ -374,8 +456,12 @@ public class CatalogLookupService {
             }
         }
 
-        return supplierRepository.findAll().stream()
-                .filter(s -> status == null || s.getStatus() == status)
+        List<Supplier> suppliers =
+                status != null
+                        ? supplierRepository.findByStatus(status)
+                        : supplierRepository.findAll();
+
+        return suppliers.stream()
                 .filter(s -> matchesSupplierQuery(s, normalizedQuery))
                 .sorted(
                         Comparator.comparing((Supplier s) -> s.getName().toLowerCase(Locale.ROOT))
@@ -404,12 +490,160 @@ public class CatalogLookupService {
                 && !supplier.getInfosecExpiresAt().isBefore(todayUtc);
     }
 
-    private CatalogEnrichment buildCatalogEnrichment() {
+    private List<CatalogItemSnapshot> loadCatalogSnapshot() {
+        long nowMillis = clock.millis();
+        SnapshotEntry current = cachedSnapshot;
+        if (current != null && nowMillis < current.expiresAtMillis()) {
+            return current.items();
+        }
+        long observedGeneration = generation.get();
+        List<CatalogItemSnapshot> loaded =
+                catalogItemRepository.findAll().stream()
+                        .map(CatalogLookupService::toCatalogItemSnapshot)
+                        .toList();
+        SnapshotEntry candidate =
+                new SnapshotEntry(List.copyOf(loaded), nowMillis + CATALOG_SNAPSHOT_TTL_MILLIS);
+        synchronized (snapshotLock) {
+            if (generation.get() == observedGeneration) {
+                cachedSnapshot = candidate;
+                return candidate.items();
+            }
+            SnapshotEntry latest = cachedSnapshot;
+            if (latest != null && clock.millis() < latest.expiresAtMillis()) {
+                return latest.items();
+            }
+        }
+        return loaded;
+    }
+
+    private static CatalogItemSnapshot toCatalogItemSnapshot(CatalogItem item) {
+        String rawItemName = normalizeBasic(item.getItemName());
+        String rawCapabilityKey = normalizeBasic(item.getCapabilityKey());
+        String singularItemName = singularizePhrase(rawItemName);
+        String singularCapabilityKey = singularizePhrase(rawCapabilityKey);
+        List<String> itemTokens = List.copyOf(tokenize(singularItemName));
+        return new CatalogItemSnapshot(
+                item.getId(),
+                item.getItemName(),
+                item.getCategory(),
+                item.getCapabilityKey(),
+                item.getBillingCycle(),
+                item.getDataClassification(),
+                item.isSanctioned(),
+                rawItemName,
+                rawCapabilityKey,
+                singularItemName,
+                singularCapabilityKey,
+                itemTokens);
+    }
+
+    private CatalogEnrichment buildItemEnrichment(CatalogItemSnapshot item) {
+        Long itemId = item.id();
         Map<Long, BigDecimal> minPriceByItemId = new HashMap<>();
         Map<Long, Long> activeQuotesByItemId = new HashMap<>();
         LocalDate todayUtc = LocalDate.now(clock);
 
-        for (Quote quote : quoteRepository.findAllBySupplierStatus(SupplierStatus.ACTIVE)) {
+        if (itemId != null) {
+            accumulateQuoteEnrichment(
+                    quoteRepository.findByCatalogItemIdAndSupplierStatus(
+                            itemId, SupplierStatus.ACTIVE),
+                    todayUtc,
+                    minPriceByItemId,
+                    activeQuotesByItemId);
+        }
+
+        Map<Long, Integer> hardwareStockByItemId = new HashMap<>();
+        Map<String, Integer> saasPoolByCapabilityKey = new HashMap<>();
+        if (inventoryRepository != null) {
+            if ((item.category() == ItemCategory.HARDWARE
+                            || item.category() == ItemCategory.PERIPHERAL)
+                    && itemId != null) {
+                accumulateHardwareStock(
+                        inventoryRepository
+                                .findByCatalogItemIdAndInventoryTypeAndAvailableQuantityGreaterThan(
+                                        itemId, InventoryType.HARDWARE_STOCK, 0),
+                        hardwareStockByItemId);
+            } else if (item.category() == ItemCategory.SAAS
+                    && item.sanctioned()
+                    && item.capabilityKey() != null) {
+                accumulateSaasPool(
+                        inventoryRepository
+                                .findByCapabilityKeyAndInventoryTypeAndAvailableQuantityGreaterThan(
+                                        item.capabilityKey(), InventoryType.SAAS_LICENSE_POOL, 0),
+                        saasPoolByCapabilityKey);
+            }
+        }
+
+        return new CatalogEnrichment(
+                minPriceByItemId,
+                activeQuotesByItemId,
+                hardwareStockByItemId,
+                saasPoolByCapabilityKey);
+    }
+
+    private CatalogEnrichment buildCatalogEnrichment(Collection<CatalogItemSnapshot> targetItems) {
+        Map<Long, BigDecimal> minPriceByItemId = new HashMap<>();
+        Map<Long, Long> activeQuotesByItemId = new HashMap<>();
+        LocalDate todayUtc = LocalDate.now(clock);
+
+        List<Quote> activeQuotes;
+        if (targetItems.size() == 1) {
+            Long singleId = targetItems.iterator().next().id();
+            activeQuotes =
+                    singleId != null
+                            ? quoteRepository.findByCatalogItemIdAndSupplierStatus(
+                                    singleId, SupplierStatus.ACTIVE)
+                            : List.of();
+        } else {
+            activeQuotes = quoteRepository.findAllBySupplierStatus(SupplierStatus.ACTIVE);
+        }
+        accumulateQuoteEnrichment(activeQuotes, todayUtc, minPriceByItemId, activeQuotesByItemId);
+
+        Map<Long, Integer> hardwareStockByItemId = new HashMap<>();
+        Map<String, Integer> saasPoolByCapabilityKey = new HashMap<>();
+        if (inventoryRepository != null) {
+            Set<Long> hardwareIds = new HashSet<>();
+            Set<String> saasCapKeys = new HashSet<>();
+            for (CatalogItemSnapshot item : targetItems) {
+                if ((item.category() == ItemCategory.HARDWARE
+                                || item.category() == ItemCategory.PERIPHERAL)
+                        && item.id() != null) {
+                    hardwareIds.add(item.id());
+                } else if (item.category() == ItemCategory.SAAS
+                        && item.sanctioned()
+                        && item.capabilityKey() != null) {
+                    saasCapKeys.add(item.capabilityKey());
+                }
+            }
+            if (!hardwareIds.isEmpty()) {
+                accumulateHardwareStock(
+                        inventoryRepository
+                                .findByCatalogItemIdInAndInventoryTypeAndAvailableQuantityGreaterThan(
+                                        hardwareIds, InventoryType.HARDWARE_STOCK, 0),
+                        hardwareStockByItemId);
+            }
+            if (!saasCapKeys.isEmpty()) {
+                accumulateSaasPool(
+                        inventoryRepository
+                                .findByCapabilityKeyInAndInventoryTypeAndAvailableQuantityGreaterThan(
+                                        saasCapKeys, InventoryType.SAAS_LICENSE_POOL, 0),
+                        saasPoolByCapabilityKey);
+            }
+        }
+
+        return new CatalogEnrichment(
+                minPriceByItemId,
+                activeQuotesByItemId,
+                hardwareStockByItemId,
+                saasPoolByCapabilityKey);
+    }
+
+    private void accumulateQuoteEnrichment(
+            List<Quote> quotes,
+            LocalDate todayUtc,
+            Map<Long, BigDecimal> minPriceByItemId,
+            Map<Long, Long> activeQuotesByItemId) {
+        for (Quote quote : quotes) {
             CatalogItem item = quote.getCatalogItem();
             Long itemId = item.getId();
             if (itemId == null) {
@@ -429,33 +663,35 @@ public class CatalogLookupService {
                     (existing, candidate) ->
                             candidate.compareTo(existing) < 0 ? candidate : existing);
         }
+    }
 
-        Map<Long, Integer> hardwareStockByItemId = new HashMap<>();
-        Map<String, Integer> saasPoolByCapabilityKey = new HashMap<>();
-        for (InternalInventory inv : inventoryRepository.findAll()) {
+    private static void accumulateHardwareStock(
+            List<InternalInventory> lots, Map<Long, Integer> hardwareStockByItemId) {
+        for (InternalInventory inv : lots) {
             int qty = inv.getAvailableQuantity() != null ? inv.getAvailableQuantity() : 0;
-            if (qty <= 0) {
-                continue;
-            }
-            if (inv.getInventoryType() == InventoryType.HARDWARE_STOCK
+            if (qty > 0
+                    && inv.getInventoryType() == InventoryType.HARDWARE_STOCK
                     && inv.getCatalogItemId() != null) {
                 hardwareStockByItemId.merge(inv.getCatalogItemId(), qty, Integer::sum);
-            } else if (inv.getInventoryType() == InventoryType.SAAS_LICENSE_POOL
+            }
+        }
+    }
+
+    private static void accumulateSaasPool(
+            List<InternalInventory> lots, Map<String, Integer> saasPoolByCapabilityKey) {
+        for (InternalInventory inv : lots) {
+            int qty = inv.getAvailableQuantity() != null ? inv.getAvailableQuantity() : 0;
+            if (qty > 0
+                    && inv.getInventoryType() == InventoryType.SAAS_LICENSE_POOL
                     && inv.getCapabilityKey() != null) {
                 saasPoolByCapabilityKey.merge(inv.getCapabilityKey(), qty, Integer::sum);
             }
         }
-
-        return new CatalogEnrichment(
-                minPriceByItemId,
-                activeQuotesByItemId,
-                hardwareStockByItemId,
-                saasPoolByCapabilityKey);
     }
 
     private CatalogLookupResponse toCatalogResponse(
-            CatalogItem item, CatalogEnrichment enrichment) {
-        Long itemId = item.getId();
+            CatalogItemSnapshot item, CatalogEnrichment enrichment) {
+        Long itemId = item.id();
         BigDecimal referencePrice =
                 itemId != null ? enrichment.minPriceByItemId().get(itemId) : null;
         long activeQuotes =
@@ -465,15 +701,15 @@ public class CatalogLookupService {
                         item,
                         enrichment.hardwareStockByItemId(),
                         enrichment.saasPoolByCapabilityKey());
-        ExpenseType expenseType = resolveReferenceExpenseType(item.getCategory(), referencePrice);
+        ExpenseType expenseType = resolveReferenceExpenseType(item.category(), referencePrice);
         return new CatalogLookupResponse(
                 itemId,
-                item.getItemName(),
-                item.getCategory(),
-                item.getCapabilityKey(),
-                item.getBillingCycle(),
-                item.getDataClassification(),
-                item.isSanctioned(),
+                item.itemName(),
+                item.category(),
+                item.capabilityKey(),
+                item.billingCycle(),
+                item.dataClassification(),
+                item.sanctioned(),
                 referencePrice,
                 expenseType,
                 internalStock,
@@ -481,17 +717,17 @@ public class CatalogLookupService {
     }
 
     private int scoreCatalogItem(
-            CatalogItem item,
+            CatalogItemSnapshot item,
             String rawQueryNormalized,
             String searchQueryNormalized,
             List<String> queryTokens) {
         if (searchQueryNormalized.isEmpty() && rawQueryNormalized.isEmpty()) {
             return 0;
         }
-        String rawItemName = normalizeBasic(item.getItemName());
-        String rawCapabilityKey = normalizeBasic(item.getCapabilityKey());
-        String singularItemName = singularizePhrase(rawItemName);
-        String singularCapabilityKey = singularizePhrase(rawCapabilityKey);
+        String rawItemName = item.rawItemName();
+        String rawCapabilityKey = item.rawCapabilityKey();
+        String singularItemName = item.singularItemName();
+        String singularCapabilityKey = item.singularCapabilityKey();
 
         if ((!rawQueryNormalized.isEmpty() && rawQueryNormalized.equals(rawItemName))
                 || (!searchQueryNormalized.isEmpty()
@@ -506,7 +742,7 @@ public class CatalogLookupService {
             return SCORE_EXACT_CAPABILITY_KEY;
         }
 
-        List<String> itemTokens = tokenize(singularItemName);
+        List<String> itemTokens = item.itemTokens();
         if (!queryTokens.isEmpty() && queryTokens.stream().allMatch(itemTokens::contains)) {
             return SCORE_ALL_TOKENS_ITEM_NAME;
         }
@@ -607,19 +843,19 @@ public class CatalogLookupService {
     }
 
     private int resolveAvailableInternalQuantity(
-            CatalogItem item,
+            CatalogItemSnapshot item,
             Map<Long, Integer> hardwareStockByItemId,
             Map<String, Integer> saasPoolByCapabilityKey) {
-        if (item.getCategory() == ItemCategory.HARDWARE
-                || item.getCategory() == ItemCategory.PERIPHERAL) {
-            return item.getId() != null ? hardwareStockByItemId.getOrDefault(item.getId(), 0) : 0;
+        if (item.category() == ItemCategory.HARDWARE
+                || item.category() == ItemCategory.PERIPHERAL) {
+            return item.id() != null ? hardwareStockByItemId.getOrDefault(item.id(), 0) : 0;
         }
-        if (item.getCategory() == ItemCategory.SAAS) {
-            if (!item.isSanctioned()) {
+        if (item.category() == ItemCategory.SAAS) {
+            if (!item.sanctioned()) {
                 return 0;
             }
-            return item.getCapabilityKey() != null
-                    ? saasPoolByCapabilityKey.getOrDefault(item.getCapabilityKey(), 0)
+            return item.capabilityKey() != null
+                    ? saasPoolByCapabilityKey.getOrDefault(item.capabilityKey(), 0)
                     : 0;
         }
         return 0;

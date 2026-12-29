@@ -14,6 +14,7 @@ import java.util.UUID;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -106,14 +107,13 @@ public class AgentStepStreamService {
 
         emitter.onCompletion(
                 () -> {
-                    if (closed.compareAndSet(false, true)) {
-                        interruptWorker(workerRef);
-                    }
+                    sink.markContainerClosed();
+                    interruptWorker(workerRef);
                 });
         emitter.onTimeout(() -> handleTimeout(sink, traceId, spanId, workerRef));
         emitter.onError(
                 ex -> {
-                    closed.set(true);
+                    sink.markContainerClosed();
                     interruptWorker(workerRef);
                     log.debug("SSE stream closed with error for traceId={}", traceId);
                 });
@@ -214,6 +214,11 @@ public class AgentStepStreamService {
 
     void handleTimeout(
             StreamSink sink, String traceId, String spanId, AtomicReference<Thread> workerRef) {
+        // Lock-free signaling first: cancel immediately even if a slow emitter.send holds ioLock.
+        boolean firstClose = sink.markClosed();
+        if (workerRef != null) {
+            interruptWorker(workerRef);
+        }
         AgentStreamErrorEvent timeoutEvent =
                 new AgentStreamErrorEvent(
                         504,
@@ -223,11 +228,13 @@ public class AgentStepStreamService {
                         Instant.now(),
                         traceId,
                         spanId);
-        if (sink.sendFinalErrorAndComplete(timeoutEvent)) {
-            if (workerRef != null) {
-                interruptWorker(workerRef);
-            }
-            log.warn("SSE stream timed out for traceId={} spanId={}", traceId, spanId);
+        boolean sent = sink.trySendTimeoutErrorAndComplete(timeoutEvent);
+        if (sent || firstClose) {
+            log.warn(
+                    "SSE stream timed out for traceId={} spanId={} timeoutEventSent={}",
+                    traceId,
+                    spanId,
+                    sent);
         }
     }
 
@@ -363,6 +370,18 @@ public class AgentStepStreamService {
 
         void complete();
 
+        default boolean markClosed() {
+            return false;
+        }
+
+        default void markContainerClosed() {
+            markClosed();
+        }
+
+        default boolean trySendTimeoutErrorAndComplete(AgentStreamErrorEvent error) {
+            return sendFinalErrorAndComplete(error);
+        }
+
         default boolean sendFinalResultAndComplete(AgentOrderResponse response) {
             sendResult(response);
             complete();
@@ -376,14 +395,27 @@ public class AgentStepStreamService {
         }
     }
 
-    private static final class SseStreamSink implements StreamSink {
+    static final class SseStreamSink implements StreamSink {
 
         private final SseEmitter emitter;
         private final AtomicBoolean closed;
+        private final AtomicBoolean completed = new AtomicBoolean(false);
+        private final ReentrantLock ioLock = new ReentrantLock();
 
-        private SseStreamSink(SseEmitter emitter, AtomicBoolean closed) {
+        SseStreamSink(SseEmitter emitter, AtomicBoolean closed) {
             this.emitter = emitter;
             this.closed = closed;
+        }
+
+        @Override
+        public boolean markClosed() {
+            return closed.compareAndSet(false, true);
+        }
+
+        @Override
+        public void markContainerClosed() {
+            closed.set(true);
+            completed.set(true);
         }
 
         @Override
@@ -402,38 +434,86 @@ public class AgentStepStreamService {
         }
 
         @Override
-        public synchronized void complete() {
-            if (closed.compareAndSet(false, true)) {
-                safeComplete(emitter);
-            }
-        }
-
-        @Override
-        public synchronized boolean sendFinalResultAndComplete(AgentOrderResponse response) {
-            if (!closed.compareAndSet(false, true)) {
-                return false;
-            }
-            sendUnchecked(EVENT_RESULT, response);
-            safeComplete(emitter);
-            return true;
-        }
-
-        @Override
-        public synchronized boolean sendFinalErrorAndComplete(AgentStreamErrorEvent error) {
-            if (!closed.compareAndSet(false, true)) {
-                return false;
-            }
-            sendUnchecked(EVENT_ERROR, error);
-            safeComplete(emitter);
-            return true;
-        }
-
-        private synchronized void send(String eventName, Object payload) {
-            if (closed.get()) {
+        public void complete() {
+            closed.set(true);
+            if (!ioLock.tryLock()) {
                 return;
             }
-            if (!sendUnchecked(eventName, payload)) {
+            try {
+                if (completed.compareAndSet(false, true)) {
+                    safeComplete(emitter);
+                }
+            } finally {
+                ioLock.unlock();
+            }
+        }
+
+        @Override
+        public boolean sendFinalResultAndComplete(AgentOrderResponse response) {
+            ioLock.lock();
+            try {
+                if (closed.get() || !completed.compareAndSet(false, true)) {
+                    return false;
+                }
                 closed.set(true);
+                sendUnchecked(EVENT_RESULT, response);
+                safeComplete(emitter);
+                return true;
+            } finally {
+                ioLock.unlock();
+            }
+        }
+
+        @Override
+        public boolean sendFinalErrorAndComplete(AgentStreamErrorEvent error) {
+            ioLock.lock();
+            try {
+                if (closed.get() || !completed.compareAndSet(false, true)) {
+                    return false;
+                }
+                closed.set(true);
+                sendUnchecked(EVENT_ERROR, error);
+                safeComplete(emitter);
+                return true;
+            } finally {
+                ioLock.unlock();
+            }
+        }
+
+        @Override
+        public boolean trySendTimeoutErrorAndComplete(AgentStreamErrorEvent error) {
+            closed.set(true);
+            if (!ioLock.tryLock()) {
+                // Slow write owns emitter I/O: delegate abort to the Servlet container rather than
+                // invoking SseEmitter concurrently.
+                return false;
+            }
+            try {
+                if (!completed.compareAndSet(false, true)) {
+                    return false;
+                }
+                sendUnchecked(EVENT_ERROR, error);
+                safeComplete(emitter);
+                return true;
+            } finally {
+                ioLock.unlock();
+            }
+        }
+
+        private void send(String eventName, Object payload) {
+            if (closed.get() || completed.get()) {
+                return;
+            }
+            ioLock.lock();
+            try {
+                if (closed.get() || completed.get()) {
+                    return;
+                }
+                if (!sendUnchecked(eventName, payload)) {
+                    closed.set(true);
+                }
+            } finally {
+                ioLock.unlock();
             }
         }
 

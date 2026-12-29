@@ -15,7 +15,6 @@ import com.portfolio.procurement.model.AgentMessage;
 import com.portfolio.procurement.model.AgentMessageRole;
 import com.portfolio.procurement.model.AgentResponseMode;
 import com.portfolio.procurement.model.ApproverRole;
-import com.portfolio.procurement.model.CatalogItem;
 import com.portfolio.procurement.model.IdempotencyKeyRecord;
 import com.portfolio.procurement.model.InternalInventory;
 import com.portfolio.procurement.model.InventoryType;
@@ -27,6 +26,7 @@ import com.portfolio.procurement.repository.InternalInventoryRepository;
 import com.portfolio.procurement.repository.PurchaseOrderRepository;
 import com.portfolio.procurement.service.AgentIntentClassifier;
 import com.portfolio.procurement.service.AuditService;
+import com.portfolio.procurement.service.CatalogLookupService;
 import com.portfolio.procurement.service.ConflictException;
 import com.portfolio.procurement.service.ConversationService;
 import com.portfolio.procurement.service.DepartmentScopeGuard;
@@ -38,15 +38,18 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
 import java.text.NumberFormat;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
@@ -100,6 +103,7 @@ public final class ProcurementAgent {
     private final PurchaseOrderRepository orderRepository;
     private final IdempotencyService idempotencyService;
     private final CatalogItemRepository catalogItemRepository;
+    private final CatalogLookupService catalogLookupService;
     private final InternalInventoryRepository inventoryRepository;
     private final OrderService orderService;
     private final ObjectMapper objectMapper;
@@ -238,7 +242,6 @@ public final class ProcurementAgent {
                 null);
     }
 
-    @Autowired
     public ProcurementAgent(
             ChatClient.Builder chatClientBuilder,
             ProcurementTools procurementTools,
@@ -253,6 +256,39 @@ public final class ProcurementAgent {
             AgentIntentClassifier intentClassifier,
             DepartmentScopeGuard departmentScopeGuard,
             ConversationService conversationService) {
+        this(
+                chatClientBuilder,
+                procurementTools,
+                costTracker,
+                auditService,
+                orderRepository,
+                idempotencyService,
+                catalogItemRepository,
+                inventoryRepository,
+                orderService,
+                objectMapper,
+                intentClassifier,
+                departmentScopeGuard,
+                conversationService,
+                null);
+    }
+
+    @Autowired
+    public ProcurementAgent(
+            ChatClient.Builder chatClientBuilder,
+            ProcurementTools procurementTools,
+            CostTracker costTracker,
+            AuditService auditService,
+            PurchaseOrderRepository orderRepository,
+            IdempotencyService idempotencyService,
+            CatalogItemRepository catalogItemRepository,
+            InternalInventoryRepository inventoryRepository,
+            OrderService orderService,
+            ObjectMapper objectMapper,
+            AgentIntentClassifier intentClassifier,
+            DepartmentScopeGuard departmentScopeGuard,
+            ConversationService conversationService,
+            CatalogLookupService catalogLookupService) {
         this.chatClient = chatClientBuilder.build();
         this.procurementTools = procurementTools;
         this.costTracker = costTracker;
@@ -260,6 +296,18 @@ public final class ProcurementAgent {
         this.orderRepository = orderRepository;
         this.idempotencyService = idempotencyService;
         this.catalogItemRepository = catalogItemRepository;
+        this.catalogLookupService =
+                catalogLookupService != null
+                        ? catalogLookupService
+                        : (catalogItemRepository != null
+                                ? new CatalogLookupService(
+                                        catalogItemRepository,
+                                        null,
+                                        null,
+                                        inventoryRepository,
+                                        null,
+                                        Clock.systemUTC())
+                                : null);
         this.inventoryRepository = inventoryRepository;
         this.orderService = orderService;
         this.objectMapper = objectMapper;
@@ -785,7 +833,7 @@ public final class ProcurementAgent {
         if (createdOrder.isEmpty()
                 && intentMode == AgentResponseMode.TRANSACTION
                 && !intentClassifier.hasInterrogativeOrConditionalMarker(message)
-                && catalogItemRepository != null
+                && (catalogLookupService != null || catalogItemRepository != null)
                 && orderService != null
                 && message != null
                 && !message.isBlank()) {
@@ -1091,6 +1139,14 @@ public final class ProcurementAgent {
                 : cleaned;
     }
 
+    private record NormalizedClause(String rawTrimmed, String normalized) {}
+
+    private record FallbackCatalogItem(
+            CatalogLookupService.CatalogItemSnapshot snapshot, String normalizedItemName) {}
+
+    private record StockFallbackCandidate(
+            CatalogLookupService.CatalogItemSnapshot item, int quantity) {}
+
     private Optional<OrderService.CreateOrderResult> tryDeterministicFallbacks(
             String idempotencyKey,
             String requester,
@@ -1098,23 +1154,36 @@ public final class ProcurementAgent {
             String message,
             String requestHash,
             String beneficiaryTeam) {
-        List<CatalogItem> allCatalogItems = catalogItemRepository.findAll();
-        Optional<CatalogItem> unsanctionedItem =
-                allCatalogItems.stream()
-                        .filter(item -> !item.isSanctioned())
-                        .filter(
+        List<NormalizedClause> clauses = splitAndNormalizeClauses(message);
+        if (clauses.isEmpty() || catalogLookupService == null) {
+            return Optional.empty();
+        }
+        List<FallbackCatalogItem> catalogItems =
+                catalogLookupService.getCatalogSnapshot().stream()
+                        .filter(item -> item.itemName() != null && !item.itemName().isBlank())
+                        .map(
                                 item ->
-                                        item.getItemName() != null
-                                                && containsNonNegatedWholeItemName(
-                                                        message, item.getItemName()))
+                                        new FallbackCatalogItem(
+                                                item, normalizeForMatching(item.itemName())))
+                        .filter(entry -> !entry.normalizedItemName().isEmpty())
+                        .toList();
+
+        Optional<CatalogLookupService.CatalogItemSnapshot> unsanctionedItem =
+                catalogItems.stream()
+                        .filter(entry -> !entry.snapshot().sanctioned())
+                        .filter(
+                                entry ->
+                                        containsNonNegatedWholeItemName(
+                                                clauses, entry.normalizedItemName()))
+                        .map(FallbackCatalogItem::snapshot)
                         .findFirst();
         if (unsanctionedItem.isPresent()) {
-            CatalogItem shadowItem = unsanctionedItem.get();
+            CatalogLookupService.CatalogItemSnapshot shadowItem = unsanctionedItem.get();
             CreateOrderRequest fallbackOrder =
                     new CreateOrderRequest(
                             requester.trim(),
                             effectiveDepartment,
-                            shadowItem.getItemName(),
+                            shadowItem.itemName(),
                             1,
                             null,
                             null,
@@ -1129,7 +1198,7 @@ public final class ProcurementAgent {
             log.info(
                     "Deterministic Shadow IT fallback triggered idempotencyKey={} item={} poId={} created={}",
                     sanitizeForLog(idempotencyKey),
-                    sanitizeForLog(shadowItem.getItemName()),
+                    sanitizeForLog(shadowItem.itemName()),
                     po.getId(),
                     result.created());
             return Optional.of(result);
@@ -1137,15 +1206,15 @@ public final class ProcurementAgent {
 
         if (inventoryRepository != null && "TI".equalsIgnoreCase(effectiveDepartment)) {
             Optional<StockFallbackCandidate> candidate =
-                    findInStockFallbackCandidate(message, allCatalogItems);
+                    findInStockFallbackCandidate(clauses, catalogItems);
             if (candidate.isPresent()) {
-                CatalogItem stockItem = candidate.get().item();
+                CatalogLookupService.CatalogItemSnapshot stockItem = candidate.get().item();
                 int requestedQty = candidate.get().quantity();
                 CreateOrderRequest fallbackOrder =
                         new CreateOrderRequest(
                                 requester.trim(),
                                 effectiveDepartment,
-                                stockItem.getItemName(),
+                                stockItem.itemName(),
                                 requestedQty,
                                 null,
                                 null,
@@ -1160,7 +1229,7 @@ public final class ProcurementAgent {
                 log.info(
                         "Deterministic internal inventory fallback triggered idempotencyKey={} item={} qty={} poId={} created={}",
                         sanitizeForLog(idempotencyKey),
-                        sanitizeForLog(stockItem.getItemName()),
+                        sanitizeForLog(stockItem.itemName()),
                         requestedQty,
                         po.getId(),
                         result.created());
@@ -1170,15 +1239,29 @@ public final class ProcurementAgent {
         return Optional.empty();
     }
 
-    private record StockFallbackCandidate(CatalogItem item, int quantity) {}
+    private static List<NormalizedClause> splitAndNormalizeClauses(String message) {
+        if (message == null || message.isBlank()) {
+            return List.of();
+        }
+        String[] parts = CLAUSE_SPLIT_PATTERN.split(message);
+        List<NormalizedClause> clauses = new ArrayList<>(parts.length);
+        for (String part : parts) {
+            String trimmed = part.trim();
+            if (!trimmed.isEmpty()) {
+                clauses.add(new NormalizedClause(trimmed, normalizeForMatching(trimmed)));
+            }
+        }
+        return clauses;
+    }
 
     private Optional<StockFallbackCandidate> findInStockFallbackCandidate(
-            String message, List<CatalogItem> allCatalogItems) {
-        for (String clause : CLAUSE_SPLIT_PATTERN.split(message)) {
-            String trimmedClause = clause.trim();
-            if (trimmedClause.isEmpty()) {
-                continue;
-            }
+            List<NormalizedClause> clauses, List<FallbackCatalogItem> catalogItems) {
+        List<StockFallbackCandidate> candidates = new ArrayList<>();
+        Set<Long> hardwareIds = new HashSet<>();
+        Set<String> saasCapKeys = new HashSet<>();
+
+        for (NormalizedClause clause : clauses) {
+            String trimmedClause = clause.rawTrimmed();
             Matcher matcher = EXPLICIT_QUANTITY_PATTERN.matcher(trimmedClause);
             while (matcher.find()) {
                 int requestedQty;
@@ -1199,20 +1282,63 @@ public final class ProcurementAgent {
                 if (trailingSegment.isBlank()) {
                     continue;
                 }
-                Optional<CatalogItem> inStockItem =
-                        allCatalogItems.stream()
-                                .filter(CatalogItem::isSanctioned)
-                                .filter(
-                                        item ->
-                                                item.getItemName() != null
-                                                        && containsNonNegatedWholeItemName(
-                                                                trailingSegment,
-                                                                item.getItemName()))
-                                .filter(item -> availableInternalQuantity(item) >= requestedQty)
-                                .findFirst();
-                if (inStockItem.isPresent()) {
-                    return Optional.of(new StockFallbackCandidate(inStockItem.get(), requestedQty));
+                for (FallbackCatalogItem entry : catalogItems) {
+                    CatalogLookupService.CatalogItemSnapshot item = entry.snapshot();
+                    if (!item.sanctioned()) {
+                        continue;
+                    }
+                    if (!containsNonNegatedWholeItemNameInNormalizedClause(
+                            trailingSegment, entry.normalizedItemName())) {
+                        continue;
+                    }
+                    candidates.add(new StockFallbackCandidate(item, requestedQty));
+                    if ((item.category() == ItemCategory.HARDWARE
+                                    || item.category() == ItemCategory.PERIPHERAL)
+                            && item.id() != null) {
+                        hardwareIds.add(item.id());
+                    } else if (item.category() == ItemCategory.SAAS
+                            && item.capabilityKey() != null) {
+                        saasCapKeys.add(item.capabilityKey());
+                    }
                 }
+            }
+        }
+
+        if (candidates.isEmpty()) {
+            return Optional.empty();
+        }
+
+        Map<Long, Integer> hardwareStockByItemId = new HashMap<>();
+        if (!hardwareIds.isEmpty()) {
+            for (InternalInventory lot :
+                    inventoryRepository
+                            .findByCatalogItemIdInAndInventoryTypeAndAvailableQuantityGreaterThan(
+                                    hardwareIds, InventoryType.HARDWARE_STOCK, 0)) {
+                int qty = lot.getAvailableQuantity() != null ? lot.getAvailableQuantity() : 0;
+                if (qty > 0 && lot.getCatalogItemId() != null) {
+                    hardwareStockByItemId.merge(lot.getCatalogItemId(), qty, Integer::sum);
+                }
+            }
+        }
+        Map<String, Integer> saasPoolByCapabilityKey = new HashMap<>();
+        if (!saasCapKeys.isEmpty()) {
+            for (InternalInventory lot :
+                    inventoryRepository
+                            .findByCapabilityKeyInAndInventoryTypeAndAvailableQuantityGreaterThan(
+                                    saasCapKeys, InventoryType.SAAS_LICENSE_POOL, 0)) {
+                int qty = lot.getAvailableQuantity() != null ? lot.getAvailableQuantity() : 0;
+                if (qty > 0 && lot.getCapabilityKey() != null) {
+                    saasPoolByCapabilityKey.merge(lot.getCapabilityKey(), qty, Integer::sum);
+                }
+            }
+        }
+
+        for (StockFallbackCandidate candidate : candidates) {
+            int available =
+                    availableInternalQuantityFromMaps(
+                            candidate.item(), hardwareStockByItemId, saasPoolByCapabilityKey);
+            if (available >= candidate.quantity()) {
+                return Optional.of(candidate);
             }
         }
         return Optional.empty();
@@ -1228,19 +1354,20 @@ public final class ProcurementAgent {
     }
 
     private ToolCallback[] resolveReadOnlyToolCallbacks() {
-        ToolCallback[] callbacks = procurementTools.readOnlyToolCallbacks();
-        if (callbacks != null) {
-            return callbacks;
-        }
-        return Arrays.stream(ToolCallbacks.from(procurementTools))
-                .filter(
-                        cb -> {
-                            String name = cb.getToolDefinition().name();
-                            return !ProcurementTools.SUBMIT_TOOL_NAME.equals(name)
-                                    && !ProcurementTools.REPORT_POLICY_REJECTION_TOOL_NAME.equals(
-                                            name);
-                        })
-                .toArray(ToolCallback[]::new);
+        return Optional.ofNullable(procurementTools.readOnlyToolCallbacks())
+                .orElseGet(
+                        () ->
+                                Arrays.stream(ToolCallbacks.from(procurementTools))
+                                        .filter(
+                                                cb -> {
+                                                    String name = cb.getToolDefinition().name();
+                                                    return !ProcurementTools.SUBMIT_TOOL_NAME
+                                                                    .equals(name)
+                                                            && !ProcurementTools
+                                                                    .REPORT_POLICY_REJECTION_TOOL_NAME
+                                                                    .equals(name);
+                                                })
+                                        .toArray(ToolCallback[]::new));
     }
 
     private static List<QuickReplyOption> buildDeterministicQuickReplies(
@@ -1393,25 +1520,20 @@ public final class ProcurementAgent {
         return 0;
     }
 
-    private int availableInternalQuantity(CatalogItem catalogItem) {
-        List<InternalInventory> lots;
-        if (catalogItem.getCategory() == ItemCategory.HARDWARE
-                || catalogItem.getCategory() == ItemCategory.PERIPHERAL) {
-            lots =
-                    inventoryRepository
-                            .findByCatalogItemIdAndInventoryTypeAndAvailableQuantityGreaterThan(
-                                    catalogItem.getId(), InventoryType.HARDWARE_STOCK, 0);
-        } else if (catalogItem.getCategory() == ItemCategory.SAAS) {
-            lots =
-                    inventoryRepository
-                            .findByCapabilityKeyAndInventoryTypeAndAvailableQuantityGreaterThan(
-                                    catalogItem.getCapabilityKey(),
-                                    InventoryType.SAAS_LICENSE_POOL,
-                                    0);
-        } else {
-            return 0;
+    private static int availableInternalQuantityFromMaps(
+            CatalogLookupService.CatalogItemSnapshot item,
+            Map<Long, Integer> hardwareStockByItemId,
+            Map<String, Integer> saasPoolByCapabilityKey) {
+        if (item.category() == ItemCategory.HARDWARE
+                || item.category() == ItemCategory.PERIPHERAL) {
+            return item.id() != null ? hardwareStockByItemId.getOrDefault(item.id(), 0) : 0;
         }
-        return lots.stream().mapToInt(InternalInventory::getAvailableQuantity).sum();
+        if (item.category() == ItemCategory.SAAS) {
+            return item.capabilityKey() != null
+                    ? saasPoolByCapabilityKey.getOrDefault(item.capabilityKey(), 0)
+                    : 0;
+        }
+        return 0;
     }
 
     private static Optional<Integer> extractExplicitQuantity(String message) {
@@ -1427,24 +1549,46 @@ public final class ProcurementAgent {
         }
     }
 
-    private static boolean containsNonNegatedWholeItemName(String message, String itemName) {
-        String cleanItem = normalizeForMatching(itemName);
-        if (cleanItem.isEmpty() || message == null || message.isBlank()) {
+    private static boolean containsNonNegatedWholeItemName(
+            List<NormalizedClause> normalizedClauses, String normalizedItemName) {
+        if (normalizedItemName.isEmpty() || normalizedClauses.isEmpty()) {
             return false;
         }
-        Pattern pattern =
-                Pattern.compile(
-                        "(?<!\\p{L})" + Pattern.quote(cleanItem) + "(?!\\p{L})",
-                        Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
-        for (String clause : CLAUSE_SPLIT_PATTERN.split(message)) {
-            String normalizedClause = normalizeForMatching(clause);
-            Matcher matcher = pattern.matcher(normalizedClause);
-            while (matcher.find()) {
-                String beforeMatch = normalizedClause.substring(0, matcher.start());
-                if (!isNegatedImmediatelyBefore(beforeMatch)) {
+        for (NormalizedClause clause : normalizedClauses) {
+            if (containsNonNegatedWholeItemNameInNormalizedClause(
+                    clause.normalized(), normalizedItemName)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean containsNonNegatedWholeItemNameInNormalizedClause(
+            String normalizedClause, String normalizedItemName) {
+        if (normalizedClause.isEmpty() || normalizedItemName.isEmpty()) {
+            return false;
+        }
+        int itemLen = normalizedItemName.length();
+        int fromIndex = 0;
+        while (fromIndex <= normalizedClause.length() - itemLen) {
+            int matchIndex = normalizedClause.indexOf(normalizedItemName, fromIndex);
+            if (matchIndex < 0) {
+                return false;
+            }
+            int endIndex = matchIndex + itemLen;
+            boolean leftBoundaryOk =
+                    matchIndex == 0
+                            || !Character.isLetter(normalizedClause.codePointBefore(matchIndex));
+            boolean rightBoundaryOk =
+                    endIndex == normalizedClause.length()
+                            || !Character.isLetter(normalizedClause.codePointAt(endIndex));
+            if (leftBoundaryOk && rightBoundaryOk) {
+                String beforeMatch = normalizedClause.substring(0, matchIndex);
+                if (!isNegatedImmediatelyBeforeNormalized(beforeMatch)) {
                     return true;
                 }
             }
+            fromIndex = matchIndex + 1;
         }
         return false;
     }
@@ -1453,7 +1597,14 @@ public final class ProcurementAgent {
         if (prefix == null || prefix.isBlank()) {
             return false;
         }
-        return NEGATION_BEFORE_ITEM_PATTERN.matcher(normalizeForMatching(prefix)).find();
+        return isNegatedImmediatelyBeforeNormalized(normalizeForMatching(prefix));
+    }
+
+    private static boolean isNegatedImmediatelyBeforeNormalized(String normalizedPrefix) {
+        if (normalizedPrefix == null || normalizedPrefix.isBlank()) {
+            return false;
+        }
+        return NEGATION_BEFORE_ITEM_PATTERN.matcher(normalizedPrefix).find();
     }
 
     private static String normalizeForMatching(String raw) {

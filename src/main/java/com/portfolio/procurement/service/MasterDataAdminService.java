@@ -160,6 +160,7 @@ public class MasterDataAdminService {
                                 request.billingCycle(),
                                 request.dataClassification(),
                                 request.sanctioned()));
+        scheduleCatalogCacheInvalidation();
         scheduleEmbeddingIndex(saved.getId());
         log.info(
                 "Catalog item created id={} itemName={} category={} sanctioned={} actor={}",
@@ -320,6 +321,23 @@ public class MasterDataAdminService {
                 annualTcv,
                 quote.getDeliveryDays(),
                 infosecEligible);
+    }
+
+    private void scheduleCatalogCacheInvalidation() {
+        if (lookupService == null) {
+            return;
+        }
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            lookupService.invalidateCatalogCache();
+                        }
+                    });
+        } else {
+            lookupService.invalidateCatalogCache();
+        }
     }
 
     private void scheduleEmbeddingIndex(Long catalogItemId) {

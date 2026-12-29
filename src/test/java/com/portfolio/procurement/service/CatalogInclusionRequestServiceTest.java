@@ -39,6 +39,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 
 @ExtendWith(MockitoExtension.class)
 class CatalogInclusionRequestServiceTest {
@@ -177,14 +179,18 @@ class CatalogInclusionRequestServiceTest {
         CatalogInclusionRequest row =
                 new CatalogInclusionRequest(
                         "windows-server", "2022", 2, "lab", "infra", "alice", "TI", null);
-        when(requestRepository.findAllByOrderByCreatedAtDescIdDesc()).thenReturn(List.of(row));
-        when(requestRepository.findByRequesterSubIgnoreCaseOrderByCreatedAtDescIdDesc("alice"))
+        Pageable defaultPage = PageRequest.of(0, PaginationSupport.DEFAULT_LIST_LIMIT);
+        when(requestRepository.findAllByOrderByCreatedAtDescIdDesc(defaultPage))
+                .thenReturn(List.of(row));
+        when(requestRepository.findByRequesterSubIgnoreCaseOrderByCreatedAtDescIdDesc(
+                        "alice", defaultPage))
                 .thenReturn(List.of(row));
 
         assertEquals(1, service.listRequests(null, "director", true).size());
         assertEquals(1, service.listRequests(null, "alice", false).size());
-        verify(requestRepository).findAllByOrderByCreatedAtDescIdDesc();
-        verify(requestRepository).findByRequesterSubIgnoreCaseOrderByCreatedAtDescIdDesc("alice");
+        verify(requestRepository).findAllByOrderByCreatedAtDescIdDesc(defaultPage);
+        verify(requestRepository)
+                .findByRequesterSubIgnoreCaseOrderByCreatedAtDescIdDesc("alice", defaultPage);
     }
 
     @Test

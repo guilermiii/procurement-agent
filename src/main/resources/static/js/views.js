@@ -18,6 +18,12 @@ import {
   isMasterDataAdminSession,
 } from "./domain.js";
 
+const ORDERS_DEFAULT_LIMIT = 100;
+const PENDING_APPROVALS_LIMIT = 200;
+const SEARCH_DEBOUNCE_MS = 150;
+const BRL_FORMATTER = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
+const DT_FORMATTER = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "medium" });
+
 function el(tag, attrs = {}, children = []) {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -36,7 +42,7 @@ function el(tag, attrs = {}, children = []) {
 
 function formatMoney(val) {
   if (val === null || val === undefined || Number.isNaN(Number(val))) return "-";
-  return Number(val).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+  return BRL_FORMATTER.format(Number(val));
 }
 
 function formatUsd(val) {
@@ -48,7 +54,7 @@ function formatDateTime(val) {
   if (!val) return "-";
   const ms = Date.parse(val);
   if (Number.isNaN(ms)) return "-";
-  return new Date(ms).toLocaleString("pt-BR");
+  return DT_FORMATTER.format(new Date(ms));
 }
 
 function notificationTypeForStatus(status) {
@@ -230,8 +236,14 @@ const STALE_PREVIEW_RULES = new Set([
 
 let activeOrdersKeyHandler = null;
 let activeOrdersStreamAbort = null;
+let activeOrdersSearchTimer = null;
+let activeSuppliersSearchTimer = null;
 
 export function cleanupOrdersListeners() {
+  if (activeOrdersSearchTimer) {
+    clearTimeout(activeOrdersSearchTimer);
+    activeOrdersSearchTimer = null;
+  }
   if (activeOrdersKeyHandler) {
     document.removeEventListener("keydown", activeOrdersKeyHandler);
     activeOrdersKeyHandler = null;
@@ -239,6 +251,13 @@ export function cleanupOrdersListeners() {
   if (activeOrdersStreamAbort) {
     activeOrdersStreamAbort();
     activeOrdersStreamAbort = null;
+  }
+}
+
+export function cleanupSuppliersListeners() {
+  if (activeSuppliersSearchTimer) {
+    clearTimeout(activeSuppliersSearchTimer);
+    activeSuppliersSearchTimer = null;
   }
 }
 
@@ -2322,6 +2341,10 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     class: "btn btn-secondary",
     text: "Limpar filtros",
     onclick: () => {
+      if (activeOrdersSearchTimer) {
+        clearTimeout(activeOrdersSearchTimer);
+        activeOrdersSearchTimer = null;
+      }
       searchQuery = "";
       statusFilter = "";
       expenseFilter = "";
@@ -2333,8 +2356,15 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
   });
 
   searchInput.addEventListener("input", () => {
-    searchQuery = searchInput.value.trim().toLowerCase();
-    renderOrdersTable();
+    if (activeOrdersSearchTimer) {
+      clearTimeout(activeOrdersSearchTimer);
+    }
+    activeOrdersSearchTimer = setTimeout(() => {
+      activeOrdersSearchTimer = null;
+      if (!isActive() || !document.body.contains(searchInput)) return;
+      searchQuery = searchInput.value.trim().toLowerCase();
+      renderOrdersTable();
+    }, SEARCH_DEBOUNCE_MS);
   });
   statusSelect.addEventListener("change", () => {
     statusFilter = statusSelect.value;
@@ -2466,7 +2496,21 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       if (!isActive() || seq !== tableSeq) return;
       allOrders = Array.isArray(orders) ? orders : [];
       if (typeof options.onPendingCountChange === "function") {
-        const pendingCount = allOrders.filter((o) => String(o.status || "").includes("PENDING")).length;
+        let pendingCount = allOrders.filter((o) => String(o.status || "").includes("PENDING")).length;
+        if (allOrders.length >= ORDERS_DEFAULT_LIMIT) {
+          try {
+            const pendingRows = await api.listOrders({
+              status: "PENDING_APPROVAL",
+              limit: PENDING_APPROVALS_LIMIT,
+            });
+            if (!isActive() || seq !== tableSeq) return;
+            pendingCount = (Array.isArray(pendingRows) ? pendingRows : []).filter((o) =>
+              String(o.status || "").includes("PENDING"),
+            ).length;
+          } catch {
+            // Keep count derived from loaded orders page if pending-status refresh fails.
+          }
+        }
         options.onPendingCountChange(pendingCount);
       }
       renderOrdersTable();
@@ -2504,7 +2548,7 @@ function formatHoldCountdown(holdExpiresAt) {
   if (!holdExpiresAt) return null;
   const expiresMs = Date.parse(holdExpiresAt);
   if (Number.isNaN(expiresMs)) return null;
-  const absoluteLabel = new Date(expiresMs).toLocaleString("pt-BR");
+  const absoluteLabel = DT_FORMATTER.format(new Date(expiresMs));
   const diffMs = expiresMs - Date.now();
   if (diffMs <= 0) {
     return { label: "Reserva expirada", tone: "danger", expired: true, absoluteLabel };
@@ -2576,6 +2620,7 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
   root.append(wrapper);
 
   let pending = [];
+  let truncated = false;
   let selectedId = null;
   let decisionMode = null; // null | "approve" | "reject"
   let reasonDraft = "";
@@ -2975,8 +3020,16 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
     const current = getSelectedOrder();
     selectedId = current.id;
 
+    const truncationNotice = truncated
+      ? el("p", {
+          class: "muted",
+          role: "status",
+          text: `Exibindo os ${PENDING_APPROVALS_LIMIT} pedidos pendentes mais recentes. Há mais pendências na fila.`,
+        })
+      : null;
+
     wrapper.replaceChildren(
-      el("div", { class: "card" }, [header]),
+      el("div", { class: "card" }, [header, truncationNotice]),
       el("div", { class: "approvals-shell" }, [buildListPane(session), buildDetailPane(current, session)]),
     );
   }
@@ -2986,9 +3039,14 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
       el("div", { class: "card" }, [el("h2", { text: "Aprovações pendentes" }), skeletonLoader()]),
     );
     try {
-      const orders = await api.listOrders();
+      const orders = await api.listOrders({
+        status: "PENDING_APPROVAL",
+        limit: PENDING_APPROVALS_LIMIT,
+      });
       if (!isActive()) return;
-      pending = orders.filter((o) => String(o.status || "").includes("PENDING"));
+      const rawRows = Array.isArray(orders) ? orders : [];
+      truncated = rawRows.length >= PENDING_APPROVALS_LIMIT;
+      pending = rawRows.filter((o) => String(o.status || "").includes("PENDING"));
       notifyPendingCount(pending.length);
       if (!pending.some((o) => o.id === selectedId)) {
         selectedId = pending.length ? pending[0].id : null;
@@ -3210,7 +3268,21 @@ export async function renderResourcesView(root, _notify, onOpenSession, options 
     let exceptionCount = "-";
     if (ordersRes.status === "fulfilled") {
       const orders = Array.isArray(ordersRes.value) ? ordersRes.value : [];
-      const pending = orders.filter((o) => String(o.status || "").includes("PENDING")).length;
+      let pending = orders.filter((o) => String(o.status || "").includes("PENDING")).length;
+      if (orders.length >= ORDERS_DEFAULT_LIMIT) {
+        try {
+          const pendingRows = await api.listOrders({
+            status: "PENDING_APPROVAL",
+            limit: PENDING_APPROVALS_LIMIT,
+          });
+          if (!isActive() || seq !== resourcesSeq) return;
+          pending = (Array.isArray(pendingRows) ? pendingRows : []).filter((o) =>
+            String(o.status || "").includes("PENDING"),
+          ).length;
+        } catch {
+          // Keep count derived from loaded orders page if pending-status refresh fails.
+        }
+      }
       const exceptions = orders.filter((o) => {
         const st = String(o.status || "").toUpperCase();
         return st === "REJECTED" || st === "DENIED" || st === "APPROVAL_DENIED" || st === "EXPIRED";
@@ -3272,12 +3344,14 @@ export async function renderResourcesView(root, _notify, onOpenSession, options 
   await loadAll();
 }
 
+const POSITIVE_INTEGER_RE = /^[1-9]\d*$/;
+
 export async function renderAuditView(root, notify, onOpenSession, options = {}) {
   const isActive = options.isActive || (() => true);
   root.replaceChildren();
 
   const rawInitial = String(options.initialOrderId || "").trim();
-  let currentOrderId = /^[1-9]\d*$/.test(rawInitial) ? rawInitial : "";
+  let currentOrderId = POSITIVE_INTEGER_RE.test(rawInitial) ? rawInitial : "";
   let decisionFilter = "";
   let ruleFilter = "";
   let loadedLogs = [];
@@ -3478,7 +3552,7 @@ export async function renderAuditView(root, notify, onOpenSession, options = {})
       load("");
       return;
     }
-    if (!/^[1-9]\d*$/.test(raw)) {
+    if (!POSITIVE_INTEGER_RE.test(raw)) {
       notify("Informe um ID de pedido inteiro positivo.", "error");
       filterInput.focus();
       return;
@@ -3532,6 +3606,7 @@ export async function renderAuditView(root, notify, onOpenSession, options = {})
 
 export async function renderSuppliersView(root, notify, onOpenSession, options = {}) {
   const isActive = options.isActive || (() => true);
+  cleanupSuppliersListeners();
   root.replaceChildren();
 
   const session = decodeJwtSession(getToken());
@@ -4145,8 +4220,15 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
       value: searchQuery,
     });
     sidebarSearchEl.addEventListener("input", () => {
-      searchQuery = sidebarSearchEl.value.trim().toLowerCase();
-      renderSupplierList();
+      if (activeSuppliersSearchTimer) {
+        clearTimeout(activeSuppliersSearchTimer);
+      }
+      activeSuppliersSearchTimer = setTimeout(() => {
+        activeSuppliersSearchTimer = null;
+        if (!isActive() || !sidebarListEl || !document.body.contains(sidebarSearchEl)) return;
+        searchQuery = sidebarSearchEl.value.trim().toLowerCase();
+        renderSupplierList();
+      }, SEARCH_DEBOUNCE_MS);
     });
     sidebarListEl = el("div", { class: "approvals-list", role: "listbox", "aria-label": "Fornecedores" });
     detailHostEl = el("div", {});

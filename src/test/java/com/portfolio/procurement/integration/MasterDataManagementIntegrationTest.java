@@ -158,6 +158,10 @@ class MasterDataManagementIntegrationTest extends AbstractPostgresIntegrationTes
                                                 .formatted(supplierName.toLowerCase())))
                 .andExpect(status().isConflict());
 
+        // Warm catalog snapshot before creating a new item
+        mockMvc.perform(get("/api/catalog").header("Authorization", employeeBearer))
+                .andExpect(status().isOk());
+
         // Create catalog item as ADMIN
         String catalogBody =
                 mockMvc.perform(
@@ -182,6 +186,16 @@ class MasterDataManagementIntegrationTest extends AbstractPostgresIntegrationTes
                         .getResponse()
                         .getContentAsString();
         long catalogItemId = objectMapper.readTree(catalogBody).get("id").asLong();
+
+        // Newly committed catalog item must be immediately visible in catalog search
+        mockMvc.perform(
+                        get("/api/catalog")
+                                .param("q", itemName)
+                                .header("Authorization", employeeBearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].id").value(catalogItemId))
+                .andExpect(jsonPath("$[0].activeQuotesCount").value(0));
 
         // Duplicate catalog item returns 409
         mockMvc.perform(
@@ -294,6 +308,15 @@ class MasterDataManagementIntegrationTest extends AbstractPostgresIntegrationTes
                 .andExpect(jsonPath("$.deliveryDays").value(2))
                 .andExpect(jsonPath("$.infosecEligible").value(true));
 
+        // Catalog lookup must immediately reflect live quote price (Quote is never cached)
+        mockMvc.perform(
+                        get("/api/catalog")
+                                .param("q", itemName)
+                                .header("Authorization", employeeBearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].referenceUnitPrice").value(400.0))
+                .andExpect(jsonPath("$[0].activeQuotesCount").value(1));
+
         // Clear InfoSec expiration date explicitly -> infosecValid false and quote infosecEligible
         // false
         mockMvc.perform(
@@ -304,6 +327,15 @@ class MasterDataManagementIntegrationTest extends AbstractPostgresIntegrationTes
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.infosecExpiresAt").doesNotExist())
                 .andExpect(jsonPath("$.infosecValid").value(false));
+
+        // Catalog lookup must immediately drop non-compliant quote reference price
+        mockMvc.perform(
+                        get("/api/catalog")
+                                .param("q", itemName)
+                                .header("Authorization", employeeBearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].referenceUnitPrice").doesNotExist())
+                .andExpect(jsonPath("$[0].activeQuotesCount").value(1));
 
         // Employee can read supplier quotes and sees updated TCV + infosecEligible false
         String listBody =

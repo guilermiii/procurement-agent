@@ -9,10 +9,9 @@ import java.io.IOException;
 import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
-import java.util.Comparator;
-import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -148,22 +147,68 @@ public class AgentRateLimitFilter extends OncePerRequestFilter {
                                     nowMillis - entry.getValue().windowStartMillis()
                                             >= windowMillis);
             if (buckets.size() >= maxBuckets && !buckets.containsKey(incomingKey)) {
-                // Hard bound against memory exhaustion: evict oldest windows first.
-                int toDrop = buckets.size() - maxBuckets + 1;
-                List<Map.Entry<String, WindowState>> oldestEntries =
-                        buckets.entrySet().stream()
-                                .filter(e -> !e.getKey().equals(incomingKey))
-                                .sorted(
-                                        Comparator.comparingLong(
-                                                e -> e.getValue().windowStartMillis()))
-                                .limit(toDrop)
-                                .toList();
-                for (Map.Entry<String, WindowState> entry : oldestEntries) {
-                    buckets.remove(entry.getKey(), entry.getValue());
-                }
+                // Hard bound against memory exhaustion: evict oldest windows in a single linear
+                // pass without sorting the entire map.
+                evictOldestBuckets(buckets.size() - maxBuckets + 1, incomingKey);
             }
         } finally {
             sweeping.set(false);
+        }
+    }
+
+    void evictOldestBuckets(int toDrop, String incomingKey) {
+        if (toDrop <= 0) {
+            return;
+        }
+        if (toDrop == 1) {
+            String oldestKey = null;
+            WindowState oldestState = null;
+            for (Map.Entry<String, WindowState> entry : buckets.entrySet()) {
+                String key = entry.getKey();
+                if (key.equals(incomingKey)) {
+                    continue;
+                }
+                WindowState state = entry.getValue();
+                if (oldestState == null
+                        || state.windowStartMillis() < oldestState.windowStartMillis()) {
+                    oldestKey = key;
+                    oldestState = state;
+                }
+            }
+            if (oldestKey != null) {
+                buckets.remove(oldestKey, oldestState);
+            }
+            return;
+        }
+
+        // Keep a bounded max-heap of the `toDrop` oldest entries (newest of the oldest on top).
+        PriorityQueue<EvictionCandidate> oldestHeap =
+                new PriorityQueue<>(
+                        toDrop,
+                        (a, b) ->
+                                Long.compare(
+                                        b.state().windowStartMillis(),
+                                        a.state().windowStartMillis()));
+        for (Map.Entry<String, WindowState> entry : buckets.entrySet()) {
+            String key = entry.getKey();
+            if (key.equals(incomingKey)) {
+                continue;
+            }
+            WindowState state = entry.getValue();
+            if (oldestHeap.size() < toDrop) {
+                oldestHeap.offer(new EvictionCandidate(key, state));
+            } else {
+                EvictionCandidate newestCandidate = oldestHeap.peek();
+                if (newestCandidate != null
+                        && state.windowStartMillis()
+                                < newestCandidate.state().windowStartMillis()) {
+                    oldestHeap.poll();
+                    oldestHeap.offer(new EvictionCandidate(key, state));
+                }
+            }
+        }
+        for (EvictionCandidate candidate : oldestHeap) {
+            buckets.remove(candidate.key(), candidate.state());
         }
     }
 
@@ -213,4 +258,6 @@ public class AgentRateLimitFilter extends OncePerRequestFilter {
     }
 
     private record WindowState(long windowStartMillis, int count) {}
+
+    private record EvictionCandidate(String key, WindowState state) {}
 }

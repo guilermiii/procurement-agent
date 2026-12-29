@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataAccessResourceFailureException;
@@ -71,32 +72,25 @@ class CatalogVectorSearchServiceTest {
         when(embeddingProvider.embed("tela grande"))
                 .thenReturn(Optional.of(new float[] {0.1f, 0.2f, 0.3f}));
         when(jdbcTemplate.query(
-                        anyString(),
-                        any(RowMapper.class),
-                        anyString(),
-                        anyString(),
-                        anyDouble(),
-                        anyString(),
-                        anyInt()))
+                        anyString(), any(RowMapper.class), anyString(), anyDouble(), anyInt()))
                 .thenThrow(new DataAccessResourceFailureException("pgvector unavailable"));
 
         assertThat(service.searchSimilar("tela grande", 5)).isEmpty();
     }
 
     @Test
-    void filtersOutMatchesBelowMinimumSimilarity() {
+    void filtersOutMatchesBelowMinimumSimilarityAndBindsVectorOnceViaCte() {
         CatalogVectorSearchService service =
                 new CatalogVectorSearchService(enabledProps(3), embeddingProvider, jdbcTemplate);
 
         when(embeddingProvider.embed("tela grande para edicao"))
                 .thenReturn(Optional.of(new float[] {0.5f, 0.5f, 0.0f}));
+        ArgumentCaptor<String> sqlCaptor = ArgumentCaptor.forClass(String.class);
         when(jdbcTemplate.query(
-                        anyString(),
+                        sqlCaptor.capture(),
                         any(RowMapper.class),
                         eq("[0.5,0.5,0.0]"),
-                        eq("[0.5,0.5,0.0]"),
                         eq(1.0 - CatalogVectorSearchService.DEFAULT_MIN_SIMILARITY),
-                        eq("[0.5,0.5,0.0]"),
                         eq(5)))
                 .thenReturn(
                         List.of(
@@ -110,6 +104,9 @@ class CatalogVectorSearchServiceTest {
         assertThat(matches)
                 .extracting(CatalogVectorSearchService.VectorCatalogMatch::catalogItemId)
                 .containsExactly(10L, 20L);
+        String sql = sqlCaptor.getValue();
+        assertThat(sql).startsWith("WITH q AS (SELECT ?::vector AS vec)");
+        assertThat(sql.split("\\?::vector", -1)).hasSize(2);
     }
 
     @Test

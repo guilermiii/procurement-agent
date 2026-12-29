@@ -323,9 +323,11 @@ function decodeBase64Url(segment) {
   return new TextDecoder("utf-8").decode(bytes);
 }
 
+const ROLE_SEPARATOR_RE = /[\s,]+/;
+
 function addNormalizedRoles(raw, target) {
   if (!raw) return;
-  const values = Array.isArray(raw) ? raw : String(raw).split(/[\s,]+/);
+  const values = Array.isArray(raw) ? raw : String(raw).split(ROLE_SEPARATOR_RE);
   for (const item of values) {
     if (item === null || item === undefined) continue;
     let role = String(item).trim().toUpperCase();

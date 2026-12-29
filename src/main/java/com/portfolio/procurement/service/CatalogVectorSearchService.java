@@ -25,11 +25,12 @@ public class CatalogVectorSearchService {
     private static final double MAX_COSINE_DISTANCE = 1.0 - DEFAULT_MIN_SIMILARITY;
 
     private static final String COSINE_SIMILARITY_SQL =
-            "SELECT id, (1 - (embedding <=> ?::vector)) AS similarity "
-                    + "FROM catalog_items "
+            "WITH q AS (SELECT ?::vector AS vec) "
+                    + "SELECT id, (1 - (embedding <=> q.vec)) AS similarity "
+                    + "FROM catalog_items, q "
                     + "WHERE embedding IS NOT NULL "
-                    + "AND (embedding <=> ?::vector) <= ? "
-                    + "ORDER BY embedding <=> ?::vector ASC "
+                    + "AND (embedding <=> q.vec) <= ? "
+                    + "ORDER BY embedding <=> q.vec ASC "
                     + "LIMIT ?";
 
     private final CatalogEmbeddingProperties properties;
@@ -95,9 +96,7 @@ public class CatalogVectorSearchService {
                                     new VectorCatalogMatch(
                                             rs.getLong("id"), rs.getDouble("similarity")),
                             literal,
-                            literal,
                             MAX_COSINE_DISTANCE,
-                            literal,
                             limit);
             return rows.stream()
                     .filter(
