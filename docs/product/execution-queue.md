@@ -32,5 +32,4 @@
 
 | Ordem | ID | Título | Dependência direta | `complexity` / `difficulty` |
 | :---: | :--- | :--- | :--- | :--- |
-| 1 | **PROCU-42** | `[V3 RF-10B] Implement hybrid lexical+vector catalog ranking and semantic eval suite` | `PROCU-37` *(concluída)* | `high` / `medium` |
-| 2 | **PROCU-38** | `[V3] Enable cross-session conversation history UI with explicit LGPD retention policy (RF-11)` | V1 concluído (`GET /api/agent/conversations`) | `medium` / `medium` |
+| 1 | **PROCU-38** | `[V3] Enable cross-session conversation history UI with explicit LGPD retention policy (RF-11)` | V1 concluído (`GET /api/agent/conversations`) | `medium` / `medium` |
