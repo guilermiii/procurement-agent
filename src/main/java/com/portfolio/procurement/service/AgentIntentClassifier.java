@@ -27,9 +27,11 @@ public class AgentIntentClassifier {
                             + "|(?:vai|seria|sera)\\s+(?:ser\\s+)?bloquead[oa]s?"
                             + "|como\\s+(?:funciona|funcionam|esta|estao|ficou|ficaram|faco|consultar|saber|ver)"
                             + "|o\\s+que\\s+(?:e|sao|tem|significa|acontece)"
+                            + "|simular\\s+(?:uma\\s+|a\\s+)?(?:compra|pedido|solicitacao|aquisicao)"
+                            + "|simulacao\\s+de\\s+(?:uma\\s+|a\\s+)?(?:compra|pedido|solicitacao|aquisicao)"
                             + ")(?!\\p{L})"
-                            + "|^porque(?!\\p{L})"
-                            + "|^e\\s+se(?!\\p{L})",
+                            + "|(?:^|[,;.!]\\s*)(?:(?:oi|ola|bom\\s+dia|boa\\s+tarde|boa\\s+noite)\\W+)?e\\s+se(?!\\p{L})(?!\\s+(?:possivel|der|puder|necessario|for\\s+o\\s+caso)(?!\\p{L}))"
+                            + "|^porque(?!\\p{L})",
                     Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
 
     private static final Pattern INFORMATIONAL_LOOKUP_PATTERN =

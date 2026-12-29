@@ -3,12 +3,17 @@ package com.portfolio.procurement.model;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
+import jakarta.persistence.PostLoad;
+import jakarta.persistence.PostPersist;
 import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import org.springframework.data.domain.Persistable;
 
 @Entity
 @Table(name = "idempotency_keys")
-public class IdempotencyKeyRecord {
+public class IdempotencyKeyRecord implements Persistable<String> {
 
     @Id
     @Column(name = "idempotency_key", nullable = false, length = 100)
@@ -27,7 +32,9 @@ public class IdempotencyKeyRecord {
     private String responsePayload;
 
     @Column(name = "created_at", nullable = false, updatable = false)
-    private OffsetDateTime createdAt = OffsetDateTime.now();
+    private OffsetDateTime createdAt = OffsetDateTime.now(ZoneOffset.UTC);
+
+    @Transient private boolean isNew = true;
 
     protected IdempotencyKeyRecord() {}
 
@@ -36,7 +43,13 @@ public class IdempotencyKeyRecord {
             String requestHash,
             Long purchaseOrderId,
             Integer responseStatus) {
-        this(idempotencyKey, requestHash, purchaseOrderId, responseStatus, null);
+        this(
+                idempotencyKey,
+                requestHash,
+                purchaseOrderId,
+                responseStatus,
+                null,
+                OffsetDateTime.now(ZoneOffset.UTC));
     }
 
     public IdempotencyKeyRecord(
@@ -45,12 +58,45 @@ public class IdempotencyKeyRecord {
             Long purchaseOrderId,
             Integer responseStatus,
             String responsePayload) {
+        this(
+                idempotencyKey,
+                requestHash,
+                purchaseOrderId,
+                responseStatus,
+                responsePayload,
+                OffsetDateTime.now(ZoneOffset.UTC));
+    }
+
+    public IdempotencyKeyRecord(
+            String idempotencyKey,
+            String requestHash,
+            Long purchaseOrderId,
+            Integer responseStatus,
+            String responsePayload,
+            OffsetDateTime createdAt) {
         this.idempotencyKey = idempotencyKey;
         this.requestHash = requestHash;
         this.purchaseOrderId = purchaseOrderId;
         this.responseStatus = responseStatus;
         this.responsePayload = responsePayload;
-        this.createdAt = OffsetDateTime.now();
+        this.createdAt = createdAt != null ? createdAt : OffsetDateTime.now(ZoneOffset.UTC);
+        this.isNew = true;
+    }
+
+    @Override
+    public String getId() {
+        return idempotencyKey;
+    }
+
+    @Override
+    public boolean isNew() {
+        return isNew;
+    }
+
+    @PostLoad
+    @PostPersist
+    void markNotNew() {
+        this.isNew = false;
     }
 
     public String getIdempotencyKey() {

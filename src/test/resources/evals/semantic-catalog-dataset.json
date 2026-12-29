@@ -1,0 +1,72 @@
+[
+  {
+    "id": "LEX-01",
+    "type": "lexical",
+    "query": "monitores",
+    "expectedItem": "monitor 27 polegadas",
+    "description": "Plural simples PT-BR resolvido pelo baseline lexical"
+  },
+  {
+    "id": "LEX-02",
+    "type": "lexical",
+    "query": "estação-dock",
+    "expectedItem": "estacao dock usb",
+    "description": "Acento e hifen resolvidos pelo baseline lexical"
+  },
+  {
+    "id": "LEX-03",
+    "type": "lexical",
+    "query": "compra de mouses sem fio",
+    "expectedItem": "mouse sem fio",
+    "description": "Prefixo de compra + plural resolvidos pelo baseline lexical"
+  },
+  {
+    "id": "LEX-04",
+    "type": "lexical",
+    "query": "laptop",
+    "expectedItem": "notebook",
+    "description": "Alias direto de catalogo resolvido pelo baseline lexical"
+  },
+  {
+    "id": "SEM-01",
+    "type": "semantic",
+    "query": "tela grande para edicao de video",
+    "expectedItem": "monitor 27 polegadas",
+    "description": "Descricao conceitual de display amplo para trabalho criativo"
+  },
+  {
+    "id": "SEM-02",
+    "type": "semantic",
+    "query": "maquina portatil para engenharia",
+    "expectedItem": "notebook",
+    "description": "Descricao conceitual de computador portatil corporativo"
+  },
+  {
+    "id": "SEM-03",
+    "type": "semantic",
+    "query": "ferramenta para acompanhar sprints e backlog",
+    "expectedItem": "jira software",
+    "description": "Descricao conceitual de gestao agil de projetos"
+  },
+  {
+    "id": "SEM-04",
+    "type": "semantic",
+    "query": "plataforma de reuniao em video com clientes",
+    "expectedItem": "zoom pro",
+    "description": "Descricao conceitual de videoconferencia corporativa"
+  },
+  {
+    "id": "SEM-05",
+    "type": "semantic",
+    "query": "periferico ergonomico para apontar na tela",
+    "expectedItem": "mouse sem fio",
+    "description": "Descricao conceitual de mouse ergonomico"
+  },
+  {
+    "id": "SEM-06",
+    "type": "semantic",
+    "query": "adaptador para conectar varios monitores no notebook",
+    "expectedItem": "estacao dock usb",
+    "description": "Descricao conceitual de docking station USB"
+  }
+]

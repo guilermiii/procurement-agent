@@ -43,6 +43,7 @@ class MasterDataAdminServiceTest {
     @Mock private SupplierRepository supplierRepository;
     @Mock private CatalogItemRepository catalogItemRepository;
     @Mock private QuoteRepository quoteRepository;
+    @Mock private CatalogEmbeddingIndexService embeddingIndexService;
 
     private MasterDataAdminService service;
 
@@ -65,6 +66,7 @@ class MasterDataAdminServiceTest {
                         quoteRepository,
                         policyService,
                         lookupService,
+                        embeddingIndexService,
                         fixedClock);
     }
 

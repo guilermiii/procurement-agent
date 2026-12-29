@@ -1,4 +1,4 @@
-import { api, getToken, newIdempotencyKey } from "./api.js";
+import { AGENT_CONVERSATION_STORAGE_KEY, api, getToken, newIdempotencyKey } from "./api.js";
 import {
   computeBudgetSegments,
   decodeJwtSession,
@@ -199,8 +199,6 @@ function buildOrderStepper(status, approvedBy = null) {
   ]);
 }
 
-const AGENT_CONVERSATION_STORAGE_KEY = "procurement_agent_conversation_id";
-
 const AGENT_EXAMPLE_CHIPS = [
   {
     label: "Estoque interno",
@@ -220,12 +218,26 @@ const AGENT_EXAMPLE_CHIPS = [
   },
 ];
 
+const STALE_PREVIEW_RULES = new Set([
+  "PREVIEW_PRICE_CHANGED",
+  "PREVIEW_SUPPLIER_CHANGED",
+  "PREVIEW_EXPENSE_TYPE_CHANGED",
+  "PREVIEW_DELIVERY_CHANGED",
+  "PREVIEW_STATUS_CHANGED",
+  "PREVIEW_APPROVER_CHANGED",
+]);
+
 let activeOrdersKeyHandler = null;
+let activeOrdersStreamAbort = null;
 
 export function cleanupOrdersListeners() {
   if (activeOrdersKeyHandler) {
     document.removeEventListener("keydown", activeOrdersKeyHandler);
     activeOrdersKeyHandler = null;
+  }
+  if (activeOrdersStreamAbort) {
+    activeOrdersStreamAbort();
+    activeOrdersStreamAbort = null;
   }
 }
 
@@ -360,22 +372,101 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     ]);
   }
 
-  // Tab 1: AI Assistant (Guided Chat UI - PROCU-33)
-  let activeConversationId = sessionStorage.getItem(AGENT_CONVERSATION_STORAGE_KEY) || null;
-  let agentSending = false;
-  let agentKey = newIdempotencyKey();
+  // Tab 1: AI Assistant (Guided Chat UI - PROCU-33 + Cross-session History & LGPD - PROCU-38)
+  const HISTORY_PAGE_SIZE = 20;
 
-  function setActiveConversationId(nextId) {
-    activeConversationId = nextId ? String(nextId).trim() : null;
-    if (activeConversationId) {
-      sessionStorage.setItem(AGENT_CONVERSATION_STORAGE_KEY, activeConversationId);
-    } else {
-      sessionStorage.removeItem(AGENT_CONVERSATION_STORAGE_KEY);
+  function conversationStorageKey() {
+    const sub = session?.sub ? String(session.sub).trim().toLowerCase() : "";
+    return sub ? `${AGENT_CONVERSATION_STORAGE_KEY}:${sub}` : null;
+  }
+
+  function readStoredConversationId() {
+    const key = conversationStorageKey();
+    if (!key) return null;
+    try {
+      return localStorage.getItem(key) || sessionStorage.getItem(key) || null;
+    } catch {
+      return sessionStorage.getItem(key) || null;
     }
+  }
+
+  function writeStoredConversationId(nextId) {
+    const key = conversationStorageKey();
+    if (!key) return;
+    if (nextId) {
+      sessionStorage.setItem(key, nextId);
+      try {
+        localStorage.setItem(key, nextId);
+      } catch {
+        // Ignore storage quota / privacy mode errors.
+      }
+    } else {
+      sessionStorage.removeItem(key);
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        // Ignore storage errors.
+      }
+    }
+  }
+
+  function isConversationExpired(conv) {
+    if (!conv) return false;
+    if (String(conv.status || "").toUpperCase() === "EXPIRED") {
+      return true;
+    }
+    if (conv.expiresAt) {
+      const expiresMs = Date.parse(conv.expiresAt);
+      if (Number.isFinite(expiresMs) && expiresMs <= Date.now()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function describeConversationStatus(conv) {
+    if (isConversationExpired(conv)) {
+      return { label: "Expirada", badgeClass: "badge badge-warn" };
+    }
+    const raw = String(conv?.status || "ACTIVE").toUpperCase();
+    if (raw === "COMPLETED") {
+      return { label: "Concluída", badgeClass: "badge badge-ok" };
+    }
+    return { label: "Ativa", badgeClass: "badge badge-neutral" };
+  }
+
+  function formatShortDate(val) {
+    if (!val) return "—";
+    const parsed = new Date(val);
+    if (Number.isNaN(parsed.getTime())) return String(val);
+    return parsed.toLocaleDateString("pt-BR");
+  }
+
+  let activeConversationId = readStoredConversationId();
+  let activeConversationMeta = null;
+  let agentSending = false;
+  let activeStreamController = null;
+  let conversationResetGeneration = 0;
+  let agentKey = newIdempotencyKey();
+  let historyItems = [];
+  let historyPage = 0;
+  let historyHasMore = false;
+  let historyLoading = false;
+  let historySeq = 0;
+  let openConversationSeq = 0;
+  let deletingConversation = false;
+
+  function setActiveConversationId(nextId, meta = null) {
+    activeConversationId = nextId ? String(nextId).trim() : null;
+    activeConversationMeta = activeConversationId ? meta : null;
+    writeStoredConversationId(activeConversationId);
     updateConversationBadge();
+    updateLgpdAndExpiryState();
+    renderHistoryList();
   }
 
   const agentConvBadge = el("span", { class: "badge badge-neutral mono", text: "Nova conversa" });
+  const agentConvStatusBadge = el("span", { class: "badge badge-neutral hidden" });
 
   function updateConversationBadge() {
     if (activeConversationId) {
@@ -384,7 +475,404 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       agentConvBadge.textContent = "Nova conversa";
     }
   }
-  updateConversationBadge();
+
+  const agentHistoryRefreshBtn = el("button", {
+    id: "agent-history-refresh-btn",
+    type: "button",
+    class: "btn btn-secondary btn-sm",
+    text: "Atualizar",
+    onclick: () => {
+      loadConversationsHistory({ reset: true, restoreActive: false });
+    },
+  });
+
+  const agentHistoryList = el("ul", {
+    id: "agent-history-list",
+    class: "agent-history-list",
+    role: "list",
+    "aria-label": "Conversas salvas",
+  });
+
+  const agentHistoryLoadMoreBtn = el("button", {
+    id: "agent-history-load-more-btn",
+    type: "button",
+    class: "btn btn-secondary btn-sm agent-history-load-more hidden",
+    text: "Carregar mais",
+    onclick: () => {
+      if (!historyLoading && historyHasMore) {
+        loadConversationsHistory({ reset: false, restoreActive: false });
+      }
+    },
+  });
+
+  const agentHistoryPanel = el(
+    "aside",
+    {
+      id: "agent-history-panel",
+      class: "agent-history-panel",
+      "aria-label": "Histórico de conversas",
+    },
+    [
+      el("div", { class: "agent-history-header" }, [
+        el("h3", { class: "agent-history-title", text: "Histórico" }),
+        agentHistoryRefreshBtn,
+      ]),
+      agentHistoryList,
+      agentHistoryLoadMoreBtn,
+    ],
+  );
+
+  const agentDeleteConvBtn = el("button", {
+    id: "agent-delete-conversation-btn",
+    type: "button",
+    class: "btn btn-secondary btn-sm hidden",
+    text: "Excluir conversa",
+    onclick: () => {
+      if (!activeConversationId) return;
+      agentDeleteConfirmBox.classList.remove("hidden");
+      agentDeleteConfirmBtn.focus();
+    },
+  });
+
+  const agentDeleteCancelBtn = el("button", {
+    id: "agent-delete-cancel-btn",
+    type: "button",
+    class: "btn btn-secondary btn-sm",
+    text: "Cancelar",
+    onclick: () => {
+      agentDeleteConfirmBox.classList.add("hidden");
+      agentDeleteConvBtn.focus();
+    },
+  });
+
+  const agentDeleteConfirmBtn = el("button", {
+    id: "agent-delete-confirm-btn",
+    type: "button",
+    class: "btn btn-danger btn-sm",
+    text: "Confirmar exclusão",
+    onclick: async () => {
+      await handleDeleteActiveConversation();
+    },
+  });
+
+  const agentDeleteConfirmBox = el(
+    "div",
+    {
+      id: "agent-delete-confirm",
+      class: "agent-delete-confirm hidden",
+      role: "alertdialog",
+      "aria-label": "Confirmar exclusão de conversa",
+      onkeydown: (e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          agentDeleteConfirmBox.classList.add("hidden");
+          agentDeleteConvBtn.focus();
+        }
+      },
+    },
+    [
+      el("p", {
+        class: "agent-delete-confirm-text",
+        text: "Excluir esta conversa permanentemente? Os registros fiscais de pedidos e auditoria (audit_logs) serão preservados para compliance.",
+      }),
+      el("div", { class: "agent-delete-confirm-actions" }, [agentDeleteConfirmBtn, agentDeleteCancelBtn]),
+    ],
+  );
+
+  const agentLgpdText = el("p", {
+    id: "agent-lgpd-retention-text",
+    class: "agent-lgpd-text",
+    text: "Política LGPD: conversas ficam disponíveis por até 30 dias (até a data de expiração) e podem ser excluídas voluntariamente a qualquer momento. Registros fiscais em audit_logs permanecem imutáveis.",
+  });
+
+  const agentExpiredHint = el("p", {
+    id: "agent-expired-hint",
+    class: "agent-expired-hint hidden",
+    text: "Esta conversa expirou e está em modo somente leitura (arquivada). Inicie uma nova conversa para enviar novas mensagens.",
+  });
+
+  const agentLgpdNotice = el(
+    "div",
+    { class: "agent-lgpd-notice", role: "note", "aria-label": "Política de retenção LGPD" },
+    [agentLgpdText, agentExpiredHint],
+  );
+
+  function updateLgpdAndExpiryState() {
+    const expired = isConversationExpired(activeConversationMeta);
+    if (activeConversationId) {
+      agentDeleteConvBtn.classList.remove("hidden");
+    } else {
+      agentDeleteConvBtn.classList.add("hidden");
+      agentDeleteConfirmBox.classList.add("hidden");
+    }
+
+    if (activeConversationMeta) {
+      const statusDesc = describeConversationStatus(activeConversationMeta);
+      agentConvStatusBadge.className = statusDesc.badgeClass;
+      agentConvStatusBadge.textContent = statusDesc.label;
+      agentConvStatusBadge.classList.remove("hidden");
+      const expiryLabel = formatShortDate(activeConversationMeta.expiresAt);
+      agentLgpdText.textContent = `Política LGPD: retenção até ${expiryLabel} (padrão 30 dias). Você pode excluir esta conversa voluntariamente; registros fiscais em audit_logs permanecem imutáveis.`;
+    } else {
+      agentConvStatusBadge.className = "badge badge-neutral hidden";
+      agentConvStatusBadge.textContent = "";
+      agentLgpdText.textContent =
+        "Política LGPD: conversas ficam disponíveis por até 30 dias (até a data de expiração) e podem ser excluídas voluntariamente a qualquer momento. Registros fiscais em audit_logs permanecem imutáveis.";
+    }
+
+    if (expired) {
+      agentExpiredHint.classList.remove("hidden");
+      agentTextarea.disabled = true;
+      agentSubmitBtn.disabled = true;
+      for (const btn of agentThread.querySelectorAll(".quick-reply-btn, .confirmation-preview-actions button")) {
+        btn.disabled = true;
+      }
+    } else {
+      agentExpiredHint.classList.add("hidden");
+      agentTextarea.disabled = false;
+      if (!agentSending) {
+        agentSubmitBtn.disabled = false;
+      }
+    }
+  }
+
+  function renderHistoryList(errorMessage = null) {
+    agentHistoryList.replaceChildren();
+    if (errorMessage) {
+      agentHistoryList.append(el("li", { class: "agent-history-empty", text: errorMessage }));
+      agentHistoryLoadMoreBtn.classList.add("hidden");
+      return;
+    }
+    if (!historyItems.length) {
+      agentHistoryList.append(
+        el("li", {
+          class: "agent-history-empty",
+          text: historyLoading ? "Carregando histórico..." : "Nenhuma conversa anterior encontrada.",
+        }),
+      );
+      agentHistoryLoadMoreBtn.classList.add("hidden");
+      return;
+    }
+
+    for (const item of historyItems) {
+      const isSelected = activeConversationId && item.conversationId === activeConversationId;
+      const statusDesc = describeConversationStatus(item);
+      const itemBtn = el(
+        "button",
+        {
+          type: "button",
+          class: isSelected ? "agent-history-item is-active" : "agent-history-item",
+          "aria-current": isSelected ? "true" : null,
+          "data-conversation-id": item.conversationId,
+          onclick: () => {
+            openConversation(item.conversationId);
+          },
+        },
+        [
+          el("div", { class: "agent-history-item-top" }, [
+            el("span", {
+              class: "mono agent-history-item-id",
+              text: `#${String(item.conversationId || "").slice(0, 8)}`,
+            }),
+            el("span", { class: statusDesc.badgeClass, text: statusDesc.label }),
+          ]),
+          el("div", { class: "agent-history-item-meta" }, [
+            el("span", { text: item.department || "TI" }),
+            el("span", { class: "tabular-nums", text: `Expira: ${formatShortDate(item.expiresAt)}` }),
+          ]),
+        ],
+      );
+      agentHistoryList.append(el("li", { class: "agent-history-list-row" }, [itemBtn]));
+    }
+
+    if (historyHasMore) {
+      agentHistoryLoadMoreBtn.classList.remove("hidden");
+      agentHistoryLoadMoreBtn.disabled = historyLoading;
+      agentHistoryLoadMoreBtn.textContent = historyLoading ? "Carregando..." : "Carregar mais";
+    } else {
+      agentHistoryLoadMoreBtn.classList.add("hidden");
+    }
+  }
+
+  function renderHistoricalMessages(detail) {
+    agentThread.replaceChildren();
+    resultBox.className = "card result-card hidden";
+    resultBox.replaceChildren();
+    const messages = Array.isArray(detail?.messages) ? detail.messages : [];
+    for (const msg of messages) {
+      const role = String(msg?.role || "").toUpperCase();
+      if (role === "USER") {
+        appendUserBubble(msg.content || "");
+      } else {
+        let parsedPayload = null;
+        if (typeof msg?.structuredPayload === "string" && msg.structuredPayload.trim()) {
+          try {
+            parsedPayload = JSON.parse(msg.structuredPayload);
+          } catch {
+            parsedPayload = null;
+          }
+        } else if (msg?.structuredPayload && typeof msg.structuredPayload === "object") {
+          parsedPayload = msg.structuredPayload;
+        }
+        appendAssistantBubble({
+          conversationId: detail.conversationId,
+          responseMode: msg.responseMode || parsedPayload?.responseMode || "TRANSACTION",
+          status: parsedPayload?.status || null,
+          ruleTriggered: parsedPayload?.ruleTriggered || null,
+          beneficiaryTeam: parsedPayload?.beneficiaryTeam || null,
+          justification: msg.content || parsedPayload?.justification || "Resposta recebida.",
+          catalogOptions: parsedPayload?.catalogOptions || null,
+          budgetSummaries: parsedPayload?.budgetSummaries || null,
+          orderSummaries: parsedPayload?.orderSummaries || null,
+          quickReplies: parsedPayload?.quickReplies || null,
+          catalogInclusion: parsedPayload?.catalogInclusion || null,
+          confirmationPreview: parsedPayload?.confirmationPreview || null,
+        });
+      }
+    }
+  }
+
+  async function openConversation(conversationId, { silentMissing = false } = {}) {
+    const cleanId = conversationId ? String(conversationId).trim() : "";
+    if (!cleanId) return;
+    const seq = ++openConversationSeq;
+    conversationResetGeneration += 1;
+    if (activeStreamController) {
+      activeStreamController.abort();
+    }
+    agentDeleteConfirmBox.classList.add("hidden");
+    try {
+      const detail = await api.getConversation(cleanId);
+      if (!isActive() || seq !== openConversationSeq) return;
+      const meta = {
+        conversationId: detail.conversationId,
+        department: detail.department,
+        status: detail.status,
+        expiresAt: detail.expiresAt,
+        createdAt: detail.createdAt,
+        updatedAt: detail.updatedAt,
+      };
+      setActiveConversationId(detail.conversationId, meta);
+      renderHistoricalMessages(detail);
+      updateLgpdAndExpiryState();
+      agentKey = newIdempotencyKey();
+    } catch (err) {
+      if (!isActive() || seq !== openConversationSeq) return;
+      if (err?.status === 404) {
+        if (activeConversationId === cleanId) {
+          setActiveConversationId(null, null);
+        }
+        historyItems = historyItems.filter((item) => item.conversationId !== cleanId);
+        renderHistoryList();
+        if (!silentMissing) {
+          notify("Conversa não encontrada ou já excluída.", "warn");
+        }
+        return;
+      }
+      if (!silentMissing) {
+        notify(`Falha ao abrir conversa: ${err.message}`, "error");
+      }
+    }
+  }
+
+  async function loadConversationsHistory({ reset = true, restoreActive = false } = {}) {
+    if (!getToken()) {
+      historyItems = [];
+      historyHasMore = false;
+      renderHistoryList("Conecte uma sessão para ver seu histórico.");
+      return;
+    }
+    const seq = ++historySeq;
+    const nextPage = reset ? 0 : historyPage + 1;
+    historyLoading = true;
+    if (reset && !historyItems.length) {
+      renderHistoryList();
+    }
+    try {
+      const rows = await api.listConversations({ limit: HISTORY_PAGE_SIZE, page: nextPage });
+      if (!isActive() || seq !== historySeq) return;
+      const pageRows = Array.isArray(rows) ? rows : [];
+      historyPage = nextPage;
+      historyHasMore = pageRows.length >= HISTORY_PAGE_SIZE;
+      if (reset) {
+        historyItems = pageRows;
+      } else {
+        const seen = new Set(historyItems.map((item) => item.conversationId));
+        for (const row of pageRows) {
+          if (row?.conversationId && !seen.has(row.conversationId)) {
+            historyItems.push(row);
+            seen.add(row.conversationId);
+          }
+        }
+      }
+      if (activeConversationId) {
+        const matchingMeta = historyItems.find((item) => item.conversationId === activeConversationId);
+        if (matchingMeta) {
+          activeConversationMeta = matchingMeta;
+          updateLgpdAndExpiryState();
+        }
+      }
+      historyLoading = false;
+      renderHistoryList();
+      if (restoreActive && activeConversationId) {
+        await openConversation(activeConversationId, { silentMissing: true });
+      }
+    } catch (err) {
+      if (!isActive() || seq !== historySeq) return;
+      historyLoading = false;
+      if (err?.status === 401) {
+        historyItems = [];
+        historyHasMore = false;
+        renderHistoryList("Conecte uma sessão para ver seu histórico.");
+        return;
+      }
+      if (!historyItems.length) {
+        renderHistoryList("Histórico temporariamente indisponível.");
+      } else {
+        renderHistoryList();
+      }
+    }
+  }
+
+  async function handleDeleteActiveConversation() {
+    if (!activeConversationId || deletingConversation) return;
+    const targetId = activeConversationId;
+    deletingConversation = true;
+    agentDeleteConfirmBtn.disabled = true;
+    agentDeleteCancelBtn.disabled = true;
+    try {
+      await api.deleteConversation(targetId);
+      if (!isActive()) return;
+      historyItems = historyItems.filter((item) => item.conversationId !== targetId);
+      agentDeleteConfirmBox.classList.add("hidden");
+      if (activeConversationId === targetId) {
+        conversationResetGeneration += 1;
+        if (activeStreamController) {
+          activeStreamController.abort();
+        }
+        setActiveConversationId(null, null);
+        agentThread.replaceChildren();
+        resultBox.className = "card result-card hidden";
+        resultBox.replaceChildren();
+        agentTextarea.value = "";
+        agentKey = newIdempotencyKey();
+      } else {
+        renderHistoryList();
+      }
+      if (historyHasMore && historyItems.length < HISTORY_PAGE_SIZE) {
+        loadConversationsHistory({ reset: true, restoreActive: false });
+      }
+      notify("Conversa excluída. Registros fiscais em auditoria foram preservados.", "info");
+    } catch (err) {
+      if (!isActive()) return;
+      agentDeleteConfirmBox.classList.add("hidden");
+      notify(err.message || "Falha ao excluir conversa.", "error", { ruleTriggered: err.ruleTriggered });
+    } finally {
+      deletingConversation = false;
+      agentDeleteConfirmBtn.disabled = false;
+      agentDeleteCancelBtn.disabled = false;
+    }
+  }
 
   const agentThread = el("div", {
     id: "agent-chat-thread",
@@ -397,10 +885,15 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
   const agentNewConvBtn = el("button", {
     id: "agent-new-conversation-btn",
     type: "button",
-    class: "btn btn-secondary",
+    class: "btn btn-secondary btn-sm",
     text: "Nova conversa",
     onclick: () => {
-      setActiveConversationId(null);
+      conversationResetGeneration += 1;
+      openConversationSeq += 1;
+      if (activeStreamController) {
+        activeStreamController.abort();
+      }
+      setActiveConversationId(null, null);
       agentThread.replaceChildren();
       resultBox.className = "card result-card hidden";
       resultBox.replaceChildren();
@@ -411,8 +904,12 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
   });
 
   const agentChatHeader = el("div", { class: "agent-chat-header" }, [
-    el("div", { class: "agent-chat-meta" }, [el("span", { text: "Sessão de conversa:" }), agentConvBadge]),
-    agentNewConvBtn,
+    el("div", { class: "agent-chat-meta" }, [
+      el("span", { text: "Sessão de conversa:" }),
+      agentConvBadge,
+      agentConvStatusBadge,
+    ]),
+    el("div", { class: "agent-chat-header-actions" }, [agentDeleteConvBtn, agentNewConvBtn]),
   ]);
 
   const agentTextarea = el("textarea", {
@@ -445,18 +942,39 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     text: "Enviar ao agente IA",
   });
 
-  const agentForm = el("form", { id: "agent-order-form" }, [
-    sessionIdentityNote(session),
-    buildReadOnlyIdentityRow("agent"),
-    agentChatHeader,
-    agentThread,
+  const agentCancelBtn = el("button", {
+    id: "agent-cancel-stream-btn",
+    type: "button",
+    class: "btn btn-secondary hidden",
+    text: "Cancelar",
+    onclick: () => {
+      if (activeStreamController) {
+        activeStreamController.abort();
+      }
+    },
+  });
+
+  updateConversationBadge();
+  updateLgpdAndExpiryState();
+
+  const agentForm = el("form", { id: "agent-order-form", class: "agent-composer-form" }, [
     exampleChips,
     el("div", { class: "field" }, [
       el("label", { for: "agent-message", text: "Descreva sua solicitação em linguagem natural" }),
       agentTextarea,
     ]),
-    agentSubmitBtn,
+    el("div", { class: "agent-form-actions" }, [agentSubmitBtn, agentCancelBtn]),
   ]);
+
+  const agentChatMain = el("div", { class: "agent-chat-main" }, [
+    agentChatHeader,
+    agentDeleteConfirmBox,
+    agentLgpdNotice,
+    agentThread,
+    agentForm,
+  ]);
+
+  const agentWorkspace = el("div", { class: "agent-workspace" }, [agentHistoryPanel, agentChatMain]);
 
   function scrollThreadToBottom() {
     agentThread.scrollTop = agentThread.scrollHeight;
@@ -637,7 +1155,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       maxlength: 1000,
       placeholder: "Justifique a necessidade técnica/negócio...",
     });
-    const feedbackHost = el("div", { class: "inclusion-feedback" });
+    const feedbackHost = el("div", { class: "inclusion-feedback", role: "alert" });
     const submitBtn = el("button", {
       type: "submit",
       class: "btn btn-primary btn-sm",
@@ -739,7 +1257,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     }
 
     const pendingConfirmKey = newIdempotencyKey();
-    const feedbackHost = el("div", { class: "confirmation-preview-feedback" });
+    const feedbackHost = el("div", { class: "confirmation-preview-feedback", role: "alert" });
     const confirmBtn = el("button", {
       type: "button",
       class: "btn btn-primary btn-sm",
@@ -799,6 +1317,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
 
     confirmBtn.addEventListener("click", async () => {
       if (confirmBtn.disabled) return;
+      const confirmGeneration = conversationResetGeneration;
       confirmBtn.disabled = true;
       adjustBtn.disabled = true;
       confirmBtn.textContent = "Confirmando...";
@@ -815,12 +1334,17 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
             expectedTotalAmount: preview.totalAmount,
             beneficiaryTeam: preview.beneficiaryTeam || resp.beneficiaryTeam || null,
             justification: preview.justification || null,
+            expectedExpenseType: preview.expenseType ?? null,
+            expectedApproverRole: preview.expectedApproverRole ?? null,
+            expectedPredictedStatus: preview.predictedStatus ?? null,
+            expectedDeliveryDays: preview.deliveryDays ?? null,
           },
           pendingConfirmKey,
         );
-        if (!isActive()) return;
+        if (!isActive() || confirmGeneration !== conversationResetGeneration) return;
         if (confirmed.conversationId) {
-          setActiveConversationId(confirmed.conversationId);
+          const nextMeta = confirmed.conversationId === activeConversationId ? activeConversationMeta : null;
+          setActiveConversationId(confirmed.conversationId, nextMeta);
         }
         card.replaceChildren(
           el("div", { class: "chat-struct-card-header" }, [
@@ -854,10 +1378,8 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
         });
         await loadOrdersTable({ isPostSubmitReload: true });
       } catch (err) {
-        if (!isActive()) return;
-        const isStalePreview =
-          err?.status === 409 &&
-          (err?.ruleTriggered === "PREVIEW_PRICE_CHANGED" || err?.ruleTriggered === "PREVIEW_SUPPLIER_CHANGED");
+        if (!isActive() || confirmGeneration !== conversationResetGeneration) return;
+        const isStalePreview = err?.status === 409 && STALE_PREVIEW_RULES.has(err?.ruleTriggered);
         adjustBtn.disabled = false;
         if (isStalePreview) {
           confirmBtn.disabled = true;
@@ -949,16 +1471,85 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     scrollThreadToBottom();
   }
 
+  function createProgressBubble() {
+    const currentLabel = el("p", { class: "chat-bubble-text", text: "Iniciando processamento..." });
+    const stepList = el("ul", { class: "agent-step-list", "aria-label": "Etapas executadas" });
+    const stepRows = new Map();
+    const bubble = el(
+      "div",
+      {
+        class: "chat-bubble chat-bubble--progress",
+        role: "status",
+        "aria-live": "polite",
+        "aria-label": "Progresso da execução do agente",
+      },
+      [
+        el("div", { class: "chat-bubble-meta" }, [
+          el("span", { class: "agent-step-dot", "aria-hidden": "true" }),
+          el("strong", { text: "Processando solicitação..." }),
+        ]),
+        currentLabel,
+        stepList,
+      ],
+    );
+    agentThread.append(bubble);
+    scrollThreadToBottom();
+
+    return {
+      updateStep(stepEvent) {
+        const key = String(stepEvent?.step || stepEvent?.label || "").trim();
+        const label = String(stepEvent?.label || key || "Processando etapa...");
+        const status = String(stepEvent?.status || "IN_PROGRESS").toUpperCase();
+        const isDone = status === "COMPLETED" || status === "DONE";
+        currentLabel.textContent = label;
+
+        if (!key) {
+          scrollThreadToBottom();
+          return;
+        }
+        let row = stepRows.get(key);
+        if (!row) {
+          row = el("li", { class: "agent-step-item", text: label });
+          stepRows.set(key, row);
+          stepList.append(row);
+        } else {
+          row.textContent = label;
+        }
+        row.className = isDone ? "agent-step-item agent-step-item--done" : "agent-step-item agent-step-item--active";
+        scrollThreadToBottom();
+      },
+      remove() {
+        bubble.remove();
+      },
+    };
+  }
+
+  function appendInfoBubble(title, message) {
+    const bubble = el("div", { class: "chat-bubble chat-bubble--info", role: "status" }, [
+      el("div", { class: "chat-bubble-meta" }, [el("strong", { text: title })]),
+      el("p", { class: "chat-bubble-text", text: message }),
+    ]);
+    agentThread.append(bubble);
+    scrollThreadToBottom();
+  }
+
   async function submitAgentTurn(messageText, idempotencyKey) {
     const cleanMessage = String(messageText || "").trim();
     if (!cleanMessage || agentSending) return;
 
     agentSending = true;
+    const streamController = new AbortController();
+    activeStreamController = streamController;
+    const abortStream = () => streamController.abort();
+    activeOrdersStreamAbort = abortStream;
+    const turnGeneration = conversationResetGeneration;
     const originalText = agentSubmitBtn.textContent;
     agentSubmitBtn.disabled = true;
     agentSubmitBtn.textContent = "Enviando...";
+    agentCancelBtn.classList.remove("hidden");
     disablePreviousQuickReplies();
     appendUserBubble(cleanMessage);
+    const progress = createProgressBubble();
 
     try {
       const payload = {
@@ -970,11 +1561,21 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
         payload.conversationId = activeConversationId;
       }
 
-      const resp = await api.createAgentOrder(payload, idempotencyKey);
-      if (!isActive()) return;
+      const resp = await api.streamAgentOrder(payload, {
+        idempotencyKey,
+        signal: streamController.signal,
+        onStep: (stepEvent) => {
+          if (!isActive() || turnGeneration !== conversationResetGeneration) return;
+          progress.updateStep(stepEvent);
+        },
+      });
+      progress.remove();
+      if (!isActive() || turnGeneration !== conversationResetGeneration) return;
 
       if (resp.conversationId) {
-        setActiveConversationId(resp.conversationId);
+        const nextMeta = resp.conversationId === activeConversationId ? activeConversationMeta : null;
+        setActiveConversationId(resp.conversationId, nextMeta);
+        loadConversationsHistory({ reset: true, restoreActive: false });
       }
 
       appendAssistantBubble(resp);
@@ -1028,15 +1629,28 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
         await loadOrdersTable({ isPostSubmitReload: true });
       }
     } catch (err) {
-      if (isActive()) {
-        const isResettable = err.status === 404 || err.ruleTriggered === "CONVERSATION_EXPIRED";
-        notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
-        appendErrorBubble(err.message, err.ruleTriggered, isResettable);
+      progress.remove();
+      if (isActive() && turnGeneration === conversationResetGeneration) {
+        if (err?.code === "USER_ABORT") {
+          notify("Solicitação cancelada.", "info");
+          appendInfoBubble("Solicitação cancelada", "A execução em andamento foi cancelada pelo usuário.");
+        } else {
+          const isResettable = err.status === 404 || err.ruleTriggered === "CONVERSATION_EXPIRED";
+          notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
+          appendErrorBubble(err.message, err.ruleTriggered, isResettable);
+        }
       }
     } finally {
-      agentSending = false;
-      agentSubmitBtn.disabled = false;
-      agentSubmitBtn.textContent = originalText;
+      if (activeOrdersStreamAbort === abortStream) {
+        activeOrdersStreamAbort = null;
+      }
+      if (activeStreamController === streamController) {
+        activeStreamController = null;
+        agentSending = false;
+        agentCancelBtn.classList.add("hidden");
+        agentSubmitBtn.disabled = isConversationExpired(activeConversationMeta);
+        agentSubmitBtn.textContent = originalText;
+      }
     }
   }
 
@@ -1346,7 +1960,11 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     tabindex: "-1",
     text: "Pedido Estruturado",
   });
-  const panelAgent = el("div", { id: "panel-agent", role: "tabpanel", "aria-labelledby": "tab-agent" }, [agentForm]);
+  const panelAgent = el("div", { id: "panel-agent", role: "tabpanel", "aria-labelledby": "tab-agent" }, [
+    sessionIdentityNote(session),
+    buildReadOnlyIdentityRow("agent"),
+    agentWorkspace,
+  ]);
   const panelStructured = el(
     "div",
     { id: "panel-structured", role: "tabpanel", "aria-labelledby": "tab-structured", hidden: "" },
@@ -1785,7 +2403,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
   }
 
   root.append(intakeCard, resultBox, listContainer, drawer);
-  await Promise.all([loadOrdersTable(), loadLookups()]);
+  await Promise.all([loadOrdersTable(), loadLookups(), loadConversationsHistory({ reset: true, restoreActive: true })]);
 }
 
 const REJECTION_QUICK_CHIPS = ["Fora do orçamento", "Usar alternativa homologada", "Falta justificativa"];
@@ -2903,6 +3521,7 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
   const bodyHost = el("div", {});
   const inclusionQueueHost = el("div", { id: "catalog-inclusion-queue-host" });
   let inclusionRequests = [];
+  let inclusionQueueError = null;
   wrapper.append(pageHeader, roleHint, topFormsHost, bodyHost, inclusionQueueHost);
   root.append(wrapper);
 
@@ -3536,6 +4155,20 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
       }),
     ]);
 
+    if (inclusionQueueError) {
+      inclusionQueueHost.replaceChildren(
+        el("section", { class: "card inclusion-queue-section" }, [
+          header,
+          el("div", {
+            class: "callout callout--danger",
+            role: "alert",
+            text: `Erro ao carregar solicitações de inclusão: ${inclusionQueueError.message || "erro inesperado."}`,
+          }),
+        ]),
+      );
+      return;
+    }
+
     if (!Array.isArray(inclusionRequests) || inclusionRequests.length === 0) {
       inclusionQueueHost.replaceChildren(
         el("section", { class: "card inclusion-queue-section" }, [
@@ -3697,15 +4330,24 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
     const seq = ++listSeq;
     bodyHost.replaceChildren(skeletonLoader());
     try {
-      const [supList, catList, reqList] = await Promise.all([
+      const [supList, catList, reqResult] = await Promise.all([
         api.listSuppliers(),
         api.listCatalog(),
-        api.listCatalogInclusionRequests().catch(() => []),
+        api.listCatalogInclusionRequests().then(
+          (data) => ({ ok: true, data }),
+          (err) => ({ ok: false, err }),
+        ),
       ]);
       if (!isActive() || seq !== listSeq) return;
       suppliers = Array.isArray(supList) ? supList : [];
       catalogItems = Array.isArray(catList) ? catList : [];
-      inclusionRequests = Array.isArray(reqList) ? reqList : [];
+      if (reqResult.ok) {
+        inclusionRequests = Array.isArray(reqResult.data) ? reqResult.data : [];
+        inclusionQueueError = null;
+      } else {
+        inclusionRequests = [];
+        inclusionQueueError = reqResult.err?.status === 401 ? null : reqResult.err;
+      }
       renderInclusionQueue();
       if (!preserveSelection || !suppliers.some((s) => s.id === selectedId)) {
         selectedId = suppliers[0]?.id ?? null;

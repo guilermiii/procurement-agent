@@ -17,7 +17,6 @@ import com.portfolio.procurement.model.Budget;
 import com.portfolio.procurement.model.CatalogItem;
 import com.portfolio.procurement.model.DataClassification;
 import com.portfolio.procurement.model.ExpenseType;
-import com.portfolio.procurement.model.InternalInventory;
 import com.portfolio.procurement.model.InventoryType;
 import com.portfolio.procurement.model.ItemCategory;
 import com.portfolio.procurement.model.OrderStatus;
@@ -191,16 +190,6 @@ class ProcurementToolsTest {
         when(catalogItemRepository.findByCapabilityKeyAndSanctionedTrueOrderByItemNameAsc(
                         "project_management"))
                 .thenReturn(List.of(alt));
-        when(inventoryRepository.findByCapabilityKeyAndInventoryTypeAndAvailableQuantityGreaterThan(
-                        "project_management", InventoryType.SAAS_LICENSE_POOL, 0))
-                .thenReturn(
-                        List.of(
-                                new InternalInventory(
-                                        2L,
-                                        "project_management",
-                                        InventoryType.SAAS_LICENSE_POOL,
-                                        5,
-                                        "POOL-1")));
 
         TurnContextCollector collector = new TurnContextCollector();
         ToolContext ctx = new ToolContext(Map.of(ProcurementTools.CTX_TURN_COLLECTOR, collector));
@@ -210,8 +199,8 @@ class ProcurementToolsTest {
         assertThat(summary.found()).isTrue();
         assertThat(summary.sanctioned()).isFalse();
         assertThat(summary.sanctionedAlternatives()).containsExactly("jira software");
-        assertThat(summary.totalAvailableInternalQuantity()).isEqualTo(5);
-        assertThat(summary.sourceReferences()).containsExactly("POOL-1");
+        assertThat(summary.totalAvailableInternalQuantity()).isZero();
+        assertThat(summary.sourceReferences()).isEmpty();
     }
 
     @Test
@@ -337,6 +326,26 @@ class ProcurementToolsTest {
         assertThat(miss.similarSoftwareItems()).containsExactly(jira);
         assertThat(collector.catalogOptions()).containsExactly(monitor);
         assertThat(collector.isUncatalogedItemNotFound()).isTrue();
+
+        // Calling checkInternalInventoryAndCatalog for a similar alternative populates
+        // catalogOptions without clearing uncatalogedItemNotFound.
+        CatalogItem jiraEntity =
+                new CatalogItem(
+                        "Jira",
+                        ItemCategory.SAAS,
+                        "project_tracking",
+                        BillingCycle.ANNUAL,
+                        DataClassification.CONFIDENTIAL,
+                        true);
+        when(catalogItemRepository.findByNormalizedItemName("Jira"))
+                .thenReturn(Optional.of(jiraEntity));
+        procurementTools.checkInternalInventoryAndCatalog("Jira", ctx);
+        assertThat(collector.isUncatalogedItemNotFound()).isTrue();
+
+        // A subsequent successful searchCatalog call clears uncatalogedItemNotFound.
+        var secondHit = procurementTools.searchCatalog("monitores", 10, ctx);
+        assertThat(secondHit.found()).isTrue();
+        assertThat(collector.isUncatalogedItemNotFound()).isFalse();
     }
 
     @Test
@@ -656,6 +665,43 @@ class ProcurementToolsTest {
     }
 
     @Test
+    void shouldNotAutoSelectPurelyVectorMatchInInventoryOrQuoteTools() {
+        CatalogLookupResponse monitor27 =
+                new CatalogLookupResponse(
+                        11L,
+                        "monitor 27 polegadas",
+                        ItemCategory.HARDWARE,
+                        "hardware_monitor",
+                        BillingCycle.ONE_TIME,
+                        DataClassification.INTERNAL,
+                        true,
+                        new BigDecimal("1800.00"),
+                        ExpenseType.CAPEX,
+                        0,
+                        3);
+
+        when(catalogItemRepository.findByNormalizedItemName("tela grande para edicao"))
+                .thenReturn(Optional.empty());
+        when(quoteRepository.findActiveQuotesByItemName(
+                        "tela grande para edicao", SupplierStatus.ACTIVE))
+                .thenReturn(List.of());
+        when(catalogLookupService.searchCatalogScored("tela grande para edicao", 5))
+                .thenReturn(
+                        List.of(
+                                new CatalogLookupService.ScoredCatalogMatch(
+                                        monitor27, CatalogLookupService.MAX_VECTOR_ONLY_SCORE)));
+
+        var invResult =
+                procurementTools.checkInternalInventoryAndCatalog(
+                        "tela grande para edicao", new ToolContext(Map.of()));
+        assertThat(invResult.found()).isFalse();
+        assertThat(invResult.suggestedItems()).containsExactly(monitor27);
+
+        var quotes = procurementTools.listQuotesForItem("tela grande para edicao");
+        assertThat(quotes).isEmpty();
+    }
+
+    @Test
     void shouldFailClosedInSubmitPurchaseOrderWhenResponseModeIsQuery() {
         ToolContext queryCtx =
                 new ToolContext(
@@ -680,5 +726,121 @@ class ProcurementToolsTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("QUERY");
         verifyNoInteractions(orderService);
+    }
+
+    @Test
+    void shouldRecordAllowlistedPolicyRejectionAndExcludeToolFromReadOnlyCallbacks() {
+        TurnContextCollector collector = new TurnContextCollector();
+        ToolContext txCtx =
+                new ToolContext(
+                        Map.of(
+                                ProcurementTools.CTX_RESPONSE_MODE,
+                                AgentResponseMode.TRANSACTION,
+                                ProcurementTools.CTX_TURN_COLLECTOR,
+                                collector));
+
+        ProcurementTools.PolicyRejectionSignal signal =
+                procurementTools.reportPolicyRejection(
+                        "policy_split_order_attempt",
+                        "Tentativa de fracionamento bloqueada.\r\n",
+                        txCtx);
+
+        assertThat(signal.ruleCode()).isEqualTo("POLICY_SPLIT_ORDER_ATTEMPT");
+        assertThat(signal.reason()).isEqualTo("Tentativa de fracionamento bloqueada.");
+        assertThat(collector.policyRejection()).isEqualTo(signal);
+
+        List<String> readOnlyToolNames =
+                java.util.Arrays.stream(procurementTools.readOnlyToolCallbacks())
+                        .map(cb -> cb.getToolDefinition().name())
+                        .toList();
+        assertThat(readOnlyToolNames)
+                .doesNotContain("submitPurchaseOrder", "reportPolicyRejection");
+    }
+
+    @Test
+    void shouldRejectDisallowedOrUnknownPolicyRejectionCodesAndQueryMode() {
+        TurnContextCollector collector = new TurnContextCollector();
+        ToolContext txCtx =
+                new ToolContext(
+                        Map.of(
+                                ProcurementTools.CTX_RESPONSE_MODE,
+                                AgentResponseMode.TRANSACTION,
+                                ProcurementTools.CTX_TURN_COLLECTOR,
+                                collector));
+        ToolContext queryCtx =
+                new ToolContext(
+                        Map.of(
+                                ProcurementTools.CTX_RESPONSE_MODE,
+                                AgentResponseMode.QUERY,
+                                ProcurementTools.CTX_TURN_COLLECTOR,
+                                collector));
+
+        for (String disallowed :
+                List.of("APPROVED", "PENDING_APPROVAL", "AUTO_APPROVAL_UP_TO_500", "CUSTOM_FAKE")) {
+            assertThatThrownBy(
+                            () ->
+                                    procurementTools.reportPolicyRejection(
+                                            disallowed, "tentativa", txCtx))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThat(collector.policyRejection()).isNull();
+
+        assertThatThrownBy(
+                        () ->
+                                procurementTools.reportPolicyRejection(
+                                        "POLICY_SPLIT_ORDER_ATTEMPT", "motivo", queryCtx))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("TRANSACTION");
+        assertThat(collector.policyRejection()).isNull();
+
+        ToolContext missingModeCtx =
+                new ToolContext(Map.of(ProcurementTools.CTX_TURN_COLLECTOR, collector));
+        assertThatThrownBy(
+                        () ->
+                                procurementTools.reportPolicyRejection(
+                                        "POLICY_SPLIT_ORDER_ATTEMPT", "motivo", missingModeCtx))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("TRANSACTION");
+        assertThat(collector.policyRejection()).isNull();
+
+        String dirtyFakeCode = "BAD\r\nCODE\u0000" + "X".repeat(120);
+        assertThatThrownBy(
+                        () ->
+                                procurementTools.reportPolicyRejection(
+                                        dirtyFakeCode, "motivo", txCtx))
+                .isInstanceOf(IllegalArgumentException.class)
+                .satisfies(
+                        ex -> {
+                            assertThat(ex.getMessage()).doesNotContain("\r", "\n", "\u0000");
+                            assertThat(ex.getMessage().length()).isLessThan(130);
+                        });
+        assertThat(collector.policyRejection()).isNull();
+    }
+
+    @Test
+    void shouldSanitizeControlCharsAndTruncatePolicyRejectionReasonInToolAndCollector() {
+        TurnContextCollector collector = new TurnContextCollector();
+        ToolContext txCtx =
+                new ToolContext(
+                        Map.of(
+                                ProcurementTools.CTX_RESPONSE_MODE,
+                                AgentResponseMode.TRANSACTION,
+                                ProcurementTools.CTX_TURN_COLLECTOR,
+                                collector));
+
+        String rawReason = "Bloqueado\u0000\r\n\t" + "A".repeat(600);
+        ProcurementTools.PolicyRejectionSignal signal =
+                procurementTools.reportPolicyRejection("SUPPLIER_BLOCKED", rawReason, txCtx);
+
+        assertThat(signal.reason())
+                .doesNotContain("\u0000", "\r", "\n", "\t")
+                .hasSize(ProcurementTools.MAX_REJECTION_REASON_LENGTH);
+        assertThat(collector.policyRejection()).isEqualTo(signal);
+
+        TurnContextCollector directCollector = new TurnContextCollector();
+        directCollector.recordPolicyRejection("SUPPLIER_BLOCKED", rawReason);
+        assertThat(directCollector.policyRejection().reason())
+                .doesNotContain("\u0000", "\r", "\n", "\t")
+                .hasSize(ProcurementTools.MAX_REJECTION_REASON_LENGTH);
     }
 }

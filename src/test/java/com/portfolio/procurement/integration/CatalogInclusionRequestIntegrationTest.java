@@ -78,6 +78,18 @@ class CatalogInclusionRequestIntegrationTest extends AbstractPostgresIntegration
                         .getContentAsString();
         long requestId = objectMapper.readTree(createBody).get("id").asLong();
 
+        // Duplicate PENDING_TRIAGE request for same item (case/whitespace-insensitive) returns 409
+        mockMvc.perform(
+                        post("/api/catalog/inclusion-requests")
+                                .header("Authorization", otherEmployeeBearer)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        "{\"itemName\":\"  "
+                                                + uniqueItem.toUpperCase(java.util.Locale.ROOT)
+                                                + "  \",\"estimatedQuantity\":2,\"justification\":\"Duplicata\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.ruleTriggered").value("CATALOG_INCLUSION_ALREADY_PENDING"));
+
         // User isolation: other employee does NOT see alice's request
         mockMvc.perform(
                         get("/api/catalog/inclusion-requests")
@@ -183,6 +195,18 @@ class CatalogInclusionRequestIntegrationTest extends AbstractPostgresIntegration
                 .andExpect(jsonPath("$.status").value("REJECTED"))
                 .andExpect(jsonPath("$.decidedBy").value("admin_user"))
                 .andExpect(jsonPath("$.createdCatalogItemId").doesNotExist());
+
+        // After REJECTED, a new PENDING_TRIAGE request for the same item is allowed
+        mockMvc.perform(
+                        post("/api/catalog/inclusion-requests")
+                                .header("Authorization", employeeBearer)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        "{\"itemName\":\""
+                                                + rejectedItem
+                                                + "\",\"estimatedQuantity\":1,\"justification\":\"Nova tentativa\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("PENDING_TRIAGE"));
 
         // Audit logs contain requested, approved and rejected events
         mockMvc.perform(get("/api/audit").header("Authorization", directorBearer))

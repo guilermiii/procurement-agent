@@ -17,7 +17,7 @@ public interface AgentConversationRepository extends JpaRepository<AgentConversa
     @Query(
             "SELECT c FROM AgentConversation c "
                     + "WHERE LOWER(TRIM(c.ownerSub)) = LOWER(TRIM(:ownerSub)) "
-                    + "ORDER BY c.updatedAt DESC")
+                    + "ORDER BY c.updatedAt DESC, c.id DESC")
     List<AgentConversation> findByOwnerSubNormalizedOrderByUpdatedAtDesc(
             @Param("ownerSub") String ownerSub, Pageable pageable);
 
@@ -53,13 +53,8 @@ public interface AgentConversationRepository extends JpaRepository<AgentConversa
                     """
                     SELECT c.* FROM agent_conversations c
                     WHERE c.status = 'EXPIRED'
-                      AND c.expires_at <= :purgeCutoff
-                      AND NOT EXISTS (
-                          SELECT 1 FROM agent_messages m
-                          INNER JOIN idempotency_keys ik ON ik.idempotency_key = m.idempotency_key
-                          WHERE m.conversation_id = c.id
-                      )
-                    ORDER BY c.expires_at ASC
+                      AND c.updated_at <= :purgeCutoff
+                    ORDER BY c.updated_at ASC, c.id ASC
                     LIMIT :limit
                     FOR UPDATE SKIP LOCKED
                     """,

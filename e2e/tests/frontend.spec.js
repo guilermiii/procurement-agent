@@ -540,8 +540,8 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await agentForm.locator('textarea[name="message"]').fill("Quero comprar Trello gratuito para o time");
     await agentForm.locator('button[type="submit"]').click();
 
-    expect(capturedKey).toBeTruthy();
     await expect(page.locator("#banner")).toHaveClass(/error/);
+    expect(capturedKey).toBeTruthy();
     const resultCard = page.locator(".result-card");
     await expect(resultCard).toBeVisible();
     await expect(resultCard).toContainText("Shadow IT");
@@ -1747,6 +1747,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await page.fill("#agent-message", "Nova consulta");
     await page.click('#agent-order-form button[type="submit"]');
     await expect(page.locator("#agent-chat-thread")).toContainText("Nova consulta");
+    await expect(page.locator("#agent-chat-thread")).toContainText("Primeira resposta.");
 
     expect(sentConvIds).toEqual([null, null]);
   });
@@ -2171,5 +2172,1067 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await page.click('.confirmation-preview-card button:has-text("Confirmar envio")');
     await expect(page.locator(".confirmation-preview-card").last()).toContainText("Pedido #901 confirmado");
     expect(confirmCalls).toBe(2);
+  });
+
+  test("25. PROCU-41: Streams progressive steps via fetch SSE with Bearer & Idempotency-Key and removes progress bubble on result", async ({
+    page,
+  }) => {
+    await page.route("**/api/orders", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.addInitScript(() => {
+      const originalFetch = window.fetch.bind(window);
+      window.__streamHeaders = null;
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input?.url || "";
+        if (url.endsWith("/api/agent/orders/stream")) {
+          const headersObj = {};
+          const h = new Headers(init?.headers || {});
+          h.forEach((v, k) => {
+            headersObj[k.toLowerCase()] = v;
+          });
+          window.__streamHeaders = headersObj;
+          const encoder = new TextEncoder();
+          const stream = new ReadableStream({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode(
+                  'event: step\ndata: {"step":"CLASSIFYING_INTENT","label":"Classificando intenção...","status":"IN_PROGRESS"}\n\n',
+                ),
+              );
+              setTimeout(() => {
+                controller.enqueue(
+                  encoder.encode(
+                    'event: step\ndata: {"step":"SEARCHING_CATALOG","label":"Consultando catálogo...","status":"COMPLETED"}\n\n',
+                  ),
+                );
+              }, 80);
+              setTimeout(() => {
+                const payload = {
+                  conversationId: "conv-stream-1",
+                  responseMode: "QUERY",
+                  purchaseOrderId: null,
+                  status: null,
+                  expenseType: null,
+                  requiredApproverRole: null,
+                  totalAmount: null,
+                  ruleTriggered: null,
+                  justification: "Encontrei 2 monitores disponíveis no catálogo.",
+                  quickReplies: [],
+                  catalogOptions: [],
+                  orderSummaries: [],
+                  budgetSummaries: [],
+                  promptTokens: 0,
+                  completionTokens: 0,
+                  estimatedCostUsd: 0,
+                };
+                controller.enqueue(encoder.encode(`event: result\ndata: ${JSON.stringify(payload)}\n\n`));
+                controller.close();
+              }, 220);
+            },
+          });
+          return new Response(stream, {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream;charset=UTF-8" },
+          });
+        }
+        return originalFetch(input, init);
+      };
+    });
+
+    await page.goto("/#new-order");
+    await connectSession(page, SAMPLE_JWT);
+    await page.click('button:has-text("Assistente IA")');
+    await page.fill("#agent-message", "Quais monitores temos?");
+    await page.click('#panel-agent button[type="submit"]');
+
+    const progress = page.locator(".chat-bubble--progress");
+    await expect(progress).toHaveAttribute("aria-live", "polite");
+    await expect(progress).toContainText("Classificando intenção...");
+    await expect(progress).toContainText("Consultando catálogo...");
+
+    await expect(page.locator(".chat-bubble--assistant").last()).toContainText(
+      "Encontrei 2 monitores disponíveis no catálogo.",
+    );
+    await expect(page.locator(".chat-bubble--progress")).toHaveCount(0);
+
+    const headers = await page.evaluate(() => window.__streamHeaders);
+    expect(headers.authorization).toBe(`Bearer ${SAMPLE_JWT}`);
+    expect(headers["idempotency-key"]).toBeTruthy();
+    expect(headers.accept).toBe("text/event-stream");
+  });
+
+  test("26. PROCU-41: Gracefully falls back to POST /api/agent/orders when stream endpoint returns 501", async ({
+    page,
+  }) => {
+    await page.route("**/api/orders", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    let syncCalled = false;
+    await page.route("**/api/agent/orders/stream", (route) => {
+      route.fulfill({ status: 501, contentType: "application/json", body: "{}" });
+    });
+    await page.route("**/api/agent/orders", (route) => {
+      syncCalled = true;
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          conversationId: "conv-fallback-1",
+          responseMode: "QUERY",
+          purchaseOrderId: null,
+          status: null,
+          expenseType: null,
+          requiredApproverRole: null,
+          totalAmount: null,
+          ruleTriggered: null,
+          justification: "Resposta via fallback síncrono.",
+          quickReplies: [],
+          catalogOptions: [],
+          orderSummaries: [],
+          budgetSummaries: [],
+          promptTokens: 0,
+          completionTokens: 0,
+          estimatedCostUsd: 0,
+        }),
+      });
+    });
+
+    await page.goto("/#new-order");
+    await connectSession(page, SAMPLE_JWT);
+    await page.click('button:has-text("Assistente IA")');
+    await page.fill("#agent-message", "Consultar saldo");
+    await page.click('#panel-agent button[type="submit"]');
+
+    await expect(page.locator(".chat-bubble--assistant").last()).toContainText("Resposta via fallback síncrono.");
+    await expect(page.locator(".chat-bubble--progress")).toHaveCount(0);
+    expect(syncCalled).toBe(true);
+  });
+
+  test("27. PROCU-41: Handles SSE error event, user cancel/abort, and prevents XSS in step labels", async ({
+    page,
+  }) => {
+    await page.route("**/api/orders", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.addInitScript(() => {
+      const originalFetch = window.fetch.bind(window);
+      window.__streamMode = "error-xss";
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input?.url || "";
+        if (!url.endsWith("/api/agent/orders/stream")) {
+          return originalFetch(input, init);
+        }
+        const encoder = new TextEncoder();
+        if (window.__streamMode === "error-xss") {
+          const stream = new ReadableStream({
+            start(controller) {
+              const xssStep = {
+                step: "XSS_TEST",
+                label: '<img src=x onerror="window.__xssStream=1">Validando...',
+                status: "IN_PROGRESS",
+              };
+              controller.enqueue(encoder.encode(`event: step\ndata: ${JSON.stringify(xssStep)}\n\n`));
+              setTimeout(() => {
+                const errEvent = {
+                  status: 409,
+                  error: "CONFLICT",
+                  message: "Conversa ocupada por outro turno.",
+                };
+                controller.enqueue(encoder.encode(`event: error\ndata: ${JSON.stringify(errEvent)}\n\n`));
+                controller.close();
+              }, 80);
+            },
+          });
+          return new Response(stream, {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream;charset=UTF-8" },
+          });
+        }
+        // Slow stream for cancel/abort test
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                'event: step\ndata: {"step":"EXECUTING_AGENT","label":"Executando agente...","status":"IN_PROGRESS"}\n\n',
+              ),
+            );
+            init?.signal?.addEventListener("abort", () => {
+              try {
+                controller.error(new DOMException("Aborted", "AbortError"));
+              } catch {
+                // already closed
+              }
+            });
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream;charset=UTF-8" },
+        });
+      };
+    });
+
+    await page.goto("/#new-order");
+    await connectSession(page, SAMPLE_JWT);
+    await page.click('button:has-text("Assistente IA")');
+
+    // Case 1: XSS step label + SSE error event
+    await page.fill("#agent-message", "Teste erro stream");
+    await page.click('#panel-agent button[type="submit"]');
+    await expect(page.locator(".chat-bubble--error").last()).toContainText("Conversa ocupada por outro turno.");
+    await expect(page.locator(".chat-bubble--progress")).toHaveCount(0);
+    const xssTriggered = await page.evaluate(() => window.__xssStream);
+    expect(xssTriggered).toBeUndefined();
+
+    // Case 2: User abort/cancel mid-stream
+    await page.evaluate(() => {
+      window.__streamMode = "slow";
+    });
+    await page.fill("#agent-message", "Teste cancelar stream");
+    await page.click('#panel-agent button[type="submit"]');
+    await expect(page.locator(".chat-bubble--progress")).toContainText("Executando agente...");
+    await expect(page.locator("#agent-cancel-stream-btn")).toBeVisible();
+    await page.click("#agent-cancel-stream-btn");
+    await expect(page.locator(".chat-bubble--info").last()).toContainText("cancelada pelo usuário");
+    await expect(page.locator(".chat-bubble--progress")).toHaveCount(0);
+    await expect(page.locator('#panel-agent button[type="submit"]')).toBeEnabled();
+    await expect(page.locator("#agent-cancel-stream-btn")).toBeHidden();
+  });
+
+  test("PROCU-38: conversation history sidebar switches, resumes after reload, handles expired state and deletes with inline confirmation", async ({
+    page,
+  }) => {
+    const activeId = "11111111-1111-4111-8111-111111111111";
+    const expiredId = "22222222-2222-4222-8222-222222222222";
+    const futureExpiry = new Date(Date.now() + 20 * 24 * 60 * 60 * 1000).toISOString();
+    const pastExpiry = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
+    const deletedIds = [];
+
+    let conversations = [
+      {
+        conversationId: activeId,
+        department: "TI",
+        status: "ACTIVE",
+        expiresAt: futureExpiry,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+      {
+        conversationId: expiredId,
+        department: "TI",
+        status: "EXPIRED",
+        expiresAt: pastExpiry,
+        createdAt: pastExpiry,
+        updatedAt: pastExpiry,
+      },
+    ];
+
+    const detailsById = {
+      [activeId]: {
+        conversationId: activeId,
+        department: "TI",
+        status: "ACTIVE",
+        expiresAt: futureExpiry,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        messages: [
+          {
+            id: 1,
+            role: "USER",
+            content: "Preciso de um mouse sem fio.",
+            responseMode: null,
+            structuredPayload: null,
+          },
+          {
+            id: 2,
+            role: "ASSISTANT",
+            content: "Encontrei 1 unidade disponível no estoque interno.",
+            responseMode: "QUERY",
+            structuredPayload: JSON.stringify({ responseMode: "QUERY" }),
+          },
+        ],
+      },
+      [expiredId]: {
+        conversationId: expiredId,
+        department: "TI",
+        status: "EXPIRED",
+        expiresAt: pastExpiry,
+        createdAt: pastExpiry,
+        updatedAt: pastExpiry,
+        messages: [
+          {
+            id: 3,
+            role: "USER",
+            content: "Conversa antiga arquivada.",
+            responseMode: null,
+            structuredPayload: null,
+          },
+        ],
+      },
+    };
+
+    await page.route("**/api/orders", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/agent/conversations?*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(conversations),
+      }),
+    );
+    await page.route("**/api/agent/conversations/*", async (route) => {
+      const method = route.request().method();
+      const id = route.request().url().split("/").pop();
+      if (method === "DELETE") {
+        deletedIds.push(id);
+        conversations = conversations.filter((c) => c.conversationId !== id);
+        return route.fulfill({ status: 204 });
+      }
+      const detail = detailsById[id];
+      if (!detail || deletedIds.includes(id)) {
+        return route.fulfill({ status: 404, contentType: "application/json", body: "{}" });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(detail),
+      });
+    });
+
+    await page.goto("/#new-order");
+    await connectSession(page, SAMPLE_JWT);
+    await page.click('button:has-text("Assistente IA")');
+
+    // LGPD retention policy and history sidebar render
+    await expect(page.locator("#agent-lgpd-retention-text")).toContainText("LGPD");
+    await expect(page.locator("#agent-lgpd-retention-text")).toContainText("audit_logs");
+    await expect(page.locator("#agent-history-list .agent-history-item")).toHaveCount(2);
+    await expect(page.locator(`#agent-history-list button[data-conversation-id="${activeId}"]`)).toContainText("Ativa");
+    await expect(page.locator(`#agent-history-list button[data-conversation-id="${expiredId}"]`)).toContainText(
+      "Expirada",
+    );
+
+    // Open active conversation
+    await page.click(`#agent-history-list button[data-conversation-id="${activeId}"]`);
+    await expect(page.locator("#agent-chat-thread")).toContainText("Preciso de um mouse sem fio.");
+    await expect(page.locator("#agent-chat-thread")).toContainText("Encontrei 1 unidade disponível");
+    await expect(page.locator("#agent-message")).toBeEnabled();
+
+    // Reload resumes active conversation from cross-session storage
+    await page.reload();
+    await page.click('button:has-text("Assistente IA")');
+    await expect(page.locator("#agent-chat-thread")).toContainText("Preciso de um mouse sem fio.");
+
+    // Switch to expired conversation -> read-only hint & disabled composer
+    await page.click(`#agent-history-list button[data-conversation-id="${expiredId}"]`);
+    await expect(page.locator("#agent-chat-thread")).toContainText("Conversa antiga arquivada.");
+    await expect(page.locator("#agent-expired-hint")).toBeVisible();
+    await expect(page.locator("#agent-message")).toBeDisabled();
+    await expect(page.locator('#panel-agent button[type="submit"]')).toBeDisabled();
+
+    // Switch back to active conversation and delete with inline confirmation
+    await page.click(`#agent-history-list button[data-conversation-id="${activeId}"]`);
+    await expect(page.locator("#agent-delete-conversation-btn")).toBeVisible();
+    await page.click("#agent-delete-conversation-btn");
+    await expect(page.locator("#agent-delete-confirm")).toBeVisible();
+    await expect(page.locator("#agent-delete-confirm")).toContainText("audit_logs");
+    await page.click("#agent-delete-confirm-btn");
+
+    await expect.poll(() => deletedIds).toContain(activeId);
+    await expect(page.locator(`#agent-history-list button[data-conversation-id="${activeId}"]`)).toHaveCount(0);
+    await expect(page.locator("#agent-chat-thread")).toBeEmpty();
+    await expect(page.locator("#banner-content")).toContainText("Conversa excluída");
+  });
+
+  test("PROCU-38 regression: switching conversations during delete or aborting stream into expired conversation keeps state consistent", async ({
+    page,
+  }) => {
+    const convA = "33333333-3333-4333-8333-333333333333";
+    const convB = "44444444-4444-4444-8444-444444444444";
+    const expiredId = "55555555-5555-4555-8555-555555555555";
+    const futureExpiry = new Date(Date.now() + 20 * 24 * 60 * 60 * 1000).toISOString();
+    const pastExpiry = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
+
+    let releaseDelete;
+    const deleteGate = new Promise((resolve) => {
+      releaseDelete = resolve;
+    });
+    let conversations = [
+      {
+        conversationId: convA,
+        department: "TI",
+        status: "ACTIVE",
+        expiresAt: futureExpiry,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+      {
+        conversationId: convB,
+        department: "TI",
+        status: "ACTIVE",
+        expiresAt: futureExpiry,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+      {
+        conversationId: expiredId,
+        department: "TI",
+        status: "EXPIRED",
+        expiresAt: pastExpiry,
+        createdAt: pastExpiry,
+        updatedAt: pastExpiry,
+      },
+    ];
+
+    const detailsById = {
+      [convA]: {
+        conversationId: convA,
+        department: "TI",
+        status: "ACTIVE",
+        expiresAt: futureExpiry,
+        messages: [{ id: 1, role: "USER", content: "Conversa A ativa." }],
+      },
+      [convB]: {
+        conversationId: convB,
+        department: "TI",
+        status: "ACTIVE",
+        expiresAt: futureExpiry,
+        messages: [{ id: 2, role: "USER", content: "Conversa B preservada." }],
+      },
+      [expiredId]: {
+        conversationId: expiredId,
+        department: "TI",
+        status: "EXPIRED",
+        expiresAt: pastExpiry,
+        messages: [{ id: 3, role: "USER", content: "Conversa expirada arquivada." }],
+      },
+    };
+
+    await page.route("**/api/orders", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/agent/conversations?*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(conversations),
+      }),
+    );
+    await page.route("**/api/agent/conversations/*", async (route) => {
+      const id = route.request().url().split("/").pop();
+      if (route.request().method() === "DELETE") {
+        await deleteGate;
+        conversations = conversations.filter((c) => c.conversationId !== id);
+        return route.fulfill({ status: 204 });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(detailsById[id] || {}),
+      });
+    });
+    await page.route("**/api/agent/orders/stream", async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      await route.fulfill({
+        status: 200,
+        contentType: "text/event-stream",
+        body: 'event: result\ndata: {"responseMode":"QUERY","justification":"ok"}\n\n',
+      });
+    });
+
+    await page.goto("/#new-order");
+    await connectSession(page, SAMPLE_JWT);
+    await page.click('button:has-text("Assistente IA")');
+
+    // Race 1: start deleting A, switch to B before DELETE resolves -> B stays open
+    await page.click(`#agent-history-list button[data-conversation-id="${convA}"]`);
+    await expect(page.locator("#agent-chat-thread")).toContainText("Conversa A ativa.");
+    await page.click("#agent-delete-conversation-btn");
+    await page.click("#agent-delete-confirm-btn");
+    await page.click(`#agent-history-list button[data-conversation-id="${convB}"]`);
+    await expect(page.locator("#agent-chat-thread")).toContainText("Conversa B preservada.");
+    releaseDelete();
+    await expect(page.locator(`#agent-history-list button[data-conversation-id="${convA}"]`)).toHaveCount(0);
+    await expect(page.locator("#agent-chat-thread")).toContainText("Conversa B preservada.");
+
+    // Race 2: start streaming on B, switch to expired conversation -> submit stays disabled
+    await page.fill("#agent-message", "Verificar estoque de monitores");
+    await page.click('#panel-agent button[type="submit"]');
+    await page.click(`#agent-history-list button[data-conversation-id="${expiredId}"]`);
+    await expect(page.locator("#agent-expired-hint")).toBeVisible();
+    await expect(page.locator("#agent-message")).toBeDisabled();
+    await expect(page.locator('#panel-agent button[type="submit"]')).toBeDisabled();
+    await page.waitForTimeout(150);
+    await expect(page.locator('#panel-agent button[type="submit"]')).toBeDisabled();
+
+    // Disconnect clears scoped conversation key from localStorage/sessionStorage
+    await page.click("#session-chip");
+    await page.click("#session-clear-btn");
+    const remainingKeys = await page.evaluate(() =>
+      Object.keys(localStorage).filter((k) => k.startsWith("procurement_agent_conversation_id")),
+    );
+    expect(remainingKeys).toHaveLength(0);
+  });
+
+  test("Wave 2: no nested forms, inclusion input preserves agentKey, alert roles, and historical ruleTriggered/status restoration", async ({
+    page,
+  }) => {
+    const convId = "conv-wave2-hist-0001";
+    const futureExpiry = new Date(Date.now() + 86400_000 * 20).toISOString();
+    const sentKeys = [];
+
+    await page.route("**/api/orders", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/agent/conversations?*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([
+          {
+            conversationId: convId,
+            department: "TI",
+            status: "ACTIVE",
+            expiresAt: futureExpiry,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          },
+        ]),
+      }),
+    );
+    await page.route(`**/api/agent/conversations/${convId}`, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          conversationId: convId,
+          department: "TI",
+          status: "ACTIVE",
+          expiresAt: futureExpiry,
+          messages: [
+            { id: 1, role: "USER", content: "Preciso de windows-server" },
+            {
+              id: 2,
+              role: "ASSISTANT",
+              responseMode: "CLARIFICATION",
+              content: "Item nao encontrado no catalogo.",
+              structuredPayload: JSON.stringify({
+                status: "NEEDS_CLARIFICATION",
+                ruleTriggered: "CATALOG_ITEM_NOT_FOUND",
+                beneficiaryTeam: "infra",
+                quickReplies: [],
+                catalogOptions: [],
+                orderSummaries: [],
+                budgetSummaries: [],
+              }),
+            },
+          ],
+        }),
+      }),
+    );
+    await page.route("**/api/agent/orders/stream", (route) => {
+      sentKeys.push(route.request().headers()["idempotency-key"]);
+      route.fulfill({
+        status: 200,
+        contentType: "text/event-stream",
+        body: `event: result\ndata: ${JSON.stringify({
+          conversationId: convId,
+          responseMode: "QUERY",
+          status: null,
+          ruleTriggered: "READ_ONLY_QUERY",
+          justification: "Consulta concluida.",
+          quickReplies: [],
+          catalogOptions: [],
+          orderSummaries: [],
+          budgetSummaries: [],
+        })}\n\n`,
+      });
+    });
+
+    await page.goto("/#new-order");
+    await connectSession(page, SAMPLE_JWT);
+    await page.click('button:has-text("Assistente IA")');
+
+    // Open saved conversation and verify historical inclusion card restoration
+    await page.click(`#agent-history-list button[data-conversation-id="${convId}"]`);
+    await expect(page.locator(".inclusion-card-form")).toBeVisible();
+    await expect(page.locator(".inclusion-feedback")).toHaveAttribute("role", "alert");
+
+    // Verify no nested forms and history/thread sit outside #agent-order-form
+    const domStructure = await page.evaluate(() => {
+      const form = document.getElementById("agent-order-form");
+      const history = document.getElementById("agent-history-panel");
+      const thread = document.getElementById("agent-chat-thread");
+      return {
+        nestedForms: document.querySelectorAll("form form").length,
+        historyInsideForm: Boolean(form?.contains(history)),
+        threadInsideForm: Boolean(form?.contains(thread)),
+        composerInsideForm: Boolean(form?.contains(document.getElementById("agent-message"))),
+      };
+    });
+    expect(domStructure.nestedForms).toBe(0);
+    expect(domStructure.historyInsideForm).toBe(false);
+    expect(domStructure.threadInsideForm).toBe(false);
+    expect(domStructure.composerInsideForm).toBe(true);
+
+    // Check conversation badge classes match styles.css real badge classes
+    const badgeClass = await page
+      .locator(`#agent-history-list button[data-conversation-id="${convId}"] .badge`)
+      .getAttribute("class");
+    expect(badgeClass).toContain("badge-neutral");
+
+    // Verify CSS defines --warn-text and tabular-nums
+    const cssProps = await page.evaluate(() => {
+      const rootStyle = getComputedStyle(document.documentElement);
+      const tabularEl = document.querySelector(".tabular-nums");
+      return {
+        warnText: rootStyle.getPropertyValue("--warn-text").trim(),
+        tabularNums: tabularEl ? getComputedStyle(tabularEl).fontVariantNumeric : "",
+      };
+    });
+    expect(cssProps.warnText).not.toBe("");
+    expect(cssProps.tabularNums).toContain("tabular-nums");
+
+    // Typing inside inclusion card must NOT regenerate composer agentKey
+    await page.fill("#agent-message", "Qual meu orcamento?");
+    // Send once to know key behavior: better test via two sends with identical message? Instead intercept key via
+    // comparing key before/after typing inside inclusion card: we can observe key by checking input listener side effect
+    // using a spy on crypto.randomUUID.
+    const uuidCallsDuringInclusionInput = await page.evaluate(() => {
+      let count = 0;
+      const orig = crypto.randomUUID.bind(crypto);
+      crypto.randomUUID = () => {
+        count += 1;
+        return orig();
+      };
+      const input = document.querySelector(".inclusion-item-input");
+      input.value = "novo-item";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      crypto.randomUUID = orig;
+      return count;
+    });
+    expect(uuidCallsDuringInclusionInput).toBe(0);
+    await page.click('#agent-order-form button[type="submit"]');
+    await expect(page.locator(".chat-bubble--assistant").last()).toContainText("Consulta concluida.");
+    expect(sentKeys.length).toBe(1);
+  });
+
+  test("Wave 2: EXPIRED disables quick replies and preview buttons; active preview sends binding fields and preserves meta", async ({
+    page,
+  }) => {
+    const expiredId = "conv-wave2-expired-0001";
+    const activeId = "conv-wave2-active-0001";
+    const pastExpiry = new Date(Date.now() - 86400_000).toISOString();
+    const futureExpiry = new Date(Date.now() + 86400_000 * 15).toISOString();
+    let confirmBody = null;
+
+    const previewPayload = {
+      itemName: "Notebook Dell",
+      quantity: 1,
+      supplierId: 10,
+      supplierName: "TechCorp",
+      deliveryDays: 5,
+      maxDeliveryDays: 7,
+      unitPrice: 6500.0,
+      totalAmount: 6500.0,
+      expenseType: "CAPEX",
+      expectedApproverRole: "IT_DIRECTOR",
+      predictedStatus: "PENDING_APPROVAL",
+      ruleTriggered: "DIRECTOR_APPROVAL_UP_TO_25000",
+      beneficiaryTeam: "engenharia",
+      justification: "Equipamento dev",
+      multiTurn: true,
+    };
+
+    await page.route("**/api/orders", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/agent/conversations?*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([
+          { conversationId: expiredId, department: "TI", status: "EXPIRED", expiresAt: pastExpiry },
+          { conversationId: activeId, department: "TI", status: "ACTIVE", expiresAt: futureExpiry },
+        ]),
+      }),
+    );
+    await page.route(`**/api/agent/conversations/${expiredId}`, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          conversationId: expiredId,
+          department: "TI",
+          status: "EXPIRED",
+          expiresAt: pastExpiry,
+          messages: [
+            {
+              id: 1,
+              role: "ASSISTANT",
+              responseMode: "CLARIFICATION",
+              content: "Confirme o pedido.",
+              structuredPayload: JSON.stringify({
+                status: "NEEDS_CLARIFICATION",
+                ruleTriggered: "CONFIRMATION_REQUIRED",
+                confirmationPreview: previewPayload,
+                quickReplies: [{ label: "1 unidade", message: "1 unidade de Notebook Dell" }],
+              }),
+            },
+          ],
+        }),
+      }),
+    );
+    await page.route(`**/api/agent/conversations/${activeId}`, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          conversationId: activeId,
+          department: "TI",
+          status: "ACTIVE",
+          expiresAt: futureExpiry,
+          messages: [
+            {
+              id: 2,
+              role: "ASSISTANT",
+              responseMode: "CLARIFICATION",
+              content: "Confirme o pedido.",
+              structuredPayload: JSON.stringify({
+                status: "NEEDS_CLARIFICATION",
+                ruleTriggered: "CONFIRMATION_REQUIRED",
+                confirmationPreview: previewPayload,
+                quickReplies: [],
+              }),
+            },
+          ],
+        }),
+      }),
+    );
+    let forceApproverChange = false;
+    await page.route("**/api/agent/orders/confirm", (route) => {
+      confirmBody = route.request().postDataJSON();
+      if (forceApproverChange) {
+        return route.fulfill({
+          status: 409,
+          contentType: "application/problem+json",
+          body: JSON.stringify({
+            status: 409,
+            detail: "A alçada de aprovação foi alterada após geração do preview.",
+            ruleTriggered: "PREVIEW_APPROVER_CHANGED",
+          }),
+        });
+      }
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          conversationId: activeId,
+          responseMode: "TRANSACTION",
+          purchaseOrderId: 902,
+          status: "PENDING_APPROVAL",
+          expenseType: "CAPEX",
+          totalAmount: 6500.0,
+          requiredApproverRole: "IT_DIRECTOR",
+          ruleTriggered: "DIRECTOR_APPROVAL_UP_TO_25000",
+          justification: "Pedido #902 confirmado.",
+          quickReplies: [],
+          catalogOptions: [],
+          orderSummaries: [],
+          budgetSummaries: [],
+        }),
+      });
+    });
+
+    await page.goto("/#new-order");
+    await connectSession(page, SAMPLE_JWT);
+    await page.click('button:has-text("Assistente IA")');
+
+    // Expired conversation disables quick replies and preview buttons
+    await page.click(`#agent-history-list button[data-conversation-id="${expiredId}"]`);
+    await expect(page.locator("#agent-expired-hint")).toBeVisible();
+    await expect(page.locator(".quick-reply-btn").first()).toBeDisabled();
+    await expect(page.locator('.confirmation-preview-card button:has-text("Confirmar envio")')).toBeDisabled();
+    await expect(page.locator('.confirmation-preview-card button:has-text("Ajustar")')).toBeDisabled();
+
+    // Active conversation has role="alert" on preview feedback, handles new stale preview code,
+    // sends binding fields, and preserves meta
+    await page.click(`#agent-history-list button[data-conversation-id="${activeId}"]`);
+    await expect(page.locator(".confirmation-preview-feedback")).toHaveAttribute("role", "alert");
+    await expect(page.locator('.confirmation-preview-card button:has-text("Confirmar envio")')).toBeEnabled();
+
+    forceApproverChange = true;
+    await page.click('.confirmation-preview-card button:has-text("Confirmar envio")');
+    await expect(page.locator(".confirmation-preview-feedback")).toContainText("PREVIEW_APPROVER_CHANGED");
+    await expect(page.locator('.confirmation-preview-card button:has-text("Preview desatualizado")')).toBeDisabled();
+    await expect(page.locator('.confirmation-preview-card button:has-text("Solicitar novo preview")')).toBeEnabled();
+    await expect(page.locator('.confirmation-preview-card button:has-text("Confirmar envio")')).toHaveCount(0);
+
+    // Reload active conversation and confirm successfully
+    forceApproverChange = false;
+    await page.click(`#agent-history-list button[data-conversation-id="${activeId}"]`);
+    await expect(page.locator('.confirmation-preview-card button:has-text("Confirmar envio")')).toBeEnabled();
+    await page.click('.confirmation-preview-card button:has-text("Confirmar envio")');
+    await expect(page.locator(".confirmation-preview-card").last()).toContainText("Pedido #902 confirmado");
+
+    expect(confirmBody).toMatchObject({
+      expectedExpenseType: "CAPEX",
+      expectedApproverRole: "IT_DIRECTOR",
+      expectedPredictedStatus: "PENDING_APPROVAL",
+      expectedDeliveryDays: 5,
+    });
+    // Preserved activeConversationMeta keeps LGPD expiry notice visible (not reset to generic text)
+    await expect(page.locator("#agent-lgpd-retention-text")).toContainText("retenção até");
+  });
+
+  test("Wave 2: SSE parser handles split CRLF, rejects 200 text/html fallback, preserves TIMEOUT, and aborts stream on route change", async ({
+    page,
+  }) => {
+    await page.route("**/api/orders", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/audit*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+
+    await page.addInitScript(() => {
+      const originalFetch = window.fetch.bind(window);
+      window.__fallbackCalled = 0;
+      window.__routeAbortFired = false;
+      window.__sseMode = "split-crlf";
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input?.url || "";
+        if (url.endsWith("/api/agent/orders")) {
+          window.__fallbackCalled += 1;
+          return new Response(JSON.stringify({}), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        if (!url.endsWith("/api/agent/orders/stream")) {
+          return originalFetch(input, init);
+        }
+        if (window.__sseMode === "split-crlf") {
+          const encoder = new TextEncoder();
+          const parts = [
+            'event: step\r\ndata: {"step":"S1","label":"Etapa CRLF","status":"IN_PROGRESS"}\r',
+            "\n\r",
+            `\nevent: result\r\ndata: ${JSON.stringify({
+              responseMode: "QUERY",
+              ruleTriggered: "READ_ONLY_QUERY",
+              justification: "CRLF partido parseado com sucesso.",
+              quickReplies: [],
+              catalogOptions: [],
+              orderSummaries: [],
+              budgetSummaries: [],
+            })}\r`,
+            "\n\r\n",
+          ];
+          const stream = new ReadableStream({
+            start(controller) {
+              for (const part of parts) {
+                controller.enqueue(encoder.encode(part));
+              }
+              controller.close();
+            },
+          });
+          return new Response(stream, {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream;charset=UTF-8" },
+          });
+        }
+        if (window.__sseMode === "html-proxy") {
+          return new Response("<html><body>SSO Login</body></html>", {
+            status: 200,
+            headers: { "Content-Type": "text/html;charset=UTF-8" },
+          });
+        }
+        // hang-for-route-abort
+        const stream = new ReadableStream({
+          start(controller) {
+            window.__hangStreamStarted = true;
+            init?.signal?.addEventListener("abort", () => {
+              window.__routeAbortFired = true;
+              try {
+                controller.error(new DOMException("Aborted", "AbortError"));
+              } catch {
+                // ignored
+              }
+            });
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream;charset=UTF-8" },
+        });
+      };
+    });
+
+    await page.goto("/#new-order");
+    await connectSession(page, SAMPLE_JWT);
+    await page.click('button:has-text("Assistente IA")');
+
+    // Case 1: split CRLF chunks parsed cleanly
+    await page.fill("#agent-message", "Teste CRLF");
+    await page.click('#panel-agent button[type="submit"]');
+    await expect(page.locator(".chat-bubble--assistant").last()).toContainText("CRLF partido parseado com sucesso.");
+
+    // Case 2: 200 text/html must NOT fall back to POST /api/agent/orders
+    await page.evaluate(() => {
+      window.__sseMode = "html-proxy";
+    });
+    await page.fill("#agent-message", "Teste HTML proxy");
+    await page.click('#panel-agent button[type="submit"]');
+    await expect(page.locator(".chat-bubble--error").last()).toContainText("text/event-stream");
+    expect(await page.evaluate(() => window.__fallbackCalled)).toBe(0);
+
+    // Case 3: external timeout during fallback must NOT become USER_ABORT
+    const timeoutResult = await page.evaluate(async () => {
+      const { api } = await import("/js/api.js");
+      const origFetch = window.fetch;
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input?.url || "";
+        if (url.endsWith("/api/agent/orders/stream")) {
+          throw new TypeError("Failed to fetch");
+        }
+        if (url.endsWith("/api/agent/orders")) {
+          return new Promise((_, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              reject(new DOMException("Aborted", "AbortError"));
+            });
+          });
+        }
+        return origFetch(input, init);
+      };
+      try {
+        await api.streamAgentOrder({ message: "teste timeout" }, { timeoutMs: 40 });
+        return { code: "NO_ERROR", status: 0 };
+      } catch (err) {
+        return { code: err?.code, status: err?.status };
+      } finally {
+        window.fetch = origFetch;
+      }
+    });
+    expect(timeoutResult.code).toBe("TIMEOUT");
+    expect(timeoutResult.status).toBe(408);
+
+    // Case 4: navigating away from #orders aborts active stream
+    await page.evaluate(() => {
+      window.__hangStreamStarted = false;
+      window.__sseMode = "hang-for-route-abort";
+    });
+    await page.fill("#agent-message", "Teste abort na troca de rota");
+    await page.click('#panel-agent button[type="submit"]');
+    await expect.poll(() => page.evaluate(() => window.__hangStreamStarted)).toBe(true);
+    await page.click('.nav-btn[data-view="audit"]');
+    await expect.poll(() => page.evaluate(() => window.__routeAbortFired)).toBe(true);
+  });
+
+  test("Wave 2: Suppliers & Catalog surfaces inclusion queue error without losing suppliers/catalog, and domain labels cover preview rules", async ({
+    page,
+  }) => {
+    await page.route("**/api/suppliers*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([
+          {
+            id: 1,
+            name: "Acme Corp",
+            status: "ACTIVE",
+            infosecCertified: true,
+            infosecValid: true,
+            dpaSigned: true,
+            quotesCount: 0,
+          },
+        ]),
+      }),
+    );
+    await page.route("**/api/suppliers/1/quotes", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog/inclusion-requests", (route) =>
+      route.fulfill({
+        status: 500,
+        contentType: "application/problem+json",
+        body: JSON.stringify({ status: 500, detail: "Falha temporária na fila de inclusão." }),
+      }),
+    );
+
+    await page.goto("/#suppliers");
+    await connectSession(page, SAMPLE_JWT);
+
+    await expect(page.locator("#suppliers-view")).toContainText("Acme Corp");
+    await expect(page.locator("#catalog-inclusion-queue-host")).toContainText("Falha temporária na fila de inclusão.");
+
+    const ruleLabels = await page.evaluate(async () => {
+      const { describeRuleTriggered } = await import("/js/domain.js");
+      return {
+        confirm: describeRuleTriggered("CONFIRMATION_REQUIRED").label,
+        price: describeRuleTriggered("PREVIEW_PRICE_CHANGED").label,
+        supplier: describeRuleTriggered("PREVIEW_SUPPLIER_CHANGED").label,
+        expenseType: describeRuleTriggered("PREVIEW_EXPENSE_TYPE_CHANGED").label,
+        delivery: describeRuleTriggered("PREVIEW_DELIVERY_CHANGED").label,
+        status: describeRuleTriggered("PREVIEW_STATUS_CHANGED").label,
+        approver: describeRuleTriggered("PREVIEW_APPROVER_CHANGED").label,
+      };
+    });
+    expect(ruleLabels.confirm).toContain("Confirmação");
+    expect(ruleLabels.price).toContain("Preço alterado");
+    expect(ruleLabels.supplier).toContain("Fornecedor alterado");
+    expect(ruleLabels.expenseType).toContain("Tipo de despesa alterado");
+    expect(ruleLabels.delivery).toContain("Prazo de entrega alterado");
+    expect(ruleLabels.status).toContain("Status previsto alterado");
+    expect(ruleLabels.approver).toContain("Alçada de aprovação alterada");
   });
 });

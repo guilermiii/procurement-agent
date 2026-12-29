@@ -23,6 +23,11 @@ spring:
     enabled: true
     locations: classpath:db/migration
 
+  http:
+    client:
+      connect-timeout: ${HTTP_CLIENT_CONNECT_TIMEOUT:5s}
+      read-timeout: ${HTTP_CLIENT_READ_TIMEOUT:55s}
+
   ai:
     openai:
       base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
@@ -38,6 +43,11 @@ procurement:
       jwk-set-uri: ${JWT_JWK_SET_URI:}
       issuer-uri: ${JWT_ISSUER_URI:}
       secret: ${JWT_SECRET:}
+  agent:
+    stream-timeout: ${AGENT_STREAM_TIMEOUT:PT60S}
+    stream-max-concurrent: ${AGENT_STREAM_MAX_CONCURRENT:32}
+  idempotency:
+    ttl: ${IDEMPOTENCY_TTL:P37D}
   budget-hold:
     enabled: ${BUDGET_HOLD_SWEEP_ENABLED:true}
     ttl: ${BUDGET_HOLD_TTL:PT24H}
@@ -50,6 +60,16 @@ procurement:
     max-history-messages: ${CONVERSATION_MAX_HISTORY:10}
     sweep-interval: ${CONVERSATION_SWEEP_INTERVAL:PT1H}
     batch-size: ${CONVERSATION_CLEANUP_BATCH_SIZE:100}
+  embeddings:
+    enabled: ${CATALOG_EMBEDDINGS_ENABLED:false}
+    model: ${CATALOG_EMBEDDINGS_MODEL:text-embedding-3-small}
+    dimensions: ${CATALOG_EMBEDDINGS_DIMENSIONS:1536}
+    batch-size: ${CATALOG_EMBEDDINGS_BATCH_SIZE:50}
+    reindex-interval: ${CATALOG_EMBEDDINGS_REINDEX_INTERVAL:PT1H}
+    send-dimensions: ${CATALOG_EMBEDDINGS_SEND_DIMENSIONS:true}
+    base-url: ${CATALOG_EMBEDDINGS_BASE_URL:https://api.openai.com}
+    api-key: ${CATALOG_EMBEDDINGS_API_KEY:}
+    endpoint-path: ${CATALOG_EMBEDDINGS_ENDPOINT_PATH:/v1/embeddings}
 
 management:
   endpoints:

@@ -419,7 +419,19 @@ public class OrderService {
         return createOrderInternal(idempotencyKey, request, overrideRequestHash, false);
     }
 
-    public record ExpectedPreview(BigDecimal unitPrice, BigDecimal totalAmount, Long supplierId) {}
+    public record ExpectedPreview(
+            BigDecimal unitPrice,
+            BigDecimal totalAmount,
+            Long supplierId,
+            ExpenseType expenseType,
+            ApproverRole expectedApproverRole,
+            OrderStatus predictedStatus,
+            Integer deliveryDays) {
+
+        public ExpectedPreview(BigDecimal unitPrice, BigDecimal totalAmount, Long supplierId) {
+            this(unitPrice, totalAmount, supplierId, null, null, null, null);
+        }
+    }
 
     @Transactional
     public CreateOrderResult createOrderForAgent(
@@ -590,14 +602,29 @@ public class OrderService {
         // Fase 2 — RN-04: Elegibilidade do fornecedor (quando informado)
         Supplier requestedSupplier = null;
         if (request.supplierId() != null) {
-            requestedSupplier =
-                    supplierRepository
-                            .findById(request.supplierId())
-                            .orElseThrow(
-                                    () ->
-                                            new ResourceNotFoundException(
-                                                    "Fornecedor nao encontrado: "
-                                                            + request.supplierId()));
+            Optional<Supplier> supplierOpt = supplierRepository.findById(request.supplierId());
+            if (supplierOpt.isEmpty()) {
+                if (rejectMissingCatalogItem) {
+                    return persistAndAuditRejected(
+                            idempotencyKey,
+                            requestHash,
+                            requester,
+                            department,
+                            catalogItem.getId(),
+                            itemName,
+                            request.quantity(),
+                            request.maxDeliveryDays(),
+                            request.supplierId(),
+                            "QUOTE_NOT_FOUND_FOR_SUPPLIER",
+                            "Fornecedor nao encontrado: " + request.supplierId(),
+                            request,
+                            now,
+                            expectedPreview);
+                }
+                throw new ResourceNotFoundException(
+                        "Fornecedor nao encontrado: " + request.supplierId());
+            }
+            requestedSupplier = supplierOpt.get();
             if (requestedSupplier.getStatus() != SupplierStatus.ACTIVE) {
                 return persistAndAuditRejected(
                         idempotencyKey,
@@ -740,11 +767,27 @@ public class OrderService {
                                 + "). Solicite um novo preview antes de confirmar.",
                         "PREVIEW_PRICE_CHANGED");
             }
-            if (expectedPreview.supplierId() != null
-                    && !expectedPreview.supplierId().equals(selectedSupplier.getId())) {
+            if (expectedPreview.supplierId() == null) {
+                throw new ConflictException(
+                        "Fornecedor do preview obrigatorio para confirmar o pedido. Solicite um novo preview antes de confirmar.",
+                        "PREVIEW_SUPPLIER_CHANGED");
+            }
+            if (!expectedPreview.supplierId().equals(selectedSupplier.getId())) {
                 throw new ConflictException(
                         "O fornecedor elegivel mudou desde o preview. Solicite um novo preview antes de confirmar.",
                         "PREVIEW_SUPPLIER_CHANGED");
+            }
+            if (expectedPreview.expenseType() != null
+                    && expectedPreview.expenseType() != expenseType) {
+                throw new ConflictException(
+                        "A classificacao contabil (CAPEX/OPEX) mudou desde o preview. Solicite um novo preview antes de confirmar.",
+                        "PREVIEW_EXPENSE_TYPE_CHANGED");
+            }
+            if (expectedPreview.deliveryDays() != null
+                    && !expectedPreview.deliveryDays().equals(selectedQuote.getDeliveryDays())) {
+                throw new ConflictException(
+                        "O prazo de entrega mudou desde o preview. Solicite um novo preview antes de confirmar.",
+                        "PREVIEW_DELIVERY_CHANGED");
             }
         }
 
@@ -781,6 +824,20 @@ public class OrderService {
                     decision.reason() != null
                             ? decision.reason()
                             : "Pedido nao pode ser confirmado pelas regras vigentes.");
+        }
+        if (expectedPreview != null) {
+            if (expectedPreview.predictedStatus() != null
+                    && expectedPreview.predictedStatus() != decision.status()) {
+                throw new ConflictException(
+                        "O status previsto do pedido mudou desde o preview. Solicite um novo preview antes de confirmar.",
+                        "PREVIEW_STATUS_CHANGED");
+            }
+            if (expectedPreview.expectedApproverRole() != null
+                    && expectedPreview.expectedApproverRole() != decision.requiredApproverRole()) {
+                throw new ConflictException(
+                        "A alcada de aprovacao exigida mudou desde o preview. Solicite um novo preview antes de confirmar.",
+                        "PREVIEW_APPROVER_CHANGED");
+            }
         }
 
         PurchaseOrder order =

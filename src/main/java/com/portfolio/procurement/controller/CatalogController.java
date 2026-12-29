@@ -2,6 +2,7 @@ package com.portfolio.procurement.controller;
 
 import com.portfolio.procurement.dto.CatalogLookupResponse;
 import com.portfolio.procurement.dto.CreateCatalogItemRequest;
+import com.portfolio.procurement.service.CatalogEmbeddingIndexService;
 import com.portfolio.procurement.service.CatalogLookupService;
 import com.portfolio.procurement.service.MasterDataAdminService;
 import jakarta.validation.Valid;
@@ -20,13 +21,19 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/catalog")
 public class CatalogController {
 
+    public record EmbeddingReindexResponse(int indexedCount, boolean enabled, String model) {}
+
     private final CatalogLookupService catalogLookupService;
     private final MasterDataAdminService adminService;
+    private final CatalogEmbeddingIndexService embeddingIndexService;
 
     public CatalogController(
-            CatalogLookupService catalogLookupService, MasterDataAdminService adminService) {
+            CatalogLookupService catalogLookupService,
+            MasterDataAdminService adminService,
+            CatalogEmbeddingIndexService embeddingIndexService) {
         this.catalogLookupService = catalogLookupService;
         this.adminService = adminService;
+        this.embeddingIndexService = embeddingIndexService;
     }
 
     @GetMapping
@@ -40,5 +47,12 @@ public class CatalogController {
             @Valid @RequestBody CreateCatalogItemRequest request, Authentication authentication) {
         String actor = authentication != null ? authentication.getName() : "unknown";
         return adminService.createCatalogItem(request, actor);
+    }
+
+    @PostMapping("/embeddings/reindex")
+    public EmbeddingReindexResponse reindexCatalogEmbeddings() {
+        int indexed = embeddingIndexService.reindexMissingEmbeddings();
+        return new EmbeddingReindexResponse(
+                indexed, embeddingIndexService.isEnabled(), embeddingIndexService.currentModel());
     }
 }

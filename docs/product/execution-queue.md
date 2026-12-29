@@ -22,19 +22,12 @@
 
 ---
 
-## 2. `Conversational Agent V2` (`Backlog`)
+## 2. `Conversational Agent V2` (`Concluído`)
 
-| Ordem | ID | Título | Dependência direta | `complexity` / `difficulty` |
-| :---: | :--- | :--- | :--- | :--- |
-| 1 | **PROCU-36** | `[V2 RF-09A] Add ADR and backend authenticated step-event streaming endpoint` | V1 concluído + nova ADR | `medium` / `medium` |
-| 2 | **PROCU-41** | `[V2 RF-09B] Consume progressive step feedback via fetch streaming in AI Assistant UI` | `PROCU-36` | `medium` / `medium` |
+*(Todas as slices do V2 — `PROCU-34`, `PROCU-35`, `PROCU-36` e `PROCU-41` — foram concluídas.)*
 
 ---
 
-## 3. `Conversational Agent V3` (`Backlog`)
+## 3. `Conversational Agent V3` (`Concluído`)
 
-| Ordem | ID | Título | Dependência direta | `complexity` / `difficulty` |
-| :---: | :--- | :--- | :--- | :--- |
-| 1 | **PROCU-37** | `[V3 RF-10A] Enable pgvector schema, Docker support, and feature-flagged catalog embedding indexing` | Gatilhos do [ADR-0004](../adr/0004-deterministic-lexical-catalog-search.md) | `medium` / `medium` |
-| 2 | **PROCU-42** | `[V3 RF-10B] Implement hybrid lexical+vector catalog ranking and semantic eval suite` | `PROCU-37` | `high` / `medium` |
-| 3 | **PROCU-38** | `[V3] Enable cross-session conversation history UI with explicit LGPD retention policy (RF-11)` | V1 concluído (`GET /api/agent/conversations`) | `medium` / `medium` |
+*(Todas as slices do V3 — `PROCU-37`, `PROCU-42` e `PROCU-38` — foram concluídas.)*

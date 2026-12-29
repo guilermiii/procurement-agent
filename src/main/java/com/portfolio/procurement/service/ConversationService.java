@@ -10,6 +10,7 @@ import com.portfolio.procurement.model.AgentMessageRole;
 import com.portfolio.procurement.model.AgentResponseMode;
 import com.portfolio.procurement.repository.AgentConversationRepository;
 import com.portfolio.procurement.repository.AgentMessageRepository;
+import com.portfolio.procurement.repository.IdempotencyKeyRepository;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
@@ -46,6 +47,7 @@ public class ConversationService {
 
     private final AgentConversationRepository conversationRepository;
     private final AgentMessageRepository messageRepository;
+    private final IdempotencyKeyRepository idempotencyKeyRepository;
     private final Clock clock;
     private final Duration conversationTtl;
     private final int maxHistoryMessages;
@@ -60,6 +62,7 @@ public class ConversationService {
         this(
                 conversationRepository,
                 messageRepository,
+                null,
                 clock,
                 Duration.ofDays(30),
                 DEFAULT_MAX_HISTORY_MESSAGES,
@@ -75,6 +78,7 @@ public class ConversationService {
         this(
                 conversationRepository,
                 messageRepository,
+                null,
                 clock,
                 conversationTtl,
                 maxHistoryMessages,
@@ -85,12 +89,14 @@ public class ConversationService {
     public ConversationService(
             AgentConversationRepository conversationRepository,
             AgentMessageRepository messageRepository,
+            IdempotencyKeyRepository idempotencyKeyRepository,
             Clock clock,
             @Value("${procurement.conversation.ttl:P30D}") Duration conversationTtl,
             @Value("${procurement.conversation.max-history-messages:10}") int maxHistoryMessages,
             PlatformTransactionManager transactionManager) {
         this.conversationRepository = conversationRepository;
         this.messageRepository = messageRepository;
+        this.idempotencyKeyRepository = idempotencyKeyRepository;
         this.clock = clock;
         this.conversationTtl = conversationTtl != null ? conversationTtl : Duration.ofDays(30);
         this.maxHistoryMessages =
@@ -110,6 +116,14 @@ public class ConversationService {
         }
     }
 
+    @Transactional(readOnly = true)
+    public void validateOwnership(UUID conversationId, String ownerSub) {
+        if (conversationId == null) {
+            return;
+        }
+        requireOwnedConversation(conversationId, ownerSub);
+    }
+
     public boolean tryAcquireTurnLock(UUID conversationId, String idempotencyKey) {
         if (conversationId == null || idempotencyKey == null || idempotencyKey.isBlank()) {
             return false;
@@ -117,9 +131,6 @@ public class ConversationService {
         String existing = activeTurnLocks.putIfAbsent(conversationId, idempotencyKey);
         if (existing == null) {
             return true;
-        }
-        if (existing.equals(idempotencyKey)) {
-            return false;
         }
         throw new ConflictException(
                 "Ja existe um turno em andamento para esta conversa ("
@@ -305,13 +316,54 @@ public class ConversationService {
 
     @Transactional(readOnly = true)
     public List<ConversationSummaryResponse> listConversations(String ownerSub, int limit) {
+        return listConversations(ownerSub, limit, 0);
+    }
+
+    @Transactional(readOnly = true)
+    public List<ConversationSummaryResponse> listConversations(
+            String ownerSub, int limit, int page) {
         int safeLimit = clampListLimit(limit);
+        int safePage = Math.max(page, 0);
         return conversationRepository
                 .findByOwnerSubNormalizedOrderByUpdatedAtDesc(
-                        ownerSub != null ? ownerSub.trim() : "", PageRequest.of(0, safeLimit))
+                        ownerSub != null ? ownerSub.trim() : "",
+                        PageRequest.of(safePage, safeLimit))
                 .stream()
                 .map(ConversationSummaryResponse::from)
                 .toList();
+    }
+
+    @Transactional
+    public void deleteConversation(UUID conversationId, String ownerSub) {
+        AgentConversation conversation =
+                requireOwnedConversationForUpdate(conversationId, ownerSub);
+        String deleteToken = "DELETE:" + UUID.randomUUID();
+        String existingLock = activeTurnLocks.putIfAbsent(conversationId, deleteToken);
+        if (existingLock != null) {
+            throw new ConflictException(
+                    "Ja existe um turno em andamento para esta conversa ("
+                            + RULE_CONVERSATION_TURN_IN_PROGRESS
+                            + ")",
+                    RULE_CONVERSATION_TURN_IN_PROGRESS);
+        }
+        try {
+            int clearedPayloads = 0;
+            if (idempotencyKeyRepository != null) {
+                // Scrub conversational response payloads before cascading agent_messages while
+                // keeping idempotency_keys rows and audit_logs intact for fiscal compliance.
+                clearedPayloads =
+                        idempotencyKeyRepository.clearResponsePayloadByConversationId(
+                                conversationId);
+            }
+            conversationRepository.delete(conversation);
+            conversationRepository.flush();
+            log.info(
+                    "Conversation deleted by owner conversationId={} clearedIdempotencyPayloads={}",
+                    sanitizeForLog(String.valueOf(conversationId)),
+                    clearedPayloads);
+        } finally {
+            activeTurnLocks.remove(conversationId, deleteToken);
+        }
     }
 
     @Transactional(readOnly = true)

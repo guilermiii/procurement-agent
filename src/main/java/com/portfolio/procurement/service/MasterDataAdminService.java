@@ -24,6 +24,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Service
 public class MasterDataAdminService {
@@ -35,6 +37,7 @@ public class MasterDataAdminService {
     private final QuoteRepository quoteRepository;
     private final PolicyService policyService;
     private final CatalogLookupService lookupService;
+    private final CatalogEmbeddingIndexService embeddingIndexService;
     private final Clock clock;
 
     public MasterDataAdminService(
@@ -43,12 +46,14 @@ public class MasterDataAdminService {
             QuoteRepository quoteRepository,
             PolicyService policyService,
             CatalogLookupService lookupService,
+            CatalogEmbeddingIndexService embeddingIndexService,
             Clock clock) {
         this.supplierRepository = supplierRepository;
         this.catalogItemRepository = catalogItemRepository;
         this.quoteRepository = quoteRepository;
         this.policyService = policyService;
         this.lookupService = lookupService;
+        this.embeddingIndexService = embeddingIndexService;
         this.clock = clock;
     }
 
@@ -155,6 +160,7 @@ public class MasterDataAdminService {
                                 request.billingCycle(),
                                 request.dataClassification(),
                                 request.sanctioned()));
+        scheduleEmbeddingIndex(saved.getId());
         log.info(
                 "Catalog item created id={} itemName={} category={} sanctioned={} actor={}",
                 saved.getId(),
@@ -314,6 +320,28 @@ public class MasterDataAdminService {
                 annualTcv,
                 quote.getDeliveryDays(),
                 infosecEligible);
+    }
+
+    private void scheduleEmbeddingIndex(Long catalogItemId) {
+        if (embeddingIndexService == null || !embeddingIndexService.isEnabled()) {
+            return;
+        }
+        Runnable task = () -> embeddingIndexService.indexCatalogItemSafely(catalogItemId);
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            startAsyncEmbeddingIndex(task);
+                        }
+                    });
+        } else {
+            startAsyncEmbeddingIndex(task);
+        }
+    }
+
+    private static void startAsyncEmbeddingIndex(Runnable task) {
+        Thread.ofVirtual().name("catalog-embed-", 0).start(task);
     }
 
     private static String sanitizeForLog(String value) {

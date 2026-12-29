@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -16,6 +17,7 @@ import com.portfolio.procurement.model.AgentMessageRole;
 import com.portfolio.procurement.model.AgentResponseMode;
 import com.portfolio.procurement.repository.AgentConversationRepository;
 import com.portfolio.procurement.repository.AgentMessageRepository;
+import com.portfolio.procurement.repository.IdempotencyKeyRepository;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
@@ -29,6 +31,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -42,6 +45,7 @@ class ConversationServiceTest {
 
     @Mock private AgentConversationRepository conversationRepository;
     @Mock private AgentMessageRepository messageRepository;
+    @Mock private IdempotencyKeyRepository idempotencyKeyRepository;
 
     private ConversationService conversationService;
 
@@ -50,7 +54,13 @@ class ConversationServiceTest {
         Clock clock = Clock.fixed(FIXED_INSTANT, ZoneOffset.UTC);
         conversationService =
                 new ConversationService(
-                        conversationRepository, messageRepository, clock, Duration.ofDays(30), 2);
+                        conversationRepository,
+                        messageRepository,
+                        idempotencyKeyRepository,
+                        clock,
+                        Duration.ofDays(30),
+                        2,
+                        null);
     }
 
     @Test
@@ -223,8 +233,9 @@ class ConversationServiceTest {
         boolean firstAcquired = conversationService.tryAcquireTurnLock(convId, "key-1");
         assertThat(firstAcquired).isTrue();
 
-        boolean duplicateInFlight = conversationService.tryAcquireTurnLock(convId, "key-1");
-        assertThat(duplicateInFlight).isFalse();
+        assertThatThrownBy(() -> conversationService.tryAcquireTurnLock(convId, "key-1"))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("CONVERSATION_TURN_IN_PROGRESS");
 
         assertThatThrownBy(() -> conversationService.tryAcquireTurnLock(convId, "key-2"))
                 .isInstanceOf(ConflictException.class)
@@ -316,5 +327,113 @@ class ConversationServiceTest {
                         BigDecimal.ZERO);
 
         assertThat(resolved).isEqualTo(winnerConvId);
+    }
+
+    @Test
+    void shouldListConversationsWithPaginationAndClampedLimit() {
+        when(conversationRepository.findByOwnerSubNormalizedOrderByUpdatedAtDesc(
+                        eq("alice"), any(Pageable.class)))
+                .thenReturn(List.of());
+
+        conversationService.listConversations("alice", 5, 2);
+
+        ArgumentCaptor<Pageable> pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
+        verify(conversationRepository)
+                .findByOwnerSubNormalizedOrderByUpdatedAtDesc(
+                        eq("alice"), pageableCaptor.capture());
+        assertThat(pageableCaptor.getValue().getPageSize()).isEqualTo(5);
+        assertThat(pageableCaptor.getValue().getPageNumber()).isEqualTo(2);
+    }
+
+    @Test
+    void shouldClearIdempotencyPayloadsBeforeDeletingOwnedConversation() {
+        UUID convId = UUID.randomUUID();
+        AgentConversation conv =
+                new AgentConversation(
+                        convId,
+                        "alice",
+                        "TI",
+                        AgentConversationStatus.ACTIVE,
+                        FIXED_NOW.plusDays(10),
+                        FIXED_NOW);
+        when(conversationRepository.findByIdAndOwnerSubNormalizedForUpdate(convId, "alice"))
+                .thenReturn(Optional.of(conv));
+        when(idempotencyKeyRepository.clearResponsePayloadByConversationId(convId)).thenReturn(2);
+
+        conversationService.deleteConversation(convId, " alice ");
+
+        InOrder order = inOrder(idempotencyKeyRepository, conversationRepository);
+        order.verify(idempotencyKeyRepository).clearResponsePayloadByConversationId(convId);
+        order.verify(conversationRepository).delete(conv);
+        order.verify(conversationRepository).flush();
+    }
+
+    @Test
+    void shouldThrowNotFoundWhenDeletingMissingOrUnownedConversation() {
+        UUID convId = UUID.randomUUID();
+        when(conversationRepository.findByIdAndOwnerSubNormalizedForUpdate(convId, "bob"))
+                .thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> conversationService.deleteConversation(convId, "bob"))
+                .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void shouldThrowConflictWhenDeletingConversationWithActiveTurnLock() {
+        UUID convId = UUID.randomUUID();
+        AgentConversation conv =
+                new AgentConversation(
+                        convId,
+                        "alice",
+                        "TI",
+                        AgentConversationStatus.ACTIVE,
+                        FIXED_NOW.plusDays(10),
+                        FIXED_NOW);
+        when(conversationRepository.findByIdAndOwnerSubNormalizedForUpdate(convId, "alice"))
+                .thenReturn(Optional.of(conv));
+        assertThat(conversationService.tryAcquireTurnLock(convId, "key-in-flight")).isTrue();
+        try {
+            assertThatThrownBy(() -> conversationService.deleteConversation(convId, "alice"))
+                    .isInstanceOf(ConflictException.class)
+                    .hasMessageContaining(ConversationService.RULE_CONVERSATION_TURN_IN_PROGRESS);
+        } finally {
+            conversationService.releaseTurnLock(convId, "key-in-flight");
+        }
+    }
+
+    @Test
+    void shouldThrowNotFoundWhenNonOwnerDeletesConversationWithActiveTurnLock() {
+        UUID convId = UUID.randomUUID();
+        when(conversationRepository.findByIdAndOwnerSubNormalizedForUpdate(convId, "bob"))
+                .thenReturn(Optional.empty());
+        assertThat(conversationService.tryAcquireTurnLock(convId, "key-in-flight")).isTrue();
+        try {
+            assertThatThrownBy(() -> conversationService.deleteConversation(convId, "bob"))
+                    .isInstanceOf(ResourceNotFoundException.class);
+        } finally {
+            conversationService.releaseTurnLock(convId, "key-in-flight");
+        }
+    }
+
+    @Test
+    void shouldValidateOwnershipBeforeAcquiringTurnLock() {
+        UUID convId = UUID.randomUUID();
+        AgentConversation conv =
+                new AgentConversation(
+                        convId,
+                        "alice",
+                        "TI",
+                        AgentConversationStatus.ACTIVE,
+                        FIXED_NOW.plusDays(10),
+                        FIXED_NOW);
+        when(conversationRepository.findByIdAndOwnerSubNormalized(convId, "alice"))
+                .thenReturn(Optional.of(conv));
+        when(conversationRepository.findByIdAndOwnerSubNormalized(convId, "bob"))
+                .thenReturn(Optional.empty());
+
+        conversationService.validateOwnership(null, "alice");
+        conversationService.validateOwnership(convId, "alice");
+        assertThatThrownBy(() -> conversationService.validateOwnership(convId, "bob"))
+                .isInstanceOf(ResourceNotFoundException.class);
     }
 }

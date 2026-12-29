@@ -48,6 +48,7 @@ docs/
 | [ADR-0004](adr/0004-deterministic-lexical-catalog-search.md) | Accepted | Busca lexical determinística no catálogo (V1) vs busca semântica (`pgvector`, V3). |
 | [ADR-0005](adr/0005-department-scope-guard-and-beneficiary-team.md) | Accepted | Separação entre departamento orçamentário, `beneficiary_team` e `DepartmentScopeGuard`. |
 | [ADR-0006](adr/0006-guided-chat-ui-and-progressive-feedback.md) | Accepted | Evolução incremental do chat guiado na UI Vanilla (sem SPA nem SSE no V1). |
+| [ADR-0007](adr/0007-authenticated-step-event-streaming.md) | Accepted | Streaming autenticado de eventos por etapa via `fetch` SSE (`POST /api/agent/orders/stream`). |
 
 ---
 

@@ -21,13 +21,25 @@ public class DepartmentScopeGuard {
                     "diretoria financeira",
                     "recursos humanos",
                     "financeiro",
+                    "finance",
                     "contabilidade",
                     "juridico",
+                    "legal",
                     "marketing",
                     "comercial",
                     "compras",
                     "vendas",
-                    "rh");
+                    "operacoes",
+                    "logistica",
+                    "tesouraria",
+                    "facilities",
+                    "rh",
+                    "hr");
+
+    private static final Pattern TECHNICAL_COMPRAS_PHRASE =
+            Pattern.compile(
+                    "(?<!\\p{L})(?:sistema|modulo|plataforma|api)\\s+de\\s+compras(?!\\p{L})",
+                    Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
 
     private static final List<String> IT_SUBTEAMS =
             List.of(
@@ -77,8 +89,10 @@ public class DepartmentScopeGuard {
         }
 
         String normalized = normalize(message);
+        String deptCheckInput = TECHNICAL_COMPRAS_PHRASE.matcher(normalized).replaceAll(" ");
 
-        Optional<String> externalDept = findFirstMatch(normalized, EXTERNAL_DEPARTMENT_PATTERNS);
+        Optional<String> externalDept =
+                findFirstMatch(deptCheckInput, EXTERNAL_DEPARTMENT_PATTERNS);
         if (externalDept.isPresent()) {
             String dept = externalDept.get();
             return new ScopeEvaluation(
