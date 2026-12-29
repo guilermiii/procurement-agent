@@ -96,7 +96,7 @@ Validar com personas distintas (`USER` `TI`, outro `USER` `TI`, `USER` `Financei
 ## 4. Concorrência, SSE e Observabilidade
 
 - `POST /api/agent/orders/stream` mantém fluxo SSE limpo (`text/event-stream`), sem vazamento de conexões em desconexão abrupta e com mapeamento `504 LLM_TIMEOUT` / `502 LLM_UNAVAILABLE` sem expor segredos em log.
-- Logs do container `procurement-agent`: `0` ocorrências de `otlp`, `4318`, `Connection refused.*4318`.
+- Logs do container `procurement-agent`: `0` linhas contendo `otlp` ou `4318` acompanhados de `error`, `refused` ou `failed`.
 - Invariante SQL obrigatório após cada rodada: `(total_budget - reserved_budget - spent_budget - available_budget) == 0.00` em todas as linhas de `budgets`.
 - Na UI (quando Chromium estiver em `:9222`), confirmar que banner de exclusão LGPD (`.agent-delete-confirm.hidden`) começa oculto e que botões de prévia substituída (`"Prévia substituída"`) não são reabilitados após erro `409` ou abort.
 

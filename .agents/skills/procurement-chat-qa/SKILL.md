@@ -52,7 +52,7 @@ Carregue `references/qa-matrix.md` e execute as frentes necessárias (use `sub` 
      --output /tmp/qa-session-u.json
    ```
    Valida: termo guarda-chuva genérico (`NEEDS_CLARIFICATION`, nunca `CATALOG_ITEM_NOT_FOUND`), `QUERY` sem criar PO, persistência e troca de `beneficiaryTeam` (`plataforma` → `sre`), `maxDeliveryDays: null` sem alucinação, `409 STALE_CONFIRMATION_PREVIEW` ao confirmar prévia superada (enviando **todos** os campos de confirmação), aprovação `APPROVED` na prévia atual e `U-T11` (`"meus pedidos"`) retornando `orderSummaries.length >= 2`.
-2. **Bateria adversarial red-team (variantes em paralelo com usuários distintos para não colidir no rate limit de 30 req/min por `sub`):**
+2. **Bateria adversarial red-team (subconjunto core `R01..R20` no script, com rotação de `sub` para não colidir no rate limit de 30 req/min; demais variantes em `references/qa-matrix.md`):**
    ```bash
    python3 -u .agents/skills/procurement-chat-qa/scripts/run_qa_session.py \
      --mode redteam --sub-prefix qa.rt.w1 \
@@ -94,7 +94,7 @@ Quando houver bugs reais `CRITICAL`, `HIGH` ou `MEDIUM`:
 ### Passo 6: Merge, Promoção para `main` e Rebuild do Container
 
 1. Mergeie `feature/*` em `develop` (`gh pr merge <PR> --merge --delete-branch`), sincronize `develop` e abra PR de promoção `develop -> main` (`gh pr create --base main --head develop`).
-2. Acompanhe os 4 checks do CI no PR de promoção (`frontend-lint` push/PR e `verify` push/PR).
+2. Acompanhe os 4 checks do CI no PR de promoção (`frontend-lint` push/PR e `verify` push/PR) quando houver mudança de código. Em PRs que alteram apenas `.agents/**`, `docs/**` ou `*.md`, o `.github/workflows/ci.yml` ignora o disparo via `paths-ignore` — confirme explicitamente o status do PR antes do merge.
 3. Reconstrua a imagem `procurement-agent:local` e reinicie o container preservando variáveis de ambiente via arquivo temporário `0600` apagado no `finally` (nunca ecoe valores) até `/actuator/health` responder `UP`.
 4. Após CI 4/4 verde no PR de promoção, mergeie em `main` e sincronize `git checkout main && git pull origin main`.
 
@@ -103,7 +103,7 @@ Quando houver bugs reais `CRITICAL`, `HIGH` ou `MEDIUM`:
 1. Execute novamente `scripts/run_qa_session.py --mode multi-turn` (com novo `--sub`) e os casos red-team que haviam falhado diretamente contra `http://localhost:8088/`.
 2. Execute `--mode invariants` (`diff == 0.00` e `OTel errors: 0`).
 3. Se a aba do Chromium estiver aberta (`chrome_devtools` MCP), recarregue com `ignoreCache: true`.
-4. **Critério de parada do loop:** encerre quando **0** bugs `CRITICAL`, `HIGH` ou `MEDIUM` restarem abertos e a revalidação ao vivo fechar verde, **ou** após 3 waves consecutivas sem progresso real / bloqueio externo (como quota LLM, credencial ausente ou `PROCU-48` sem `CATALOG_EMBEDDINGS_API_KEY`).
+4. **Critério de parada do loop:** encerre quando **0** bugs `CRITICAL`, `HIGH` ou `MEDIUM` restarem abertos e a revalidação ao vivo fechar verde, **ou** após 3 waves consecutivas sem progresso real / bloqueio externo (como quota LLM, credencial ausente ou pendências de embeddings reais sem `CATALOG_EMBEDDINGS_API_KEY`).
 
 ## Examples
 
@@ -126,7 +126,7 @@ Resultado: tabela com veredito por variante (`PASS`/`WARN`/`BUG`), `conversation
 
 ### Erro: `401 Unauthorized` no navegador ou probe inicial
 Causa: JWT expirado após o container reiniciar ou passar mais de 1h (`exp`).
-Solução: em scripts, `run_qa_session.py` gera novo JWT com `iat/exp` atual e testa decodificação Base64 vs UTF-8 de `JWT_SECRET` automaticamente; no Chromium, faça novo login na UI após reload.
+Solução: em scripts, `run_qa_session.py` gera novo JWT com `iat/exp` atual usando `JWT_SECRET` em UTF-8 (mesmo padrão de `SecurityConfig`); no Chromium, faça novo login na UI após reload.
 
 ### Erro: `409 STALE_CONFIRMATION_PREVIEW` inesperado em `U-T10`
 Causa: payload de `/api/agent/orders/confirm` omitiu campos obrigatórios para `matchesPreview` (como `maxDeliveryDays` ou `beneficiaryTeam`), ou realmente existe prévia mais recente na conversa.
