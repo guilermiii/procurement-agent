@@ -149,6 +149,42 @@ class ProcurementAgentTest {
     }
 
     @Test
+    void shouldReturnNeutralQueryResponseOnReplayWhenPayloadWasRemovedByLgpdPolicy() {
+        ChatClient.Builder builder = mock(ChatClient.Builder.class);
+        ChatClient chatClient = mock(ChatClient.class);
+        when(builder.build()).thenReturn(chatClient);
+
+        PurchaseOrderRepository orderRepo = mock(PurchaseOrderRepository.class);
+        IdempotencyService idempotencyService = mock(IdempotencyService.class);
+        String key = "key-lgpd-scrubbed";
+
+        when(idempotencyService.computeAgentHash("gui", "TI", "qual meu orcamento?"))
+                .thenReturn("hash-lgpd");
+        when(idempotencyService.findAndValidate(key, "hash-lgpd"))
+                .thenReturn(
+                        Optional.of(new IdempotencyKeyRecord(key, "hash-lgpd", null, 200, null)));
+
+        ProcurementAgent agent =
+                new ProcurementAgent(
+                        builder,
+                        mock(ProcurementTools.class),
+                        new CostTracker(),
+                        mock(AuditService.class),
+                        orderRepo,
+                        idempotencyService,
+                        new ObjectMapper());
+
+        AgentOrderResponse response = agent.handleRequest(key, "gui", "qual meu orcamento?");
+
+        assertThat(response.responseMode()).isEqualTo(AgentResponseMode.QUERY);
+        assertThat(response.purchaseOrderId()).isNull();
+        assertThat(response.status()).isNull();
+        assertThat(response.ruleTriggered()).isEqualTo("IDEMPOTENT_REPLAY");
+        assertThat(response.justification()).contains("LGPD");
+        verify(chatClient, never()).prompt();
+    }
+
+    @Test
     void shouldUseEffectiveDepartmentAndRequestHashInShadowItFallbackAndRecordTelemetry() {
         ChatClient.Builder builder = mock(ChatClient.Builder.class);
         ChatClient chatClient = mock(ChatClient.class);

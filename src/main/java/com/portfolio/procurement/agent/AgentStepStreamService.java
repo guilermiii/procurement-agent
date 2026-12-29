@@ -10,10 +10,13 @@ import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.access.AccessDeniedException;
@@ -22,6 +25,9 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 @Service
 public class AgentStepStreamService {
+
+    public static final int DEFAULT_MAX_CONCURRENT_STREAMS = 32;
+    public static final String RULE_STREAM_CAPACITY_EXCEEDED = "STREAM_CAPACITY_EXCEEDED";
 
     private static final Logger log = LoggerFactory.getLogger(AgentStepStreamService.class);
     private static final String TRACE_ID_KEY = "traceId";
@@ -32,15 +38,29 @@ public class AgentStepStreamService {
 
     private final ProcurementAgent procurementAgent;
     private final Duration streamTimeout;
+    private final Semaphore concurrencySemaphore;
 
+    public AgentStepStreamService(ProcurementAgent procurementAgent, Duration streamTimeout) {
+        this(procurementAgent, streamTimeout, DEFAULT_MAX_CONCURRENT_STREAMS);
+    }
+
+    @Autowired
     public AgentStepStreamService(
             ProcurementAgent procurementAgent,
-            @Value("${procurement.agent.stream-timeout:PT60S}") Duration streamTimeout) {
+            @Value("${procurement.agent.stream-timeout:PT60S}") Duration streamTimeout,
+            @Value("${procurement.agent.stream-max-concurrent:32}") int maxConcurrentStreams) {
         this.procurementAgent = procurementAgent;
         this.streamTimeout =
                 streamTimeout != null && !streamTimeout.isNegative() && !streamTimeout.isZero()
                         ? streamTimeout
                         : Duration.ofSeconds(60);
+        int effectiveMax =
+                maxConcurrentStreams > 0 ? maxConcurrentStreams : DEFAULT_MAX_CONCURRENT_STREAMS;
+        this.concurrencySemaphore = new Semaphore(effectiveMax);
+    }
+
+    int availablePermits() {
+        return concurrencySemaphore.availablePermits();
     }
 
     public SseEmitter streamOrder(
@@ -54,30 +74,81 @@ public class AgentStepStreamService {
         AtomicBoolean closed = new AtomicBoolean(false);
         String traceId = MDC.get(TRACE_ID_KEY);
         String spanId = MDC.get(SPAN_ID_KEY);
-
         StreamSink sink = new SseStreamSink(emitter, closed);
-        emitter.onCompletion(() -> closed.set(true));
-        emitter.onTimeout(() -> handleTimeout(sink, traceId, spanId));
+
+        if (!concurrencySemaphore.tryAcquire()) {
+            AgentStreamErrorEvent capacityError =
+                    new AgentStreamErrorEvent(
+                            503,
+                            RULE_STREAM_CAPACITY_EXCEEDED,
+                            "Limite máximo de conexões simultâneas atingido. Tente novamente em instantes.",
+                            RULE_STREAM_CAPACITY_EXCEEDED,
+                            Instant.now(),
+                            traceId,
+                            spanId);
+            log.warn(
+                    "SSE stream rejected due to capacity limit traceId={} spanId={}",
+                    traceId,
+                    spanId);
+            sink.sendFinalErrorAndComplete(capacityError);
+            return emitter;
+        }
+
+        AtomicReference<Thread> workerRef = new AtomicReference<>();
+        AtomicBoolean permitReleased = new AtomicBoolean(false);
+        Runnable releasePermit =
+                () -> {
+                    if (permitReleased.compareAndSet(false, true)) {
+                        concurrencySemaphore.release();
+                    }
+                };
+
+        emitter.onCompletion(
+                () -> {
+                    if (closed.compareAndSet(false, true)) {
+                        interruptWorker(workerRef);
+                    }
+                });
+        emitter.onTimeout(() -> handleTimeout(sink, traceId, spanId, workerRef));
         emitter.onError(
                 ex -> {
                     closed.set(true);
+                    interruptWorker(workerRef);
                     log.debug("SSE stream closed with error for traceId={}", traceId);
                 });
-        Thread.ofVirtual()
-                .name("agent-sse-", 0)
-                .start(
-                        () ->
-                                executeStream(
-                                        idempotencyKey,
-                                        requester,
-                                        department,
-                                        message,
-                                        conversationId,
-                                        requireConfirmationPreview,
-                                        sink,
-                                        traceId,
-                                        spanId,
-                                        closed));
+
+        Thread worker =
+                Thread.ofVirtual()
+                        .name("agent-sse-", 0)
+                        .unstarted(
+                                () -> {
+                                    try {
+                                        executeStream(
+                                                idempotencyKey,
+                                                requester,
+                                                department,
+                                                message,
+                                                conversationId,
+                                                requireConfirmationPreview,
+                                                sink,
+                                                traceId,
+                                                spanId,
+                                                closed);
+                                    } finally {
+                                        workerRef.set(null);
+                                        sink.complete();
+                                        releasePermit.run();
+                                    }
+                                });
+        workerRef.set(worker);
+        try {
+            worker.start();
+        } catch (RuntimeException ex) {
+            workerRef.set(null);
+            sink.complete();
+            releasePermit.run();
+            throw ex;
+        }
         return emitter;
     }
 
@@ -131,11 +202,17 @@ public class AgentStepStreamService {
                         spanId);
             }
         } finally {
+            sink.complete();
             applyMdc(previousTraceId, previousSpanId);
         }
     }
 
     void handleTimeout(StreamSink sink, String traceId, String spanId) {
+        handleTimeout(sink, traceId, spanId, null);
+    }
+
+    void handleTimeout(
+            StreamSink sink, String traceId, String spanId, AtomicReference<Thread> workerRef) {
         AgentStreamErrorEvent timeoutEvent =
                 new AgentStreamErrorEvent(
                         504,
@@ -146,7 +223,17 @@ public class AgentStepStreamService {
                         traceId,
                         spanId);
         if (sink.sendFinalErrorAndComplete(timeoutEvent)) {
+            if (workerRef != null) {
+                interruptWorker(workerRef);
+            }
             log.warn("SSE stream timed out for traceId={} spanId={}", traceId, spanId);
+        }
+    }
+
+    private static void interruptWorker(AtomicReference<Thread> workerRef) {
+        Thread worker = workerRef.get();
+        if (worker != null && worker != Thread.currentThread()) {
+            worker.interrupt();
         }
     }
 

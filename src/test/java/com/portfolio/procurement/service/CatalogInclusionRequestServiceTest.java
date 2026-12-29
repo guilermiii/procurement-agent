@@ -116,6 +116,34 @@ class CatalogInclusionRequestServiceTest {
     }
 
     @Test
+    void createRequestRejectsWhenDuplicatePendingTriageExists() {
+        when(catalogItemRepository.findByNormalizedItemName("windows-server"))
+                .thenReturn(Optional.empty());
+        when(requestRepository.existsPendingTriageByNormalizedItemName("windows-server"))
+                .thenReturn(true);
+
+        ConflictException ex =
+                assertThrows(
+                        ConflictException.class,
+                        () ->
+                                service.createRequest(
+                                        new CreateCatalogInclusionRequest(
+                                                "windows-server",
+                                                null,
+                                                1,
+                                                "preciso de 1",
+                                                null,
+                                                null),
+                                        "alice",
+                                        "TI"));
+
+        assertEquals(
+                CatalogInclusionRequestService.RULE_CATALOG_INCLUSION_ALREADY_PENDING,
+                ex.getRuleTriggered());
+        verify(requestRepository, never()).save(any());
+    }
+
+    @Test
     void createRequestRejectsWhenItemAlreadyInCatalog() {
         CatalogItem existing =
                 new CatalogItem(

@@ -76,6 +76,8 @@ class AgentConversationIntegrationTest extends AbstractPostgresIntegrationTest {
     @Autowired private AgentMessageRepository messageRepository;
     @Autowired private AuditLogRepository auditLogRepository;
     @Autowired private IdempotencyKeyRepository idempotencyKeyRepository;
+    @Autowired private com.portfolio.procurement.repository.PurchaseOrderRepository orderRepository;
+    @Autowired private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
     @Autowired private ConversationExpirationJob conversationExpirationJob;
     @Autowired private ChatModel chatModel;
 
@@ -471,11 +473,11 @@ class AgentConversationIntegrationTest extends AbstractPostgresIntegrationTest {
     }
 
     @Test
-    void shouldExpireOverdueConversationsAndRespectGracePeriodAndActiveIdempotencyKeys() {
+    void shouldExpireOverdueConversationsPurgePastGracePeriodScrubPayloadsAndPreserveFiscalKeys() {
         String owner = "alice-lgpd-" + UUID.randomUUID();
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
 
-        // 1. Overdue ACTIVE -> should become EXPIRED, NOT purged yet
+        // 1. Overdue ACTIVE -> should become EXPIRED, NOT purged in the same cycle
         UUID overdueActiveId = UUID.randomUUID();
         conversationRepository.saveAndFlush(
                 new AgentConversation(
@@ -485,21 +487,39 @@ class AgentConversationIntegrationTest extends AbstractPostgresIntegrationTest {
                         AgentConversationStatus.ACTIVE,
                         now.minusMinutes(5),
                         now.minusDays(31)));
+        // Backdate updated_at to simulate downtime so we prove Stage 2 ignores newly-expired rows
+        jdbcTemplate.update(
+                "UPDATE agent_conversations SET updated_at = ? WHERE id = ?",
+                now.minusDays(10),
+                overdueActiveId);
 
-        // 2. EXPIRED past grace period WITHOUT active idempotency key -> should be purged
-        UUID purgeableId = UUID.randomUUID();
+        // 2. EXPIRED with updated_at past grace period AND recent non-PO idempotency key ->
+        // purged, response_payload scrubbed, idempotency row kept until P37D
+        UUID purgeableRecentKeyId = UUID.randomUUID();
+        String recentNonPoKey = "lgpd-recent-nopo-" + UUID.randomUUID();
         conversationRepository.saveAndFlush(
                 new AgentConversation(
-                        purgeableId,
+                        purgeableRecentKeyId,
                         owner,
                         "TI",
                         AgentConversationStatus.EXPIRED,
                         now.minusDays(10),
                         now.minusDays(40)));
+        jdbcTemplate.update(
+                "UPDATE agent_conversations SET updated_at = ? WHERE id = ?",
+                now.minusDays(8),
+                purgeableRecentKeyId);
+        idempotencyKeyRepository.saveAndFlush(
+                new IdempotencyKeyRecord(
+                        recentNonPoKey,
+                        "a".repeat(64),
+                        null,
+                        200,
+                        "{\"justification\":\"dado pessoal recente\"}"));
         messageRepository.saveAndFlush(
                 new AgentMessage(
-                        purgeableId,
-                        "no-idem-key-" + UUID.randomUUID(),
+                        purgeableRecentKeyId,
+                        recentNonPoKey,
                         AgentMessageRole.USER,
                         "mensagem antiga",
                         null,
@@ -510,32 +530,99 @@ class AgentConversationIntegrationTest extends AbstractPostgresIntegrationTest {
                         BigDecimal.ZERO,
                         now.minusDays(40)));
 
-        // 3. EXPIRED past grace period WITH active idempotency key -> must NOT be purged
-        UUID retainedId = UUID.randomUUID();
-        String activeKey = "retained-idem-" + UUID.randomUUID();
+        // 3. EXPIRED past grace period WITH old non-PO idempotency key (> P37D) ->
+        // conversation purged AND non-PO idempotency row removed in Stage 3
+        UUID purgeableOldKeyId = UUID.randomUUID();
+        String oldNonPoKey = "lgpd-old-nopo-" + UUID.randomUUID();
         conversationRepository.saveAndFlush(
                 new AgentConversation(
-                        retainedId,
+                        purgeableOldKeyId,
                         owner,
                         "TI",
                         AgentConversationStatus.EXPIRED,
-                        now.minusDays(10),
-                        now.minusDays(40)));
+                        now.minusDays(40),
+                        now.minusDays(70)));
+        jdbcTemplate.update(
+                "UPDATE agent_conversations SET updated_at = ? WHERE id = ?",
+                now.minusDays(39),
+                purgeableOldKeyId);
         idempotencyKeyRepository.saveAndFlush(
-                new IdempotencyKeyRecord(activeKey, "a".repeat(64), null, 200));
+                new IdempotencyKeyRecord(
+                        oldNonPoKey,
+                        "b".repeat(64),
+                        null,
+                        200,
+                        "{\"justification\":\"dado pessoal expirado\"}"));
+        jdbcTemplate.update(
+                "UPDATE idempotency_keys SET created_at = ? WHERE idempotency_key = ?",
+                now.minusDays(38),
+                oldNonPoKey);
         messageRepository.saveAndFlush(
                 new AgentMessage(
-                        retainedId,
-                        activeKey,
+                        purgeableOldKeyId,
+                        oldNonPoKey,
                         AgentMessageRole.USER,
-                        "mensagem retida por idempotencia",
+                        "mensagem muito antiga",
                         null,
                         null,
                         null,
                         0,
                         0,
                         BigDecimal.ZERO,
-                        now.minusDays(40)));
+                        now.minusDays(70)));
+
+        // 4. EXPIRED past grace period WITH fiscal PO idempotency key (> P37D) ->
+        // conversation purged, response_payload scrubbed, PO idempotency row PRESERVED
+        String fiscalKey = "lgpd-fiscal-po-" + UUID.randomUUID();
+        com.portfolio.procurement.model.PurchaseOrder po =
+                orderRepository.saveAndFlush(
+                        new com.portfolio.procurement.model.PurchaseOrder(
+                                fiscalKey,
+                                owner,
+                                "TI",
+                                "mouse sem fio",
+                                1,
+                                null,
+                                new BigDecimal("100.00"),
+                                com.portfolio.procurement.model.OrderStatus.REJECTED,
+                                "Motivo fiscal"));
+        UUID purgeableFiscalConvId = UUID.randomUUID();
+        conversationRepository.saveAndFlush(
+                new AgentConversation(
+                        purgeableFiscalConvId,
+                        owner,
+                        "TI",
+                        AgentConversationStatus.EXPIRED,
+                        now.minusDays(40),
+                        now.minusDays(70)));
+        jdbcTemplate.update(
+                "UPDATE agent_conversations SET updated_at = ? WHERE id = ?",
+                now.minusDays(39),
+                purgeableFiscalConvId);
+        idempotencyKeyRepository.saveAndFlush(
+                new IdempotencyKeyRecord(
+                        fiscalKey,
+                        "c".repeat(64),
+                        po.getId(),
+                        200,
+                        "{\"justification\":\"conversa fiscal\"}"));
+        jdbcTemplate.update(
+                "UPDATE idempotency_keys SET created_at = ? WHERE idempotency_key = ?",
+                now.minusDays(40),
+                fiscalKey);
+        messageRepository.saveAndFlush(
+                new AgentMessage(
+                        purgeableFiscalConvId,
+                        fiscalKey,
+                        AgentMessageRole.USER,
+                        "mensagem ligada a PO",
+                        null,
+                        po.getId(),
+                        null,
+                        0,
+                        0,
+                        BigDecimal.ZERO,
+                        now.minusDays(70)));
 
         conversationExpirationJob.expireAndPurgeConversations();
 
@@ -544,8 +631,23 @@ class AgentConversationIntegrationTest extends AbstractPostgresIntegrationTest {
                 .get()
                 .extracting(AgentConversation::getStatus)
                 .isEqualTo(AgentConversationStatus.EXPIRED);
-        assertThat(conversationRepository.findById(purgeableId)).isEmpty();
-        assertThat(conversationRepository.findById(retainedId)).isPresent();
+        assertThat(conversationRepository.findById(purgeableRecentKeyId)).isEmpty();
+        assertThat(idempotencyKeyRepository.findById(recentNonPoKey))
+                .isPresent()
+                .get()
+                .extracting(IdempotencyKeyRecord::getResponsePayload)
+                .isNull();
+        assertThat(conversationRepository.findById(purgeableOldKeyId)).isEmpty();
+        assertThat(idempotencyKeyRepository.findById(oldNonPoKey)).isEmpty();
+        assertThat(conversationRepository.findById(purgeableFiscalConvId)).isEmpty();
+        assertThat(idempotencyKeyRepository.findById(fiscalKey))
+                .isPresent()
+                .get()
+                .satisfies(
+                        rec -> {
+                            assertThat(rec.getPurchaseOrderId()).isEqualTo(po.getId());
+                            assertThat(rec.getResponsePayload()).isNull();
+                        });
 
         // Posting a new turn to the expired conversation returns 409 CONVERSATION_EXPIRED
         ResponseEntity<String> expiredTurnResp =
@@ -558,6 +660,58 @@ class AgentConversationIntegrationTest extends AbstractPostgresIntegrationTest {
                         String.class);
         assertThat(expiredTurnResp.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
         assertThat(expiredTurnResp.getBody()).contains("CONVERSATION_EXPIRED");
+    }
+
+    @Test
+    void shouldReturnNeutralQueryReplayAfterLgpdDeletionOfQueryConversation() {
+        when(chatModel.call(any(Prompt.class)))
+                .thenReturn(
+                        new ChatResponse(
+                                List.of(
+                                        new Generation(
+                                                new AssistantMessage(
+                                                        "Seu saldo de TI e R$ 10.000.")))));
+
+        String alice = "alice-lgpd-replay-" + UUID.randomUUID();
+        String key = "lgpd-q-replay-" + UUID.randomUUID();
+        String question = "qual meu orcamento disponivel?";
+
+        ResponseEntity<AgentOrderResponse> firstResp =
+                restTemplate.exchange(
+                        "/api/agent/orders",
+                        HttpMethod.POST,
+                        new HttpEntity<>(
+                                new AgentOrderRequest(alice, question),
+                                authHeaders(alice, "TI", key)),
+                        AgentOrderResponse.class);
+        assertThat(firstResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        UUID convId = firstResp.getBody().conversationId();
+        assertThat(convId).isNotNull();
+
+        ResponseEntity<Void> deleteResp =
+                restTemplate.exchange(
+                        "/api/agent/conversations/" + convId,
+                        HttpMethod.DELETE,
+                        new HttpEntity<>(authHeaders(alice, "TI", null)),
+                        Void.class);
+        assertThat(deleteResp.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+
+        ResponseEntity<AgentOrderResponse> replayResp =
+                restTemplate.exchange(
+                        "/api/agent/orders",
+                        HttpMethod.POST,
+                        new HttpEntity<>(
+                                new AgentOrderRequest(alice, question),
+                                authHeaders(alice, "TI", key)),
+                        AgentOrderResponse.class);
+        assertThat(replayResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        AgentOrderResponse replay = replayResp.getBody();
+        assertThat(replay).isNotNull();
+        assertThat(replay.responseMode()).isEqualTo(AgentResponseMode.QUERY);
+        assertThat(replay.status()).isNull();
+        assertThat(replay.purchaseOrderId()).isNull();
+        assertThat(replay.ruleTriggered()).isEqualTo("IDEMPOTENT_REPLAY");
+        assertThat(replay.justification()).contains("LGPD");
     }
 
     @Test

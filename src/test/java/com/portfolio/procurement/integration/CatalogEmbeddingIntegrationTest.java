@@ -189,11 +189,7 @@ class CatalogEmbeddingIntegrationTest {
                                                     .formatted(itemName)))
                     .andExpect(status().isCreated());
 
-            Integer indexedCount =
-                    jdbcTemplate.queryForObject(
-                            "SELECT COUNT(*) FROM catalog_items WHERE item_name = ? AND embedding IS NOT NULL AND embedding_model = 'stub-local-1536' AND embedding_updated_at IS NOT NULL",
-                            Integer.class,
-                            itemName);
+            Integer indexedCount = awaitIndexedCount(itemName, 1, 5000);
             assertThat(indexedCount).isEqualTo(1);
 
             Integer vectorDims =
@@ -262,6 +258,9 @@ class CatalogEmbeddingIntegrationTest {
                                                     .formatted(webcamName)))
                     .andExpect(status().isCreated());
 
+            assertThat(awaitIndexedCount(monitorName, 1, 5000)).isEqualTo(1);
+            assertThat(awaitIndexedCount(webcamName, 1, 5000)).isEqualTo(1);
+
             List<CatalogLookupService.ScoredCatalogMatch> matches =
                     catalogLookupService.searchCatalogScored(
                             "tela panoramica para edicao de video", 5);
@@ -271,6 +270,24 @@ class CatalogEmbeddingIntegrationTest {
             assertThat(matches.getFirst().score())
                     .isBetween(1, CatalogLookupService.SCORE_PARTIAL_ITEM_NAME - 1);
             assertThat(matches).extracting(m -> m.item().itemName()).doesNotContain(webcamName);
+        }
+
+        private Integer awaitIndexedCount(String itemName, int expected, long timeoutMs)
+                throws InterruptedException {
+            long deadline = System.currentTimeMillis() + timeoutMs;
+            Integer count = 0;
+            while (System.currentTimeMillis() < deadline) {
+                count =
+                        jdbcTemplate.queryForObject(
+                                "SELECT COUNT(*) FROM catalog_items WHERE item_name = ? AND embedding IS NOT NULL AND embedding_model = 'stub-local-1536' AND embedding_updated_at IS NOT NULL",
+                                Integer.class,
+                                itemName);
+                if (count != null && count == expected) {
+                    return count;
+                }
+                Thread.sleep(25);
+            }
+            return count;
         }
     }
 }

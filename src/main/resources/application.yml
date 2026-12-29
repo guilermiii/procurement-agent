@@ -23,6 +23,11 @@ spring:
     enabled: true
     locations: classpath:db/migration
 
+  http:
+    client:
+      connect-timeout: ${HTTP_CLIENT_CONNECT_TIMEOUT:5s}
+      read-timeout: ${HTTP_CLIENT_READ_TIMEOUT:55s}
+
   ai:
     openai:
       base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
@@ -40,6 +45,9 @@ procurement:
       secret: ${JWT_SECRET:}
   agent:
     stream-timeout: ${AGENT_STREAM_TIMEOUT:PT60S}
+    stream-max-concurrent: ${AGENT_STREAM_MAX_CONCURRENT:32}
+  idempotency:
+    ttl: ${IDEMPOTENCY_TTL:P37D}
   budget-hold:
     enabled: ${BUDGET_HOLD_SWEEP_ENABLED:true}
     ttl: ${BUDGET_HOLD_TTL:PT24H}

@@ -259,6 +259,55 @@ class CatalogEmbeddingIndexServiceTest {
     }
 
     @Test
+    void skipsConcurrentReindexWhenAnotherRunIsAlreadyInProgress() throws Exception {
+        CatalogEmbeddingProperties props = enabledProps(2, 5);
+        CatalogEmbeddingIndexService service =
+                new CatalogEmbeddingIndexService(
+                        props, embeddingProvider, catalogItemRepository, jdbcTemplate, FIXED_CLOCK);
+        CatalogItem item =
+                withId(
+                        new CatalogItem(
+                                "Monitor UltraWide",
+                                ItemCategory.HARDWARE,
+                                "hardware_monitor",
+                                BillingCycle.ONE_TIME,
+                                DataClassification.INTERNAL,
+                                true),
+                        10L);
+        java.util.concurrent.CountDownLatch enteredEmbed =
+                new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch releaseEmbed =
+                new java.util.concurrent.CountDownLatch(1);
+
+        when(jdbcTemplate.queryForList(anyString(), eq(Long.class), eq(0L), eq(5)))
+                .thenReturn(List.of(10L));
+        when(catalogItemRepository.findById(10L)).thenReturn(Optional.of(item));
+        when(embeddingProvider.model()).thenReturn("stub-embed-v1");
+        when(embeddingProvider.embed(anyString()))
+                .thenAnswer(
+                        inv -> {
+                            enteredEmbed.countDown();
+                            releaseEmbed.await(5, java.util.concurrent.TimeUnit.SECONDS);
+                            return Optional.of(new float[] {0.5f, -0.5f});
+                        });
+        when(jdbcTemplate.update(
+                        anyString(), anyString(), anyString(), any(Timestamp.class), eq(10L)))
+                .thenReturn(1);
+
+        try (java.util.concurrent.ExecutorService pool =
+                java.util.concurrent.Executors.newSingleThreadExecutor()) {
+            java.util.concurrent.Future<Integer> first =
+                    pool.submit(service::reindexMissingEmbeddings);
+            assertThat(enteredEmbed.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+
+            assertThat(service.reindexMissingEmbeddings()).isZero();
+
+            releaseEmbed.countDown();
+            assertThat(first.get(5, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(1);
+        }
+    }
+
+    @Test
     void noOpProviderReturnsEmptyAndConfiguredModel() {
         CatalogEmbeddingProperties props = CatalogEmbeddingProperties.disabled();
         NoOpCatalogEmbeddingProvider provider = new NoOpCatalogEmbeddingProvider(props);
