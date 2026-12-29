@@ -79,3 +79,18 @@ Reavaliar e evoluir para **Opção B (`pg_trgm`)** ou **Opção C (`pgvector`, `
 1. O catálogo ultrapassar ~`1.000` itens ou a varredura em memória impactar o p95 de latência.
 2. Métricas de uso mostrarem > `20%` de buscas sem match mesmo após manutenção básica de aliases (demanda real por busca semântica conceitual).
 3. O fluxo V2 de solicitação de inclusão no catálogo (`RF-07`) gerar demanda recorrente por deduplicação semântica de novos itens propostos.
+
+---
+
+## 7. Atualização V3 (`PROCU-37` / `RF-10A`) — Infraestrutura `pgvector` e Indexação Feature-Flagged
+
+Como preparação incremental e de **custo zero no CI** para a evolução semântica (`RF-10`), o `PROCU-37` habilita a fundação `pgvector` sem alterar ainda o ranking lexical determinístico (que permanece padrão até `PROCU-42` / `RF-10B`):
+
+1. **Imagem PostgreSQL 17 com `pgvector`:** `docker-compose.yml` e `SharedPostgresContainer` passam a utilizar `pgvector/pgvector:pg17` (mantendo compatibilidade total com PostgreSQL 17 e Flyway `V1..V12`).
+2. **Schema preparado (`V13__catalog_item_embeddings.sql`):** ativa `CREATE EXTENSION IF NOT EXISTS vector`, adiciona as colunas *nullable* `embedding vector(1536)`, `embedding_model` e `embedding_updated_at` em `catalog_items` e cria um índice parcial HNSW (`WHERE embedding IS NOT NULL`) com `vector_cosine_ops`.
+3. **Fronteira JPA enxuta:** o tipo `vector(1536)` não é mapeado como atributo Hibernate em `CatalogItem` (evitando acoplamento a extensões externas); leitura/escrita do vetor ocorre via `JdbcTemplate` em `CatalogEmbeddingIndexService`.
+4. **Indexação controlada por feature flag (`procurement.embeddings.enabled`):**
+   - Padrão `false` (`CATALOG_EMBEDDINGS_ENABLED=false`) em produção e no CI: `NoOpCatalogEmbeddingProvider` é registrado, zero chamadas externas e zero custo.
+   - Quando `true`, `OpenAiCompatibleEmbeddingProvider` (ou stub/mock em testes de integração) vetoriza o texto canônico do item via `afterCommit` em `MasterDataAdminService.createCatalogItem(...)` e em lote idempotente via `CatalogEmbeddingIndexService.reindexMissingEmbeddings()`.
+   - Falhas de vetorização são tratadas de forma resiliente (log `WARN` sem interromper o cadastro do item), mantendo `embedding = NULL` para reprocessamento futuro.
+5. **Fora desta etapa:** busca híbrida lexical+vetorial e suite de evals semânticos permanecem no escopo de `PROCU-42` (`RF-10B`).
