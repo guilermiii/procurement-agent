@@ -78,6 +78,28 @@ public class CatalogInclusionRequest {
             String requesterSub,
             String department,
             UUID conversationId) {
+        this(
+                itemName,
+                editionOrVersion,
+                estimatedQuantity,
+                justification,
+                beneficiaryTeam,
+                requesterSub,
+                department,
+                conversationId,
+                null);
+    }
+
+    public CatalogInclusionRequest(
+            String itemName,
+            String editionOrVersion,
+            Integer estimatedQuantity,
+            String justification,
+            String beneficiaryTeam,
+            String requesterSub,
+            String department,
+            UUID conversationId,
+            Instant createdAt) {
         this.itemName = itemName;
         this.editionOrVersion = editionOrVersion;
         this.estimatedQuantity = estimatedQuantity;
@@ -87,18 +109,28 @@ public class CatalogInclusionRequest {
         this.department = department;
         this.conversationId = conversationId;
         this.status = CatalogInclusionStatus.PENDING_TRIAGE;
+        if (createdAt != null) {
+            this.createdAt = createdAt;
+            this.updatedAt = createdAt;
+        }
     }
 
     @PrePersist
     void onCreate() {
         Instant now = Instant.now();
-        this.createdAt = now;
-        this.updatedAt = now;
+        if (this.createdAt == null) {
+            this.createdAt = now;
+        }
+        if (this.updatedAt == null) {
+            this.updatedAt = this.createdAt;
+        }
     }
 
     @PreUpdate
     void onUpdate() {
-        this.updatedAt = Instant.now();
+        if (this.updatedAt == null) {
+            this.updatedAt = Instant.now();
+        }
     }
 
     public void approve(String actorSub, String notes, Long catalogItemId, Instant decidedAt) {
@@ -107,6 +139,9 @@ public class CatalogInclusionRequest {
         this.triageNotes = notes;
         this.createdCatalogItemId = catalogItemId;
         this.decidedAt = decidedAt;
+        if (decidedAt != null) {
+            this.updatedAt = decidedAt;
+        }
     }
 
     public void reject(String actorSub, String notes, Instant decidedAt) {
@@ -114,6 +149,9 @@ public class CatalogInclusionRequest {
         this.decidedBy = actorSub;
         this.triageNotes = notes;
         this.decidedAt = decidedAt;
+        if (decidedAt != null) {
+            this.updatedAt = decidedAt;
+        }
     }
 
     public Long getId() {

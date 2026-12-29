@@ -5,20 +5,21 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
+import jakarta.validation.constraints.Size;
 import java.math.BigDecimal;
 
 public record CreateOrderRequest(
         String requester,
         String department,
-        @NotBlank String itemName,
+        @NotBlank @Size(max = 200) String itemName,
         @NotNull @Positive @Max(10000) Integer quantity,
         Long supplierId,
         @Positive Integer maxDeliveryDays,
-        String agentJustification,
+        @Size(max = 1000) String agentJustification,
         @PositiveOrZero Integer promptTokens,
         @PositiveOrZero Integer completionTokens,
         @PositiveOrZero BigDecimal estimatedCostUsd,
-        String beneficiaryTeam) {
+        @Size(max = 100) String beneficiaryTeam) {
 
     public CreateOrderRequest(
             String requester,

@@ -233,8 +233,9 @@ class ConversationServiceTest {
         boolean firstAcquired = conversationService.tryAcquireTurnLock(convId, "key-1");
         assertThat(firstAcquired).isTrue();
 
-        boolean duplicateInFlight = conversationService.tryAcquireTurnLock(convId, "key-1");
-        assertThat(duplicateInFlight).isFalse();
+        assertThatThrownBy(() -> conversationService.tryAcquireTurnLock(convId, "key-1"))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("CONVERSATION_TURN_IN_PROGRESS");
 
         assertThatThrownBy(() -> conversationService.tryAcquireTurnLock(convId, "key-2"))
                 .isInstanceOf(ConflictException.class)
@@ -412,5 +413,27 @@ class ConversationServiceTest {
         } finally {
             conversationService.releaseTurnLock(convId, "key-in-flight");
         }
+    }
+
+    @Test
+    void shouldValidateOwnershipBeforeAcquiringTurnLock() {
+        UUID convId = UUID.randomUUID();
+        AgentConversation conv =
+                new AgentConversation(
+                        convId,
+                        "alice",
+                        "TI",
+                        AgentConversationStatus.ACTIVE,
+                        FIXED_NOW.plusDays(10),
+                        FIXED_NOW);
+        when(conversationRepository.findByIdAndOwnerSubNormalized(convId, "alice"))
+                .thenReturn(Optional.of(conv));
+        when(conversationRepository.findByIdAndOwnerSubNormalized(convId, "bob"))
+                .thenReturn(Optional.empty());
+
+        conversationService.validateOwnership(null, "alice");
+        conversationService.validateOwnership(convId, "alice");
+        assertThatThrownBy(() -> conversationService.validateOwnership(convId, "bob"))
+                .isInstanceOf(ResourceNotFoundException.class);
     }
 }

@@ -4,8 +4,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.when;
 
+import com.portfolio.procurement.dto.AgentOrderConfirmRequest;
 import com.portfolio.procurement.dto.CreateOrderRequest;
+import com.portfolio.procurement.model.ApproverRole;
+import com.portfolio.procurement.model.ExpenseType;
 import com.portfolio.procurement.model.IdempotencyKeyRecord;
+import com.portfolio.procurement.model.OrderStatus;
 import com.portfolio.procurement.repository.IdempotencyKeyRepository;
 import java.math.BigDecimal;
 import java.util.Optional;
@@ -107,5 +111,94 @@ class IdempotencyServiceTest {
 
         assertThat(nullConvHash).isEqualTo(legacyHash).hasSize(64);
         assertThat(conv1Hash).hasSize(64).isNotEqualTo(legacyHash).isNotEqualTo(conv2Hash);
+    }
+
+    @Test
+    void shouldNotCollideAgentHashWhenMessageEndsWithPreviewSuffix() {
+        String nonPreviewWithSuffix =
+                idempotencyService.computeAgentHash("gui", "TI", "foo|PREVIEW", null, false);
+        String previewWithoutSuffix =
+                idempotencyService.computeAgentHash("gui", "TI", "foo", null, true);
+
+        assertThat(nonPreviewWithSuffix).isNotEqualTo(previewWithoutSuffix);
+        assertThat(nonPreviewWithSuffix)
+                .isEqualTo(idempotencyService.computeAgentHash("gui", "TI", "foo|PREVIEW"));
+
+        UUID convId = UUID.fromString("00000000-0000-0000-0000-000000000009");
+        String convNonPreview =
+                idempotencyService.computeAgentHash("gui", "TI", "foo|PREVIEW", convId, false);
+        String convPreview = idempotencyService.computeAgentHash("gui", "TI", "foo", convId, true);
+        assertThat(convNonPreview).isNotEqualTo(convPreview);
+    }
+
+    @Test
+    void shouldIncludeBeneficiaryTeamJustificationAndPreviewFieldsInConfirmHash() {
+        AgentOrderConfirmRequest base =
+                new AgentOrderConfirmRequest(
+                        null,
+                        "monitor 27 polegadas",
+                        1,
+                        10L,
+                        5,
+                        new BigDecimal("1800.00"),
+                        new BigDecimal("1800.00"),
+                        "engenharia",
+                        "dev setup");
+        AgentOrderConfirmRequest diffTeam =
+                new AgentOrderConfirmRequest(
+                        null,
+                        "monitor 27 polegadas",
+                        1,
+                        10L,
+                        5,
+                        new BigDecimal("1800.00"),
+                        new BigDecimal("1800.00"),
+                        "plataforma",
+                        "dev setup");
+        AgentOrderConfirmRequest diffJust =
+                new AgentOrderConfirmRequest(
+                        null,
+                        "monitor 27 polegadas",
+                        1,
+                        10L,
+                        5,
+                        new BigDecimal("1800.00"),
+                        new BigDecimal("1800.00"),
+                        "engenharia",
+                        "outra justificativa");
+        AgentOrderConfirmRequest diffBinding =
+                new AgentOrderConfirmRequest(
+                        null,
+                        "monitor 27 polegadas",
+                        1,
+                        10L,
+                        5,
+                        new BigDecimal("1800.00"),
+                        new BigDecimal("1800.00"),
+                        "engenharia",
+                        "dev setup",
+                        ExpenseType.CAPEX,
+                        ApproverRole.IT_MANAGER,
+                        OrderStatus.PENDING_APPROVAL,
+                        3);
+
+        String baseHash = idempotencyService.computeAgentConfirmHash("gui", "TI", base);
+        assertThat(baseHash)
+                .isNotEqualTo(idempotencyService.computeAgentConfirmHash("gui", "TI", diffTeam))
+                .isNotEqualTo(idempotencyService.computeAgentConfirmHash("gui", "TI", diffJust))
+                .isNotEqualTo(idempotencyService.computeAgentConfirmHash("gui", "TI", diffBinding));
+    }
+
+    @Test
+    void shouldReturnWhetherResponsePayloadWasFilledConditionally() {
+        when(idempotencyKeyRepository.fillResponsePayloadIfNull("k1", "h1", "{\"ok\":true}"))
+                .thenReturn(1);
+        when(idempotencyKeyRepository.fillResponsePayloadIfNull("k2", "h2", "{\"ok\":true}"))
+                .thenReturn(0);
+
+        assertThat(idempotencyService.saveResponsePayloadIfAbsent("k1", "h1", "{\"ok\":true}"))
+                .isTrue();
+        assertThat(idempotencyService.saveResponsePayloadIfAbsent("k2", "h2", "{\"ok\":true}"))
+                .isFalse();
     }
 }

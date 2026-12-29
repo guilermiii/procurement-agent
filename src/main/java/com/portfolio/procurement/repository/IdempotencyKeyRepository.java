@@ -24,4 +24,20 @@ public interface IdempotencyKeyRepository extends JpaRepository<IdempotencyKeyRe
                     """,
             nativeQuery = true)
     int clearResponsePayloadByConversationId(@Param("conversationId") UUID conversationId);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query(
+            value =
+                    """
+                    UPDATE idempotency_keys
+                    SET response_payload = :responsePayload
+                    WHERE idempotency_key = :idempotencyKey
+                      AND request_hash = :requestHash
+                      AND response_payload IS NULL
+                    """,
+            nativeQuery = true)
+    int fillResponsePayloadIfNull(
+            @Param("idempotencyKey") String idempotencyKey,
+            @Param("requestHash") String requestHash,
+            @Param("responsePayload") String responsePayload);
 }

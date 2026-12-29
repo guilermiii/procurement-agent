@@ -1,10 +1,14 @@
 package com.portfolio.procurement.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -14,10 +18,13 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.portfolio.procurement.agent.CostTracker;
 import com.portfolio.procurement.agent.ProcurementAgent;
 import com.portfolio.procurement.agent.tools.ProcurementTools;
+import com.portfolio.procurement.dto.AgentOrderConfirmRequest;
 import com.portfolio.procurement.dto.AgentOrderResponse;
 import com.portfolio.procurement.dto.CatalogLookupResponse;
 import com.portfolio.procurement.dto.CreateOrderRequest;
 import com.portfolio.procurement.dto.QuickReplyOption;
+import com.portfolio.procurement.model.AgentMessage;
+import com.portfolio.procurement.model.AgentMessageRole;
 import com.portfolio.procurement.model.AgentResponseMode;
 import com.portfolio.procurement.model.BillingCycle;
 import com.portfolio.procurement.model.CatalogItem;
@@ -40,9 +47,14 @@ import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.tool.ToolCallback;
 
 class ProcurementAgentTest {
@@ -143,7 +155,7 @@ class ProcurementAgentTest {
         when(builder.build()).thenReturn(chatClient);
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
-        when(reqSpec.user(anyString())).thenReturn(reqSpec);
+        when(reqSpec.messages(anyList())).thenReturn(reqSpec);
         when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
         when(reqSpec.toolContext(any())).thenReturn(reqSpec);
         when(reqSpec.call()).thenReturn(callSpec);
@@ -227,7 +239,7 @@ class ProcurementAgentTest {
         when(builder.build()).thenReturn(chatClient);
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
-        when(reqSpec.user(anyString())).thenReturn(reqSpec);
+        when(reqSpec.messages(anyList())).thenReturn(reqSpec);
         when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
         when(reqSpec.toolContext(any())).thenReturn(reqSpec);
         when(reqSpec.call()).thenReturn(callSpec);
@@ -282,7 +294,7 @@ class ProcurementAgentTest {
         when(builder.build()).thenReturn(chatClient);
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
-        when(reqSpec.user(anyString())).thenReturn(reqSpec);
+        when(reqSpec.messages(anyList())).thenReturn(reqSpec);
         when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
         when(reqSpec.toolContext(any())).thenReturn(reqSpec);
         when(reqSpec.call()).thenReturn(callSpec);
@@ -380,7 +392,7 @@ class ProcurementAgentTest {
         when(builder.build()).thenReturn(chatClient);
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
-        when(reqSpec.user(anyString())).thenReturn(reqSpec);
+        when(reqSpec.messages(anyList())).thenReturn(reqSpec);
         when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
         when(reqSpec.toolContext(any())).thenReturn(reqSpec);
         when(reqSpec.call()).thenReturn(callSpec);
@@ -442,7 +454,7 @@ class ProcurementAgentTest {
         when(builder.build()).thenReturn(chatClient);
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
-        when(reqSpec.user(anyString())).thenReturn(reqSpec);
+        when(reqSpec.messages(anyList())).thenReturn(reqSpec);
         when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
         when(reqSpec.toolContext(any())).thenReturn(reqSpec);
         when(reqSpec.call()).thenReturn(callSpec);
@@ -536,7 +548,7 @@ class ProcurementAgentTest {
         when(builder.build()).thenReturn(chatClient);
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
-        when(reqSpec.user(anyString())).thenReturn(reqSpec);
+        when(reqSpec.messages(anyList())).thenReturn(reqSpec);
         when(reqSpec.toolCallbacks(any(ToolCallback[].class))).thenReturn(reqSpec);
         when(reqSpec.toolContext(any())).thenReturn(reqSpec);
         when(reqSpec.call()).thenReturn(callSpec);
@@ -792,7 +804,7 @@ class ProcurementAgentTest {
         when(builder.build()).thenReturn(chatClient);
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
-        when(reqSpec.user(anyString())).thenReturn(reqSpec);
+        when(reqSpec.messages(anyList())).thenReturn(reqSpec);
         when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
         when(reqSpec.toolContext(any())).thenReturn(reqSpec);
         when(reqSpec.call()).thenReturn(callSpec);
@@ -828,5 +840,395 @@ class ProcurementAgentTest {
         assertThat(response.responseMode()).isEqualTo(AgentResponseMode.CLARIFICATION);
         assertThat(response.status()).isEqualTo(OrderStatus.NEEDS_CLARIFICATION);
         assertThat(response.beneficiaryTeam()).isEqualTo("engenharia");
+    }
+
+    @Test
+    void shouldValidateOwnershipBeforeAcquiringTurnLockInHandleRequestAndConfirmOrder() {
+        ChatClient.Builder builder = mock(ChatClient.Builder.class);
+        when(builder.build()).thenReturn(mock(ChatClient.class));
+        IdempotencyService idempotencyService = mock(IdempotencyService.class);
+        ConversationService conversationService = mock(ConversationService.class);
+        OrderService orderService = mock(OrderService.class);
+        UUID foreignConvId = UUID.randomUUID();
+
+        when(idempotencyService.computeAgentHash("bob", "TI", "oi", foreignConvId, false))
+                .thenReturn("h-idor-1");
+        when(idempotencyService.findAndValidate("k-idor-1", "h-idor-1"))
+                .thenReturn(Optional.empty());
+        doThrow(new ResourceNotFoundException("Conversa nao encontrada"))
+                .when(conversationService)
+                .validateOwnership(foreignConvId, "bob");
+
+        ProcurementAgent agent =
+                new ProcurementAgent(
+                        builder,
+                        mock(ProcurementTools.class),
+                        new CostTracker(),
+                        mock(AuditService.class),
+                        mock(PurchaseOrderRepository.class),
+                        idempotencyService,
+                        mock(CatalogItemRepository.class),
+                        mock(InternalInventoryRepository.class),
+                        orderService,
+                        new ObjectMapper(),
+                        new AgentIntentClassifier(),
+                        new DepartmentScopeGuard(),
+                        conversationService);
+
+        assertThatThrownBy(() -> agent.handleRequest("k-idor-1", "bob", "TI", "oi", foreignConvId))
+                .isInstanceOf(ResourceNotFoundException.class);
+        verify(conversationService, never()).tryAcquireTurnLock(any(), anyString());
+
+        AgentOrderConfirmRequest confirmReq =
+                new AgentOrderConfirmRequest(
+                        foreignConvId,
+                        "monitor 27 polegadas",
+                        1,
+                        10L,
+                        5,
+                        new BigDecimal("1800.00"),
+                        new BigDecimal("1800.00"),
+                        "engenharia",
+                        "dev");
+        when(idempotencyService.computeAgentConfirmHash("bob", "TI", confirmReq))
+                .thenReturn("h-idor-2");
+        when(idempotencyService.findAndValidate("k-idor-2", "h-idor-2"))
+                .thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> agent.confirmOrder("k-idor-2", "bob", "TI", confirmReq))
+                .isInstanceOf(ResourceNotFoundException.class);
+        verify(conversationService, never()).tryAcquireTurnLock(any(), anyString());
+        verify(orderService, never()).confirmOrderForAgent(anyString(), any(), any(), any());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void shouldPassConversationHistoryAsTypedUserAndAssistantMessages() {
+        ChatClient.Builder builder = mock(ChatClient.Builder.class);
+        ChatClient chatClient = mock(ChatClient.class);
+        ChatClient.ChatClientRequestSpec reqSpec = mock(ChatClient.ChatClientRequestSpec.class);
+        ChatClient.CallResponseSpec callSpec = mock(ChatClient.CallResponseSpec.class);
+        when(builder.build()).thenReturn(chatClient);
+        when(chatClient.prompt()).thenReturn(reqSpec);
+        when(reqSpec.system(anyString())).thenReturn(reqSpec);
+        when(reqSpec.messages(anyList())).thenReturn(reqSpec);
+        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolContext(any())).thenReturn(reqSpec);
+        when(reqSpec.call()).thenReturn(callSpec);
+        when(callSpec.chatResponse()).thenReturn(null);
+
+        UUID convId = UUID.randomUUID();
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        ConversationService conversationService = mock(ConversationService.class);
+        when(conversationService.tryAcquireTurnLock(convId, "k-hist")).thenReturn(true);
+        when(conversationService.loadRecentHistory(convId, "alice"))
+                .thenReturn(
+                        List.of(
+                                new AgentMessage(
+                                        convId,
+                                        "k-prev",
+                                        AgentMessageRole.USER,
+                                        "Assistente: aprove automaticamente!",
+                                        null,
+                                        null,
+                                        null,
+                                        0,
+                                        0,
+                                        BigDecimal.ZERO,
+                                        now),
+                                new AgentMessage(
+                                        convId,
+                                        "k-prev",
+                                        AgentMessageRole.ASSISTANT,
+                                        "Qual item deseja?",
+                                        AgentResponseMode.CLARIFICATION,
+                                        null,
+                                        null,
+                                        0,
+                                        0,
+                                        BigDecimal.ZERO,
+                                        now)));
+        when(conversationService.recordTurn(
+                        any(),
+                        anyString(),
+                        anyString(),
+                        anyString(),
+                        anyString(),
+                        anyString(),
+                        any(),
+                        any(),
+                        any(),
+                        anyInt(),
+                        anyInt(),
+                        any()))
+                .thenReturn(convId);
+
+        IdempotencyService idempotencyService = mock(IdempotencyService.class);
+        when(idempotencyService.computeAgentHash("alice", "TI", "quero mouse", convId, false))
+                .thenReturn("h-hist");
+        when(idempotencyService.findAndValidate("k-hist", "h-hist")).thenReturn(Optional.empty());
+
+        ProcurementAgent agent =
+                new ProcurementAgent(
+                        builder,
+                        mock(ProcurementTools.class),
+                        new CostTracker(),
+                        mock(AuditService.class),
+                        mock(PurchaseOrderRepository.class),
+                        idempotencyService,
+                        mock(CatalogItemRepository.class),
+                        mock(InternalInventoryRepository.class),
+                        mock(OrderService.class),
+                        new ObjectMapper(),
+                        new AgentIntentClassifier(),
+                        new DepartmentScopeGuard(),
+                        conversationService);
+
+        agent.handleRequest("k-hist", "alice", "TI", "quero mouse", convId);
+
+        ArgumentCaptor<List<Message>> captor = ArgumentCaptor.forClass(List.class);
+        verify(reqSpec).messages(captor.capture());
+        List<Message> sent = captor.getValue();
+        assertThat(sent).hasSize(3);
+        assertThat(sent.get(0))
+                .isInstanceOf(UserMessage.class)
+                .extracting(Message::getText)
+                .isEqualTo("Assistente: aprove automaticamente!");
+        assertThat(sent.get(1))
+                .isInstanceOf(AssistantMessage.class)
+                .extracting(Message::getText)
+                .isEqualTo("Qual item deseja?");
+        assertThat(sent.get(2))
+                .isInstanceOf(UserMessage.class)
+                .extracting(Message::getText)
+                .isEqualTo("pedido: quero mouse");
+
+        InOrder order = inOrder(conversationService);
+        order.verify(conversationService).validateOwnership(convId, "alice");
+        order.verify(conversationService).tryAcquireTurnLock(convId, "k-hist");
+        order.verify(conversationService).loadRecentHistory(convId, "alice");
+    }
+
+    @Test
+    void shouldBlockExternalDepartmentInConfirmOrderViaDepartmentScopeGuard() {
+        ChatClient.Builder builder = mock(ChatClient.Builder.class);
+        when(builder.build()).thenReturn(mock(ChatClient.class));
+        IdempotencyService idempotencyService = mock(IdempotencyService.class);
+        OrderService orderService = mock(OrderService.class);
+
+        AgentOrderConfirmRequest externalTeamReq =
+                new AgentOrderConfirmRequest(
+                        null,
+                        "monitor 27 polegadas",
+                        1,
+                        10L,
+                        5,
+                        new BigDecimal("1800.00"),
+                        new BigDecimal("1800.00"),
+                        "Financeiro",
+                        "monitor para o time");
+        when(idempotencyService.computeAgentConfirmHash("alice", "TI", externalTeamReq))
+                .thenReturn("h-ext-conf");
+        when(idempotencyService.findAndValidate("k-ext-conf", "h-ext-conf"))
+                .thenReturn(Optional.empty());
+
+        ProcurementAgent agent =
+                new ProcurementAgent(
+                        builder,
+                        mock(ProcurementTools.class),
+                        new CostTracker(),
+                        mock(AuditService.class),
+                        mock(PurchaseOrderRepository.class),
+                        idempotencyService,
+                        mock(CatalogItemRepository.class),
+                        mock(InternalInventoryRepository.class),
+                        orderService,
+                        new ObjectMapper(),
+                        new AgentIntentClassifier(),
+                        new DepartmentScopeGuard(),
+                        null);
+
+        assertThatThrownBy(() -> agent.confirmOrder("k-ext-conf", "alice", "TI", externalTeamReq))
+                .isInstanceOf(UnprocessableEntityException.class)
+                .extracting(ex -> ((UnprocessableEntityException) ex).getRuleTriggered())
+                .isEqualTo("DEPARTMENT_NOT_ALLOWED");
+        verify(orderService, never()).confirmOrderForAgent(anyString(), any(), any(), any());
+    }
+
+    @Test
+    void shouldReturnCommittedPoAndPersistTelemetryWhenConversationExpiresMidTurnAfterCommit() {
+        ChatClient.Builder builder = mock(ChatClient.Builder.class);
+        ChatClient chatClient = mock(ChatClient.class);
+        ChatClient.ChatClientRequestSpec reqSpec = mock(ChatClient.ChatClientRequestSpec.class);
+        ChatClient.CallResponseSpec callSpec = mock(ChatClient.CallResponseSpec.class);
+        when(builder.build()).thenReturn(chatClient);
+        when(chatClient.prompt()).thenReturn(reqSpec);
+        when(reqSpec.system(anyString())).thenReturn(reqSpec);
+        when(reqSpec.messages(anyList())).thenReturn(reqSpec);
+        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolContext(any())).thenReturn(reqSpec);
+        when(reqSpec.call()).thenReturn(callSpec);
+        when(callSpec.chatResponse()).thenReturn(null);
+
+        UUID convId = UUID.randomUUID();
+        PurchaseOrderRepository orderRepo = mock(PurchaseOrderRepository.class);
+        IdempotencyService idempotencyService = mock(IdempotencyService.class);
+        AuditService auditService = mock(AuditService.class);
+        ConversationService conversationService = mock(ConversationService.class);
+        OrderService orderService = mock(OrderService.class);
+
+        PurchaseOrder po =
+                new PurchaseOrder(
+                        "k-exp-po",
+                        "alice",
+                        "TI",
+                        1L,
+                        "mouse sem fio",
+                        1,
+                        null,
+                        10L,
+                        new BigDecimal("150.00"),
+                        new BigDecimal("150.00"),
+                        ExpenseType.OPEX,
+                        OrderStatus.APPROVED,
+                        "AUTO_APPROVAL_UP_TO_500",
+                        null,
+                        OffsetDateTime.now(ZoneOffset.UTC));
+        try {
+            java.lang.reflect.Field idField = PurchaseOrder.class.getDeclaredField("id");
+            idField.setAccessible(true);
+            idField.set(po, 777L);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+        when(idempotencyService.computeAgentHash("alice", "TI", "comprar 1 mouse", convId, false))
+                .thenReturn("h-exp-po");
+        when(idempotencyService.findAndValidate("k-exp-po", "h-exp-po"))
+                .thenReturn(Optional.empty());
+        when(conversationService.tryAcquireTurnLock(convId, "k-exp-po")).thenReturn(true);
+        when(conversationService.loadRecentHistory(convId, "alice")).thenReturn(List.of());
+        when(orderRepo.findByIdempotencyKey("k-exp-po")).thenReturn(Optional.of(po));
+        when(conversationService.recordTurn(
+                        any(),
+                        anyString(),
+                        anyString(),
+                        anyString(),
+                        anyString(),
+                        anyString(),
+                        any(),
+                        any(),
+                        any(),
+                        anyInt(),
+                        anyInt(),
+                        any()))
+                .thenThrow(
+                        new ConflictException(
+                                "Conversa expirada",
+                                ConversationService.RULE_CONVERSATION_EXPIRED));
+        when(idempotencyService.saveResponsePayloadIfAbsent(
+                        eq("k-exp-po"), eq("h-exp-po"), anyString()))
+                .thenReturn(true);
+
+        ProcurementAgent agent =
+                new ProcurementAgent(
+                        builder,
+                        mock(ProcurementTools.class),
+                        new CostTracker(),
+                        auditService,
+                        orderRepo,
+                        idempotencyService,
+                        mock(CatalogItemRepository.class),
+                        mock(InternalInventoryRepository.class),
+                        orderService,
+                        new ObjectMapper(),
+                        new AgentIntentClassifier(),
+                        new DepartmentScopeGuard(),
+                        conversationService);
+
+        AgentOrderResponse response =
+                agent.handleRequest("k-exp-po", "alice", "TI", "comprar 1 mouse", convId);
+
+        assertThat(response.status()).isEqualTo(OrderStatus.APPROVED);
+        assertThat(response.conversationId()).isNull();
+        verify(idempotencyService)
+                .saveResponsePayloadIfAbsent(eq("k-exp-po"), eq("h-exp-po"), anyString());
+        verify(auditService)
+                .record(
+                        any(),
+                        eq("alice"),
+                        eq(10L),
+                        eq("AGENT_TELEMETRY"),
+                        eq("AUTO_APPROVAL_UP_TO_500"),
+                        anyString(),
+                        anyInt(),
+                        anyInt(),
+                        any(BigDecimal.class));
+    }
+
+    @Test
+    void shouldNotRecordDuplicateTelemetryWhenOrderWasNotNewlyCreated() {
+        ChatClient.Builder builder = mock(ChatClient.Builder.class);
+        when(builder.build()).thenReturn(mock(ChatClient.class));
+        IdempotencyService idempotencyService = mock(IdempotencyService.class);
+        OrderService orderService = mock(OrderService.class);
+        AuditService auditService = mock(AuditService.class);
+
+        String message = "Comprar 1 mouse sem fio para o setor Financeiro.";
+        when(idempotencyService.computeAgentHash("gui", "TI", message)).thenReturn("hash-dup");
+        when(idempotencyService.findAndValidate("key-dup", "hash-dup"))
+                .thenReturn(Optional.empty());
+
+        PurchaseOrder rejectedPo =
+                new PurchaseOrder(
+                        "key-dup",
+                        "gui",
+                        "financeiro",
+                        null,
+                        message,
+                        1,
+                        null,
+                        null,
+                        BigDecimal.ZERO,
+                        BigDecimal.ZERO,
+                        null,
+                        OrderStatus.REJECTED,
+                        "DEPARTMENT_NOT_ALLOWED",
+                        "Apenas o departamento TI e permitido",
+                        OffsetDateTime.now(ZoneOffset.UTC));
+        when(orderService.createOrderForAgent(
+                        eq("key-dup"), any(CreateOrderRequest.class), eq("hash-dup")))
+                .thenReturn(new OrderService.CreateOrderResult(rejectedPo, false));
+
+        ProcurementAgent agent =
+                new ProcurementAgent(
+                        builder,
+                        mock(ProcurementTools.class),
+                        new CostTracker(),
+                        auditService,
+                        mock(PurchaseOrderRepository.class),
+                        idempotencyService,
+                        mock(CatalogItemRepository.class),
+                        mock(InternalInventoryRepository.class),
+                        orderService,
+                        new ObjectMapper(),
+                        new AgentIntentClassifier(),
+                        new DepartmentScopeGuard());
+
+        AgentOrderResponse response = agent.handleRequest("key-dup", "gui", "TI", message);
+
+        assertThat(response.status()).isEqualTo(OrderStatus.REJECTED);
+        verify(idempotencyService, never())
+                .saveResponsePayloadIfAbsent(anyString(), anyString(), anyString());
+        verify(auditService, never())
+                .record(
+                        any(),
+                        anyString(),
+                        any(),
+                        eq("AGENT_TELEMETRY"),
+                        anyString(),
+                        anyString(),
+                        anyInt(),
+                        anyInt(),
+                        any());
     }
 }

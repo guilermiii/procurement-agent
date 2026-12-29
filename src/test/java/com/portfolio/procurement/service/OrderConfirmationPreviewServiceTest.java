@@ -3,6 +3,7 @@ package com.portfolio.procurement.service;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -241,6 +242,142 @@ class OrderConfirmationPreviewServiceTest {
         assertFalse(preview.requiresConfirmation());
     }
 
+    @Test
+    void confirmRejectsNullSupplierIdAndDivergentPreviewBindingsWith409() {
+        CatalogItem mouse =
+                catalogItem(
+                        1L,
+                        "mouse sem fio",
+                        ItemCategory.PERIPHERAL,
+                        BillingCycle.ONE_TIME,
+                        DataClassification.INTERNAL,
+                        true);
+        mockQuotes(mouse, new BigDecimal("150.00"), 2);
+        mockBudget(ExpenseType.OPEX, "10000.00");
+
+        CreateOrderRequest req =
+                new CreateOrderRequest(
+                        "alice", "TI", "mouse sem fio", 1, null, null, null, 0, 0, BigDecimal.ZERO);
+
+        ConflictException nullSupplierEx =
+                assertThrows(
+                        ConflictException.class,
+                        () ->
+                                orderService.confirmOrderForAgent(
+                                        "k-null-sup",
+                                        req,
+                                        "h-null-sup",
+                                        new OrderService.ExpectedPreview(
+                                                new BigDecimal("150.00"),
+                                                new BigDecimal("150.00"),
+                                                null)));
+        assertEquals("PREVIEW_SUPPLIER_CHANGED", nullSupplierEx.getRuleTriggered());
+
+        ConflictException expenseTypeEx =
+                assertThrows(
+                        ConflictException.class,
+                        () ->
+                                orderService.confirmOrderForAgent(
+                                        "k-exp",
+                                        req,
+                                        "h-exp",
+                                        new OrderService.ExpectedPreview(
+                                                new BigDecimal("150.00"),
+                                                new BigDecimal("150.00"),
+                                                10L,
+                                                ExpenseType.CAPEX,
+                                                null,
+                                                OrderStatus.APPROVED,
+                                                2)));
+        assertEquals("PREVIEW_EXPENSE_TYPE_CHANGED", expenseTypeEx.getRuleTriggered());
+
+        ConflictException deliveryEx =
+                assertThrows(
+                        ConflictException.class,
+                        () ->
+                                orderService.confirmOrderForAgent(
+                                        "k-del",
+                                        req,
+                                        "h-del",
+                                        new OrderService.ExpectedPreview(
+                                                new BigDecimal("150.00"),
+                                                new BigDecimal("150.00"),
+                                                10L,
+                                                ExpenseType.OPEX,
+                                                null,
+                                                OrderStatus.APPROVED,
+                                                1)));
+        assertEquals("PREVIEW_DELIVERY_CHANGED", deliveryEx.getRuleTriggered());
+
+        ConflictException statusEx =
+                assertThrows(
+                        ConflictException.class,
+                        () ->
+                                orderService.confirmOrderForAgent(
+                                        "k-status",
+                                        req,
+                                        "h-status",
+                                        new OrderService.ExpectedPreview(
+                                                new BigDecimal("150.00"),
+                                                new BigDecimal("150.00"),
+                                                10L,
+                                                ExpenseType.OPEX,
+                                                null,
+                                                OrderStatus.PENDING_APPROVAL,
+                                                2)));
+        assertEquals("PREVIEW_STATUS_CHANGED", statusEx.getRuleTriggered());
+
+        ConflictException approverEx =
+                assertThrows(
+                        ConflictException.class,
+                        () ->
+                                orderService.confirmOrderForAgent(
+                                        "k-role",
+                                        req,
+                                        "h-role",
+                                        new OrderService.ExpectedPreview(
+                                                new BigDecimal("150.00"),
+                                                new BigDecimal("150.00"),
+                                                10L,
+                                                ExpenseType.OPEX,
+                                                ApproverRole.IT_MANAGER,
+                                                OrderStatus.APPROVED,
+                                                2)));
+        assertEquals("PREVIEW_APPROVER_CHANGED", approverEx.getRuleTriggered());
+    }
+
+    @Test
+    void agentCreateOrderRejectsNonexistentSupplierWithout404AligningWithPreview() {
+        CatalogItem mouse =
+                catalogItem(
+                        1L,
+                        "mouse sem fio",
+                        ItemCategory.PERIPHERAL,
+                        BillingCycle.ONE_TIME,
+                        DataClassification.INTERNAL,
+                        true);
+        when(catalogItemRepository.findByNormalizedItemName("mouse sem fio"))
+                .thenReturn(Optional.of(mouse));
+        when(inventoryRepository.findByCatalogItemIdAndInventoryTypeAndAvailableQuantityGreaterThan(
+                        any(), any(), any(Integer.class)))
+                .thenReturn(List.of());
+        when(supplierRepository.findById(999L)).thenReturn(Optional.empty());
+        when(orderRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        CreateOrderRequest req =
+                new CreateOrderRequest(
+                        "alice", "TI", "mouse sem fio", 1, 999L, null, null, 0, 0, BigDecimal.ZERO);
+
+        OrderConfirmationPreview preview = orderService.previewOrder(req, false);
+        assertEquals(OrderStatus.REJECTED, preview.predictedStatus());
+        assertEquals("QUOTE_NOT_FOUND_FOR_SUPPLIER", preview.ruleTriggered());
+
+        OrderService.CreateOrderResult result =
+                orderService.createOrderForAgent("k-miss-sup", req, "h-miss-sup");
+        assertEquals(OrderStatus.REJECTED, result.order().getStatus());
+        assertEquals("QUOTE_NOT_FOUND_FOR_SUPPLIER", result.order().getRuleTriggered());
+    }
+
     private void mockQuotes(CatalogItem item, BigDecimal bestPrice, int deliveryDays) {
         when(catalogItemRepository.findByNormalizedItemName(item.getItemName()))
                 .thenReturn(Optional.of(item));
@@ -264,6 +401,8 @@ class OrderConfirmationPreviewServiceTest {
     private void mockBudget(ExpenseType expenseType, String total) {
         Budget budget = new Budget("TI", expenseType, new BigDecimal(total));
         when(budgetRepository.findByDepartmentIgnoreCaseAndExpenseType("TI", expenseType))
+                .thenReturn(Optional.of(budget));
+        when(budgetRepository.findByDepartmentAndExpenseTypeForUpdate("TI", expenseType))
                 .thenReturn(Optional.of(budget));
     }
 

@@ -171,7 +171,7 @@ class CatalogInclusionRequestServiceTest {
                         "alice",
                         "TI",
                         null);
-        when(requestRepository.findById(10L)).thenReturn(Optional.of(entity));
+        when(requestRepository.findByIdForUpdate(10L)).thenReturn(Optional.of(entity));
         when(requestRepository.save(any(CatalogInclusionRequest.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
         when(masterDataAdminService.createCatalogItem(
@@ -225,7 +225,7 @@ class CatalogInclusionRequestServiceTest {
         CatalogInclusionRequest entity =
                 new CatalogInclusionRequest(
                         "windows-server", null, 1, "teste", null, "alice", "TI", null);
-        when(requestRepository.findById(11L)).thenReturn(Optional.of(entity));
+        when(requestRepository.findByIdForUpdate(11L)).thenReturn(Optional.of(entity));
         when(requestRepository.save(any(CatalogInclusionRequest.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
 
@@ -264,7 +264,7 @@ class CatalogInclusionRequestServiceTest {
                 new CatalogInclusionRequest(
                         "windows-server", null, 1, "teste", null, "alice", "TI", null);
         entity.reject("dir", "ja decidido", Instant.now(clock));
-        when(requestRepository.findById(12L)).thenReturn(Optional.of(entity));
+        when(requestRepository.findByIdForUpdate(12L)).thenReturn(Optional.of(entity));
 
         assertThrows(
                 ConflictException.class,
@@ -287,7 +287,7 @@ class CatalogInclusionRequestServiceTest {
         CatalogInclusionRequest entity =
                 new CatalogInclusionRequest(
                         "windows-server", null, 1, "teste", null, "alice", "TI", null);
-        when(requestRepository.findById(13L)).thenReturn(Optional.of(entity));
+        when(requestRepository.findByIdForUpdate(13L)).thenReturn(Optional.of(entity));
 
         UnprocessableEntityException ex =
                 assertThrows(
@@ -315,7 +315,7 @@ class CatalogInclusionRequestServiceTest {
         CatalogInclusionRequest entity =
                 new CatalogInclusionRequest(
                         "windows-server", null, 1, "teste", null, "alice", "TI", null);
-        when(requestRepository.findById(14L)).thenReturn(Optional.of(entity));
+        when(requestRepository.findByIdForUpdate(14L)).thenReturn(Optional.of(entity));
 
         UnprocessableEntityException ex =
                 assertThrows(
@@ -367,7 +367,7 @@ class CatalogInclusionRequestServiceTest {
         CatalogInclusionRequest entity =
                 new CatalogInclusionRequest(
                         "windows-server", null, 1, "teste", null, "alice", "TI", null);
-        when(requestRepository.findById(15L)).thenReturn(Optional.of(entity));
+        when(requestRepository.findByIdForUpdate(15L)).thenReturn(Optional.of(entity));
 
         UnprocessableEntityException ex =
                 assertThrows(
@@ -383,6 +383,34 @@ class CatalogInclusionRequestServiceTest {
                                                 BillingCycle.ANNUAL,
                                                 DataClassification.INTERNAL,
                                                 false),
+                                        "dir"));
+
+        assertEquals(
+                CatalogInclusionRequestService.RULE_INVALID_HOMOLOGATION_DATA,
+                ex.getRuleTriggered());
+    }
+
+    @Test
+    void triageApproveRejectsSanctionedNull() {
+        CatalogInclusionRequest entity =
+                new CatalogInclusionRequest(
+                        "windows-server", null, 1, "teste", null, "alice", "TI", null);
+        when(requestRepository.findByIdForUpdate(16L)).thenReturn(Optional.of(entity));
+
+        UnprocessableEntityException ex =
+                assertThrows(
+                        UnprocessableEntityException.class,
+                        () ->
+                                service.triageRequest(
+                                        16L,
+                                        new TriageCatalogInclusionRequest(
+                                                CatalogInclusionStatus.APPROVED,
+                                                "ok",
+                                                ItemCategory.SAAS,
+                                                "os_windows_server",
+                                                BillingCycle.ANNUAL,
+                                                DataClassification.INTERNAL,
+                                                null),
                                         "dir"));
 
         assertEquals(

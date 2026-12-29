@@ -2,12 +2,13 @@ package com.portfolio.procurement.dto;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import java.util.UUID;
 
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record AgentOrderRequest(
         String requester,
-        @NotBlank String message,
+        @NotBlank @Size(max = 2000) String message,
         UUID conversationId,
         boolean requireConfirmationPreview) {
 

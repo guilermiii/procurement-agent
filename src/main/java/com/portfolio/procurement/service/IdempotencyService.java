@@ -7,19 +7,31 @@ import com.portfolio.procurement.repository.IdempotencyKeyRepository;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Clock;
+import java.time.OffsetDateTime;
 import java.util.HexFormat;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class IdempotencyService {
 
     private final IdempotencyKeyRepository idempotencyKeyRepository;
+    private final Clock clock;
 
     public IdempotencyService(IdempotencyKeyRepository idempotencyKeyRepository) {
+        this(idempotencyKeyRepository, Clock.systemUTC());
+    }
+
+    @Autowired
+    public IdempotencyService(IdempotencyKeyRepository idempotencyKeyRepository, Clock clock) {
         this.idempotencyKeyRepository = idempotencyKeyRepository;
+        this.clock = clock != null ? clock : Clock.systemUTC();
     }
 
     public Optional<IdempotencyKeyRecord> findAndValidate(String key, String requestHash) {
@@ -50,7 +62,19 @@ public class IdempotencyService {
             String responsePayload) {
         return idempotencyKeyRepository.saveAndFlush(
                 new IdempotencyKeyRecord(
-                        key, requestHash, purchaseOrderId, responseStatus, responsePayload));
+                        key,
+                        requestHash,
+                        purchaseOrderId,
+                        responseStatus,
+                        responsePayload,
+                        OffsetDateTime.now(clock)));
+    }
+
+    @Transactional
+    public boolean saveResponsePayloadIfAbsent(
+            String key, String requestHash, String responsePayload) {
+        return idempotencyKeyRepository.fillResponsePayloadIfNull(key, requestHash, responsePayload)
+                == 1;
     }
 
     public String computeHash(CreateOrderRequest request) {
@@ -88,29 +112,25 @@ public class IdempotencyService {
             boolean requireConfirmationPreview) {
         String normalizedDept =
                 department != null && !department.isBlank()
-                        ? department.trim().toUpperCase()
+                        ? department.trim().toUpperCase(Locale.ROOT)
                         : PolicyService.ALLOWED_DEPARTMENT;
+        String normalizedRequester = requester.trim().toLowerCase(Locale.ROOT);
+        String trimmedMessage = message.trim();
         String canonical;
-        if (conversationId == null) {
+        if (conversationId == null && !requireConfirmationPreview) {
             canonical =
-                    String.join(
-                            "|",
-                            "AGENT",
-                            requester.trim().toLowerCase(),
-                            normalizedDept,
-                            message.trim());
+                    String.join("|", "AGENT", normalizedRequester, normalizedDept, trimmedMessage);
         } else {
             canonical =
                     String.join(
                             "|",
-                            "AGENT_CONV",
-                            requester.trim().toLowerCase(),
+                            "AGENT_V2",
+                            requireConfirmationPreview ? "P=1" : "P=0",
+                            Objects.toString(conversationId, "NEW"),
+                            normalizedRequester,
                             normalizedDept,
-                            conversationId.toString(),
-                            message.trim());
-        }
-        if (requireConfirmationPreview) {
-            canonical = canonical + "|PREVIEW";
+                            String.valueOf(trimmedMessage.length()),
+                            trimmedMessage);
         }
         return sha256(canonical);
     }
@@ -119,21 +139,35 @@ public class IdempotencyService {
             String requester, String department, AgentOrderConfirmRequest request) {
         String normalizedDept =
                 department != null && !department.isBlank()
-                        ? department.trim().toUpperCase()
+                        ? department.trim().toUpperCase(Locale.ROOT)
                         : PolicyService.ALLOWED_DEPARTMENT;
+        String normalizedBeneficiary =
+                request.beneficiaryTeam() != null
+                        ? request.beneficiaryTeam().trim().toLowerCase(Locale.ROOT)
+                        : "";
+        String normalizedJustification =
+                request.justification() != null ? request.justification().trim() : "";
         String canonical =
                 String.join(
                         "|",
                         "AGENT_CONFIRM",
-                        requester.trim().toLowerCase(),
+                        requester.trim().toLowerCase(Locale.ROOT),
                         normalizedDept,
                         Objects.toString(request.conversationId(), "NEW"),
-                        request.itemName().trim().toLowerCase(),
+                        request.itemName().trim().toLowerCase(Locale.ROOT),
                         String.valueOf(request.quantity()),
                         Objects.toString(request.supplierId(), "AUTO"),
                         Objects.toString(request.maxDeliveryDays(), "NONE"),
                         request.expectedUnitPrice().stripTrailingZeros().toPlainString(),
-                        request.expectedTotalAmount().stripTrailingZeros().toPlainString());
+                        request.expectedTotalAmount().stripTrailingZeros().toPlainString(),
+                        String.valueOf(normalizedBeneficiary.length()),
+                        normalizedBeneficiary,
+                        String.valueOf(normalizedJustification.length()),
+                        normalizedJustification,
+                        Objects.toString(request.expectedExpenseType(), "NONE"),
+                        Objects.toString(request.expectedApproverRole(), "NONE"),
+                        Objects.toString(request.expectedPredictedStatus(), "NONE"),
+                        Objects.toString(request.expectedDeliveryDays(), "NONE"));
         return sha256(canonical);
     }
 
