@@ -22,11 +22,9 @@
 
 ---
 
-## 2. `Conversational Agent V2` (`Backlog`)
+## 2. `Conversational Agent V2` (`Concluído`)
 
-| Ordem | ID | Título | Dependência direta | `complexity` / `difficulty` |
-| :---: | :--- | :--- | :--- | :--- |
-| 1 | **PROCU-41** | `[V2 RF-09B] Consume progressive step feedback via fetch streaming in AI Assistant UI` | `PROCU-36` (concluída) | `medium` / `medium` |
+*(Todas as slices do V2 — `PROCU-34`, `PROCU-35`, `PROCU-36` e `PROCU-41` — foram concluídas.)*
 
 ---
 
