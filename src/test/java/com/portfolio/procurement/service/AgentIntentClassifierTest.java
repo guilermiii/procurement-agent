@@ -61,7 +61,9 @@ class AgentIntentClassifierTest {
                 "to com qto de verba opex",
                 "estou com quanto de orcamento",
                 "verba de opex",
+                "verba de ti",
                 "saldo capex",
+                "saldo opex",
                 "saldo da ti"
             })
     void shouldClassifyQuestionsHypotheticalsAndReadOnlyLookupsAsQueryWithPrecedenceOverVerbs(
@@ -108,7 +110,13 @@ class AgentIntentClassifierTest {
                 "Quero comprar 2 monitores para o time de engenharia",
                 "Comprar 1 monitor e se possivel entregar rapido",
                 "Comprar 1 monitor, e se possivel entregar rapido",
-                "Pedir 2 mouses e se der entregue ate sexta"
+                "Pedir 2 mouses e se der entregue ate sexta",
+                "Comprar 2 monitores 27 polegadas usando a verba de TI",
+                "Comprar 1 notebook com verba CAPEX",
+                "Pedir 10 licenças de Jira Software descontando do saldo OPEX",
+                "Comprar 1 mouse, debitar do saldo de TI",
+                "Comprar 1 monitor que da para usar no home office",
+                "Preciso de 1 notebook que da pra usar em viagens"
             })
     void shouldClassifyImperativeAndAmbiguousPurchaseRequestsAsTransaction(String message) {
         assertThat(classifier.classify(message)).isEqualTo(AgentResponseMode.TRANSACTION);
