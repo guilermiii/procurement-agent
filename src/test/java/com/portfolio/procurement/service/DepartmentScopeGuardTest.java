@@ -29,7 +29,14 @@ class DepartmentScopeGuardTest {
                 "Solicitar monitor para a area comercial.",
                 "Comprar licenca para contabilidade.",
                 "Pedir headset para o setor de compras.",
-                "Comprar monitor para a diretoria financeira."
+                "Comprar monitor para a diretoria financeira.",
+                "Comprar 1 notebook para finance.",
+                "Comprar 1 monitor para HR.",
+                "Comprar 1 licenca para legal.",
+                "Comprar 1 mouse para operações.",
+                "Comprar 1 teclado para logística.",
+                "Comprar 1 headset para tesouraria.",
+                "Comprar 1 cadeira para facilities."
             })
     void shouldRejectExternalDepartmentEvenWhenJwtDepartmentIsTi(String message) {
         DepartmentScopeGuard.ScopeEvaluation eval = guard.evaluate("TI", message);
@@ -124,5 +131,44 @@ class DepartmentScopeGuardTest {
         assertThat(DepartmentScopeGuard.sanitizeBeneficiaryTeam("  engenharia\r\n  "))
                 .isEqualTo("engenharia");
         assertThat(DepartmentScopeGuard.sanitizeBeneficiaryTeam("   ")).isNull();
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "Comprar 1 servidor para o sistema de compras.",
+                "Comprar 1 licenca para o modulo de compras do ERP.",
+                "Comprar 1 monitor para a plataforma de compras.",
+                "Comprar 1 servico para a api de compras."
+            })
+    void shouldNotFalsePositiveOnTechnicalMentionsOfCompras(String message) {
+        DepartmentScopeGuard.ScopeEvaluation eval = guard.evaluate("TI", message);
+
+        assertThat(eval.allowed()).isTrue();
+        assertThat(eval.blockedDepartment()).isNull();
+    }
+
+    @Test
+    void shouldStillBlockExternalDepartmentEvenWhenTechnicalComprasMentionAlsoExists() {
+        DepartmentScopeGuard.ScopeEvaluation eval =
+                guard.evaluate(
+                        "TI",
+                        "Comprar 1 servidor para o sistema de compras e tambem para o setor de compras.");
+
+        assertThat(eval.allowed()).isFalse();
+        assertThat(eval.blockedDepartment()).isEqualTo("compras");
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "Comprar 1 mouse para o time de chrome.",
+                "Comprar 1 monitor para investigar uso ilegal de software."
+            })
+    void shouldRespectUnicodeWordBoundariesForShortExternalDepartmentNames(String message) {
+        DepartmentScopeGuard.ScopeEvaluation eval = guard.evaluate("TI", message);
+
+        assertThat(eval.allowed()).isTrue();
+        assertThat(eval.blockedDepartment()).isNull();
     }
 }

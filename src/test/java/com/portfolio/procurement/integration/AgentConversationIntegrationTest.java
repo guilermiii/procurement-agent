@@ -28,6 +28,7 @@ import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -42,7 +43,9 @@ import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.model.tool.DefaultToolCallingManager;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
+import org.springframework.ai.model.tool.ToolCallingManager;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -348,13 +351,32 @@ class AgentConversationIntegrationTest extends AbstractPostgresIntegrationTest {
     @Test
     void
             shouldReplayTransactionTurnPreservingConversationIdAndCardsAndConflictOnConversationMismatch() {
+        ToolCallingManager toolCallingManager = DefaultToolCallingManager.builder().build();
         when(chatModel.call(any(Prompt.class)))
-                .thenReturn(
-                        new ChatResponse(
-                                List.of(
-                                        new Generation(
-                                                new AssistantMessage(
-                                                        "STATUS: REJECTED - solicitacao recusada.")))));
+                .thenAnswer(
+                        inv -> {
+                            Prompt prompt = inv.getArgument(0);
+                            AssistantMessage.ToolCall rejectToolCall =
+                                    new AssistantMessage.ToolCall(
+                                            "call-policy-reject-1",
+                                            "function",
+                                            "reportPolicyRejection",
+                                            "{\"ruleCode\":\"MINIMUM_THREE_QUOTES_REQUIRED\",\"reason\":\"solicitacao recusada por falta de 3 cotacoes.\"}");
+                            ChatResponse firstCall =
+                                    new ChatResponse(
+                                            List.of(
+                                                    new Generation(
+                                                            new AssistantMessage(
+                                                                    "",
+                                                                    Map.of(),
+                                                                    List.of(rejectToolCall)))));
+                            toolCallingManager.executeToolCalls(prompt, firstCall);
+                            return new ChatResponse(
+                                    List.of(
+                                            new Generation(
+                                                    new AssistantMessage(
+                                                            "Solicitacao recusada."))));
+                        });
 
         String alice = "alice-tx-replay-" + UUID.randomUUID();
         String key = "tx-replay-" + UUID.randomUUID();

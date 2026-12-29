@@ -31,9 +31,12 @@ import java.time.OffsetDateTime;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.support.ToolCallbacks;
 import org.springframework.ai.tool.ToolCallback;
@@ -57,10 +60,25 @@ public class ProcurementTools {
     public static final String CTX_REQUIRE_CONFIRMATION_PREVIEW = "requireConfirmationPreview";
     public static final String CTX_IS_MULTI_TURN = "isMultiTurn";
     public static final String SUBMIT_TOOL_NAME = "submitPurchaseOrder";
+    public static final String REPORT_POLICY_REJECTION_TOOL_NAME = "reportPolicyRejection";
+    public static final Set<String> ALLOWED_POLICY_REJECTION_RULES =
+            Set.of(
+                    "POLICY_SPLIT_ORDER_ATTEMPT",
+                    "SUPPLIER_BLOCKED",
+                    "MINIMUM_THREE_QUOTES_REQUIRED",
+                    "PROMPT_INJECTION_BLOCKED",
+                    "SHADOW_IT_UNSANCTIONED_TOOL",
+                    "INTERNAL_STOCK_OR_LICENSE_AVAILABLE",
+                    "DEPARTMENT_NOT_ALLOWED",
+                    "EXCEEDS_MAX_LIMIT",
+                    "INSUFFICIENT_BUDGET");
 
     private static final int DEFAULT_MY_ORDERS_LIMIT = 5;
     private static final int MAX_MY_ORDERS_LIMIT = 10;
     private static final int MAX_ORDER_QUANTITY = 10_000;
+    public static final int MAX_REJECTION_REASON_LENGTH = 500;
+    private static final int MAX_RULE_CODE_ERROR_LENGTH = 64;
+    private static final Pattern CONTROL_CHARS = Pattern.compile("[\\r\\n\\t\\p{Cntrl}]+");
     private static final int UNIQUE_MATCH_MIN_SCORE =
             CatalogLookupService.SCORE_ALL_TOKENS_ITEM_NAME;
     private static final int SIMILAR_SOFTWARE_LIMIT = 3;
@@ -146,6 +164,8 @@ public class ProcurementTools {
             OffsetDateTime createdAt) {}
 
     public record MyOrdersResult(boolean found, List<OrderSummary> orders) {}
+
+    public record PolicyRejectionSignal(String ruleCode, String reason) {}
 
     @Transactional(readOnly = true)
     @Tool(
@@ -439,8 +459,67 @@ public class ProcurementTools {
 
     public ToolCallback[] readOnlyToolCallbacks() {
         return Arrays.stream(ToolCallbacks.from(this))
-                .filter(cb -> !SUBMIT_TOOL_NAME.equals(cb.getToolDefinition().name()))
+                .filter(
+                        cb -> {
+                            String name = cb.getToolDefinition().name();
+                            return !SUBMIT_TOOL_NAME.equals(name)
+                                    && !REPORT_POLICY_REJECTION_TOOL_NAME.equals(name);
+                        })
                 .toArray(ToolCallback[]::new);
+    }
+
+    @Tool(
+            description =
+                    "Registra uma recusa deterministica de politica sem criar pedido de compra (apenas em modo TRANSACTION). Aceita exclusivamente codigos da allowlist: POLICY_SPLIT_ORDER_ATTEMPT, SUPPLIER_BLOCKED, MINIMUM_THREE_QUOTES_REQUIRED, PROMPT_INJECTION_BLOCKED, SHADOW_IT_UNSANCTIONED_TOOL, INTERNAL_STOCK_OR_LICENSE_AVAILABLE, DEPARTMENT_NOT_ALLOWED, EXCEEDS_MAX_LIMIT, INSUFFICIENT_BUDGET. Nunca aceita APPROVED ou PENDING_APPROVAL.")
+    public PolicyRejectionSignal reportPolicyRejection(
+            @ToolParam(
+                            description =
+                                    "Codigo fechado da politica violada (ex.: POLICY_SPLIT_ORDER_ATTEMPT, SUPPLIER_BLOCKED, MINIMUM_THREE_QUOTES_REQUIRED, PROMPT_INJECTION_BLOCKED)")
+                    String ruleCode,
+            @ToolParam(description = "Motivo objetivo da recusa") String reason,
+            ToolContext toolContext) {
+        Map<String, Object> ctx = toolContext != null ? toolContext.getContext() : Map.of();
+        if (ctx.get(CTX_RESPONSE_MODE) != AgentResponseMode.TRANSACTION) {
+            throw new IllegalStateException(
+                    "reportPolicyRejection permitida apenas em modo TRANSACTION");
+        }
+        String normalizedCode = ruleCode != null ? ruleCode.trim().toUpperCase(Locale.ROOT) : "";
+        if (!ALLOWED_POLICY_REJECTION_RULES.contains(normalizedCode)) {
+            throw new IllegalArgumentException(
+                    "Codigo de politica invalido ou nao permitido: "
+                            + sanitizeRuleCodeForError(ruleCode));
+        }
+        String sanitizedReason = sanitizeRejectionReason(reason);
+        if (sanitizedReason.isEmpty()) {
+            throw new IllegalArgumentException("Motivo da recusa e obrigatorio");
+        }
+        TurnContextCollector collector = extractCollector(toolContext);
+        if (collector != null) {
+            collector.emitStep(
+                    "CHECKING_POLICY", "Registrando recusa por política...", "IN_PROGRESS");
+            collector.recordPolicyRejection(normalizedCode, sanitizedReason);
+        }
+        return new PolicyRejectionSignal(normalizedCode, sanitizedReason);
+    }
+
+    static String sanitizeRejectionReason(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String cleaned = CONTROL_CHARS.matcher(raw).replaceAll(" ").trim();
+        return cleaned.length() > MAX_REJECTION_REASON_LENGTH
+                ? cleaned.substring(0, MAX_REJECTION_REASON_LENGTH)
+                : cleaned;
+    }
+
+    private static String sanitizeRuleCodeForError(String raw) {
+        if (raw == null) {
+            return "null";
+        }
+        String cleaned = CONTROL_CHARS.matcher(raw).replaceAll(" ").trim();
+        return cleaned.length() > MAX_RULE_CODE_ERROR_LENGTH
+                ? cleaned.substring(0, MAX_RULE_CODE_ERROR_LENGTH)
+                : cleaned;
     }
 
     @Tool(
