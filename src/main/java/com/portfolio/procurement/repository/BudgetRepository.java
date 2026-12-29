@@ -13,6 +13,9 @@ import org.springframework.data.repository.query.Param;
 public interface BudgetRepository extends JpaRepository<Budget, Long> {
     List<Budget> findByDepartmentIgnoreCaseOrderByExpenseTypeAsc(String department);
 
+    Optional<Budget> findByDepartmentIgnoreCaseAndExpenseType(
+            String department, ExpenseType expenseType);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query(
             "SELECT b FROM Budget b WHERE UPPER(b.department) = UPPER(:department) AND b.expenseType = :expenseType")
