@@ -8,6 +8,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -35,6 +36,7 @@ public class CatalogEmbeddingIndexService implements InitializingBean {
     private final JdbcTemplate jdbcTemplate;
     private final Clock clock;
     private final AtomicLong reindexCursorId = new AtomicLong(0L);
+    private final AtomicBoolean reindexing = new AtomicBoolean(false);
 
     public CatalogEmbeddingIndexService(
             CatalogEmbeddingProperties properties,
@@ -114,46 +116,55 @@ public class CatalogEmbeddingIndexService implements InitializingBean {
         if (!properties.enabled()) {
             return 0;
         }
-        long cursor = reindexCursorId.get();
-        List<Long> missingIds =
-                jdbcTemplate.queryForList(
-                        "SELECT id FROM catalog_items WHERE embedding IS NULL AND id > ? ORDER BY id ASC LIMIT ?",
-                        Long.class,
-                        cursor,
-                        properties.batchSize());
-        if (missingIds.isEmpty() && cursor > 0L) {
-            reindexCursorId.set(0L);
-            missingIds =
+        if (!reindexing.compareAndSet(false, true)) {
+            log.info(
+                    "Skipping catalog embedding reindex because another run is already in progress");
+            return 0;
+        }
+        try {
+            long cursor = reindexCursorId.get();
+            List<Long> missingIds =
                     jdbcTemplate.queryForList(
                             "SELECT id FROM catalog_items WHERE embedding IS NULL AND id > ? ORDER BY id ASC LIMIT ?",
                             Long.class,
-                            0L,
+                            cursor,
                             properties.batchSize());
-        }
-
-        int indexed = 0;
-        for (Long id : missingIds) {
-            try {
-                if (indexCatalogItem(id)) {
-                    indexed++;
-                }
-            } catch (RuntimeException ex) {
-                log.warn(
-                        "Skipping catalog item id={} during batch embedding reindex: {}",
-                        id,
-                        ex.getMessage());
+            if (missingIds.isEmpty() && cursor > 0L) {
+                reindexCursorId.set(0L);
+                missingIds =
+                        jdbcTemplate.queryForList(
+                                "SELECT id FROM catalog_items WHERE embedding IS NULL AND id > ? ORDER BY id ASC LIMIT ?",
+                                Long.class,
+                                0L,
+                                properties.batchSize());
             }
+
+            int indexed = 0;
+            for (Long id : missingIds) {
+                try {
+                    if (indexCatalogItem(id)) {
+                        indexed++;
+                    }
+                } catch (RuntimeException ex) {
+                    log.warn(
+                            "Skipping catalog item id={} during batch embedding reindex: {}",
+                            id,
+                            ex.getMessage());
+                }
+            }
+            if (!missingIds.isEmpty()) {
+                reindexCursorId.set(missingIds.getLast());
+            }
+            if (indexed > 0) {
+                log.info(
+                        "Indexed {} catalog item embedding(s) using model={}",
+                        indexed,
+                        embeddingProvider.model());
+            }
+            return indexed;
+        } finally {
+            reindexing.set(false);
         }
-        if (!missingIds.isEmpty()) {
-            reindexCursorId.set(missingIds.getLast());
-        }
-        if (indexed > 0) {
-            log.info(
-                    "Indexed {} catalog item embedding(s) using model={}",
-                    indexed,
-                    embeddingProvider.model());
-        }
-        return indexed;
     }
 
     static String buildCanonicalText(CatalogItem item) {

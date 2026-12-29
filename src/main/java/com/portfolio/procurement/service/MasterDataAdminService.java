@@ -326,17 +326,22 @@ public class MasterDataAdminService {
         if (embeddingIndexService == null || !embeddingIndexService.isEnabled()) {
             return;
         }
+        Runnable task = () -> embeddingIndexService.indexCatalogItemSafely(catalogItemId);
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(
                     new TransactionSynchronization() {
                         @Override
                         public void afterCommit() {
-                            embeddingIndexService.indexCatalogItemSafely(catalogItemId);
+                            startAsyncEmbeddingIndex(task);
                         }
                     });
         } else {
-            embeddingIndexService.indexCatalogItemSafely(catalogItemId);
+            startAsyncEmbeddingIndex(task);
         }
+    }
+
+    private static void startAsyncEmbeddingIndex(Runnable task) {
+        Thread.ofVirtual().name("catalog-embed-", 0).start(task);
     }
 
     private static String sanitizeForLog(String value) {
