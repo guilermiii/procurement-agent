@@ -61,7 +61,17 @@ public class AuditService {
         return auditLogRepository.findAll(Sort.by(Sort.Direction.DESC, "createdAt", "id"));
     }
 
+    public List<AuditLog> findAll(int limit, int page) {
+        return auditLogRepository.findAllByOrderByCreatedAtDescIdDesc(
+                PaginationSupport.toPageable(limit, page));
+    }
+
     public List<AuditLog> findByRequester(String requester) {
         return auditLogRepository.findByRequesterNormalizedOrderByCreatedAtDescIdDesc(requester);
+    }
+
+    public List<AuditLog> findByRequester(String requester, int limit, int page) {
+        return auditLogRepository.findByRequesterNormalizedOrderByCreatedAtDescIdDesc(
+                requester, PaginationSupport.toPageable(limit, page));
     }
 }
