@@ -2149,7 +2149,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await page.click('#panel-agent button[type="submit"]');
 
     await expect(page.locator(".confirmation-preview-card")).toContainText("TechCorp Brasil");
-    await expect(page.locator(".confirmation-preview-card")).toContainText("IT_DIRECTOR");
+    await expect(page.locator(".confirmation-preview-card")).toContainText("Diretor de TI");
     expect(sentRequirePreview).toBe(true);
 
     // Price drift 409 shows inline error, disables stale confirm button, and offers new preview
@@ -3234,5 +3234,119 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     expect(ruleLabels.delivery).toContain("Prazo de entrega alterado");
     expect(ruleLabels.status).toContain("Status previsto alterado");
     expect(ruleLabels.approver).toContain("Alçada de aprovação alterada");
+  });
+
+  test("Wave 4: Supersedes older confirmation preview card on new turn and handles 409 STALE_CONFIRMATION_PREVIEW cleanly", async ({
+    page,
+  }) => {
+    const convId = "22222222-2222-2222-2222-222222222222";
+    let agentTurn = 0;
+
+    await page.route("**/api/orders", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/conversations*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/agent/orders", (route) => {
+      agentTurn += 1;
+      const isSecond = agentTurn >= 2;
+      const qty = isSecond ? 2 : 1;
+      const total = isSecond ? 3600.0 : 1800.0;
+      const approver = isSecond ? "IT_DIRECTOR" : "IT_MANAGER";
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          idempotencyKey: `wave4-prev-${agentTurn}`,
+          conversationId: convId,
+          responseMode: "CLARIFICATION",
+          purchaseOrderId: null,
+          status: "NEEDS_CLARIFICATION",
+          expenseType: "CAPEX",
+          totalAmount: total,
+          requiredApproverRole: approver,
+          ruleTriggered: "CONFIRMATION_REQUIRED",
+          beneficiaryTeam: "engenharia",
+          justification: `Revise e confirme: ${qty}x monitor 27 polegadas.`,
+          quickReplies: [],
+          catalogOptions: [],
+          orderSummaries: [],
+          budgetSummaries: [],
+          confirmationPreview: {
+            itemName: "monitor 27 polegadas",
+            quantity: qty,
+            supplierId: 10,
+            supplierName: "TechCorp Brasil",
+            deliveryDays: 3,
+            maxDeliveryDays: null,
+            unitPrice: 1800.0,
+            totalAmount: total,
+            expenseType: "CAPEX",
+            expectedApproverRole: approver,
+            predictedStatus: "PENDING_APPROVAL",
+            ruleTriggered: isSecond ? "DIRECTOR_APPROVAL_UP_TO_25000" : "MANAGER_APPROVAL_UP_TO_5000",
+            beneficiaryTeam: "engenharia",
+            justification: null,
+            multiTurn: true,
+          },
+          promptTokens: 80,
+          completionTokens: 30,
+          estimatedCostUsd: 0.0001,
+        }),
+      });
+    });
+    await page.route("**/api/agent/orders/confirm", (route) =>
+      route.fulfill({
+        status: 409,
+        contentType: "application/problem+json",
+        body: JSON.stringify({
+          status: 409,
+          title: "Conflict",
+          detail: "A prévia de confirmação foi substituída por um turno mais recente.",
+          ruleTriggered: "STALE_CONFIRMATION_PREVIEW",
+        }),
+      }),
+    );
+
+    await page.goto("/#new-order");
+    await connectSession(page, SAMPLE_JWT);
+    await page.click('button:has-text("Assistente IA")');
+
+    // Turn 1: preview card 1 is active
+    await page.fill("#agent-message", "Quero 1 monitor 27 polegadas para engenharia");
+    await page.click('#panel-agent button[type="submit"]');
+
+    const cards = page.locator(".confirmation-preview-card");
+    await expect(cards).toHaveCount(1);
+    await expect(cards.first().locator('button:has-text("Confirmar envio")')).toBeEnabled();
+    await expect(cards.first().locator('button:has-text("Ajustar")')).toBeEnabled();
+
+    // Turn 2: newer preview supersedes Turn 1 card
+    await page.fill("#agent-message", "Na verdade quero 2 monitores 27 polegadas");
+    await page.click('#panel-agent button[type="submit"]');
+
+    await expect(cards).toHaveCount(2);
+    await expect(cards.first()).toHaveClass(/confirmation-preview-card--superseded/);
+    await expect(cards.first().locator(".confirmation-preview-superseded-label")).toContainText("Prévia substituída");
+    await expect(cards.first().locator('button:has-text("Confirmar envio")')).toBeDisabled();
+    await expect(cards.first().locator('button:has-text("Ajustar")')).toBeDisabled();
+
+    await expect(cards.last()).not.toHaveClass(/confirmation-preview-card--superseded/);
+    await expect(cards.last().locator('button:has-text("Confirmar envio")')).toBeEnabled();
+    await expect(cards.last().locator('button:has-text("Ajustar")')).toBeEnabled();
+
+    // Confirming when backend returns 409 STALE_CONFIRMATION_PREVIEW shows clean error and creates no PO
+    await cards.last().locator('button:has-text("Confirmar envio")').click();
+    await expect(cards.last().locator(".confirmation-preview-feedback")).toHaveAttribute("role", "alert");
+    await expect(cards.last().locator(".confirmation-preview-feedback")).toContainText("STALE_CONFIRMATION_PREVIEW");
+    await expect(cards.last().locator('button:has-text("Preview desatualizado")')).toBeDisabled();
+    await expect(page.locator(".confirmation-preview-card", { hasText: "Pedido #" })).toHaveCount(0);
   });
 });

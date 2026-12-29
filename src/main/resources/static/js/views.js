@@ -990,10 +990,12 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
   function disableSupersededConfirmationPreviews({ keepLatest = false } = {}) {
     const assistantBubbles = Array.from(agentThread.querySelectorAll(".chat-bubble--assistant"));
     const latestAssistantBubble = keepLatest && assistantBubbles.length > 0 ? assistantBubbles.at(-1) : null;
+    const newlySuperseded = [];
     for (const card of agentThread.querySelectorAll(".confirmation-preview-card")) {
       const actions = card.querySelector(".confirmation-preview-actions");
       if (!actions) continue;
       if (latestAssistantBubble?.contains(card)) continue;
+      const alreadySuperseded = card.dataset.superseded === "true";
       card.dataset.superseded = "true";
       card.classList.add("confirmation-preview-card--superseded");
       for (const btn of actions.querySelectorAll("button")) {
@@ -1009,6 +1011,25 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
             }),
           );
         }
+      }
+      if (!alreadySuperseded) {
+        newlySuperseded.push(card);
+      }
+    }
+    return newlySuperseded;
+  }
+
+  function restoreSupersededConfirmationPreviews(cards) {
+    if (!Array.isArray(cards) || !cards.length) return;
+    for (const card of cards) {
+      if (!agentThread.contains(card)) continue;
+      const actions = card.querySelector(".confirmation-preview-actions");
+      if (!actions) continue;
+      delete card.dataset.superseded;
+      card.classList.remove("confirmation-preview-card--superseded");
+      card.querySelector(".confirmation-preview-superseded-label")?.remove();
+      for (const btn of actions.querySelectorAll("button")) {
+        btn.disabled = false;
       }
     }
   }
@@ -1595,7 +1616,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     agentSubmitBtn.textContent = "Enviando...";
     agentCancelBtn.classList.remove("hidden");
     disablePreviousQuickReplies();
-    disableSupersededConfirmationPreviews({ keepLatest: false });
+    const newlySupersededCards = disableSupersededConfirmationPreviews({ keepLatest: false });
     appendUserBubble(cleanMessage);
     const progress = createProgressBubble();
 
@@ -1680,10 +1701,16 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       progress.remove();
       if (isActive() && turnGeneration === conversationResetGeneration) {
         if (err?.code === "USER_ABORT") {
+          if (!isConversationExpired(activeConversationMeta)) {
+            restoreSupersededConfirmationPreviews(newlySupersededCards);
+          }
           notify("Solicitação cancelada.", "info");
           appendInfoBubble("Solicitação cancelada", "A execução em andamento foi cancelada pelo usuário.");
         } else {
           const isResettable = err.status === 404 || err.ruleTriggered === "CONVERSATION_EXPIRED";
+          if (!isResettable && !isConversationExpired(activeConversationMeta)) {
+            restoreSupersededConfirmationPreviews(newlySupersededCards);
+          }
           notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
           appendErrorBubble(err.message, err.ruleTriggered, isResettable);
         }
