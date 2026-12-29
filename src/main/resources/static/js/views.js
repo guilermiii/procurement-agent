@@ -218,6 +218,15 @@ const AGENT_EXAMPLE_CHIPS = [
   },
 ];
 
+const STALE_PREVIEW_RULES = new Set([
+  "PREVIEW_PRICE_CHANGED",
+  "PREVIEW_SUPPLIER_CHANGED",
+  "PREVIEW_EXPENSE_TYPE_CHANGED",
+  "PREVIEW_DELIVERY_CHANGED",
+  "PREVIEW_STATUS_CHANGED",
+  "PREVIEW_APPROVER_CHANGED",
+]);
+
 let activeOrdersKeyHandler = null;
 let activeOrdersStreamAbort = null;
 
@@ -1370,9 +1379,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
         await loadOrdersTable({ isPostSubmitReload: true });
       } catch (err) {
         if (!isActive() || confirmGeneration !== conversationResetGeneration) return;
-        const isStalePreview =
-          err?.status === 409 &&
-          (err?.ruleTriggered === "PREVIEW_PRICE_CHANGED" || err?.ruleTriggered === "PREVIEW_SUPPLIER_CHANGED");
+        const isStalePreview = err?.status === 409 && STALE_PREVIEW_RULES.has(err?.ruleTriggered);
         adjustBtn.disabled = false;
         if (isStalePreview) {
           confirmBtn.disabled = true;

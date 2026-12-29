@@ -2953,8 +2953,20 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
         }),
       }),
     );
+    let forceApproverChange = false;
     await page.route("**/api/agent/orders/confirm", (route) => {
       confirmBody = route.request().postDataJSON();
+      if (forceApproverChange) {
+        return route.fulfill({
+          status: 409,
+          contentType: "application/problem+json",
+          body: JSON.stringify({
+            status: 409,
+            detail: "A alçada de aprovação foi alterada após geração do preview.",
+            ruleTriggered: "PREVIEW_APPROVER_CHANGED",
+          }),
+        });
+      }
       route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -2987,9 +2999,22 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator('.confirmation-preview-card button:has-text("Confirmar envio")')).toBeDisabled();
     await expect(page.locator('.confirmation-preview-card button:has-text("Ajustar")')).toBeDisabled();
 
-    // Active conversation has role="alert" on preview feedback, sends binding fields, and preserves meta
+    // Active conversation has role="alert" on preview feedback, handles new stale preview code,
+    // sends binding fields, and preserves meta
     await page.click(`#agent-history-list button[data-conversation-id="${activeId}"]`);
     await expect(page.locator(".confirmation-preview-feedback")).toHaveAttribute("role", "alert");
+    await expect(page.locator('.confirmation-preview-card button:has-text("Confirmar envio")')).toBeEnabled();
+
+    forceApproverChange = true;
+    await page.click('.confirmation-preview-card button:has-text("Confirmar envio")');
+    await expect(page.locator(".confirmation-preview-feedback")).toContainText("PREVIEW_APPROVER_CHANGED");
+    await expect(page.locator('.confirmation-preview-card button:has-text("Preview desatualizado")')).toBeDisabled();
+    await expect(page.locator('.confirmation-preview-card button:has-text("Solicitar novo preview")')).toBeEnabled();
+    await expect(page.locator('.confirmation-preview-card button:has-text("Confirmar envio")')).toHaveCount(0);
+
+    // Reload active conversation and confirm successfully
+    forceApproverChange = false;
+    await page.click(`#agent-history-list button[data-conversation-id="${activeId}"]`);
     await expect(page.locator('.confirmation-preview-card button:has-text("Confirmar envio")')).toBeEnabled();
     await page.click('.confirmation-preview-card button:has-text("Confirmar envio")');
     await expect(page.locator(".confirmation-preview-card").last()).toContainText("Pedido #902 confirmado");
@@ -3072,6 +3097,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
         // hang-for-route-abort
         const stream = new ReadableStream({
           start(controller) {
+            window.__hangStreamStarted = true;
             init?.signal?.addEventListener("abort", () => {
               window.__routeAbortFired = true;
               try {
@@ -3139,11 +3165,12 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
 
     // Case 4: navigating away from #orders aborts active stream
     await page.evaluate(() => {
+      window.__hangStreamStarted = false;
       window.__sseMode = "hang-for-route-abort";
     });
     await page.fill("#agent-message", "Teste abort na troca de rota");
     await page.click('#panel-agent button[type="submit"]');
-    await page.waitForTimeout(80);
+    await expect.poll(() => page.evaluate(() => window.__hangStreamStarted)).toBe(true);
     await page.click('.nav-btn[data-view="audit"]');
     await expect.poll(() => page.evaluate(() => window.__routeAbortFired)).toBe(true);
   });
@@ -3194,10 +3221,18 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
         confirm: describeRuleTriggered("CONFIRMATION_REQUIRED").label,
         price: describeRuleTriggered("PREVIEW_PRICE_CHANGED").label,
         supplier: describeRuleTriggered("PREVIEW_SUPPLIER_CHANGED").label,
+        expenseType: describeRuleTriggered("PREVIEW_EXPENSE_TYPE_CHANGED").label,
+        delivery: describeRuleTriggered("PREVIEW_DELIVERY_CHANGED").label,
+        status: describeRuleTriggered("PREVIEW_STATUS_CHANGED").label,
+        approver: describeRuleTriggered("PREVIEW_APPROVER_CHANGED").label,
       };
     });
     expect(ruleLabels.confirm).toContain("Confirmação");
     expect(ruleLabels.price).toContain("Preço alterado");
     expect(ruleLabels.supplier).toContain("Fornecedor alterado");
+    expect(ruleLabels.expenseType).toContain("Tipo de despesa alterado");
+    expect(ruleLabels.delivery).toContain("Prazo de entrega alterado");
+    expect(ruleLabels.status).toContain("Status previsto alterado");
+    expect(ruleLabels.approver).toContain("Alçada de aprovação alterada");
   });
 });
