@@ -479,20 +479,6 @@ public class OrderService {
                 idempotencyKey, request, overrideRequestHash, true, expectedPreview);
     }
 
-    @BusinessRule(
-            id = "RN-02",
-            title = "Catalogo homologado e bloqueio de Shadow IT",
-            phase = "PRE_QUOTE",
-            summary =
-                    "Busca item normalizado no catalogo; bloqueia sanctioned=false indicando alternativas homologadas.",
-            codes = {RuleCode.CATALOG_ITEM_NOT_FOUND, RuleCode.SHADOW_IT_UNSANCTIONED_TOOL})
-    @BusinessRule(
-            id = "RN-03",
-            title = "Priorizacao de estoque interno e pool SaaS",
-            phase = "PRE_QUOTE",
-            summary =
-                    "Rejeita compra externa quando HARDWARE_STOCK ou SAAS_LICENSE_POOL homologado supre a quantidade.",
-            codes = {RuleCode.INTERNAL_STOCK_OR_LICENSE_AVAILABLE})
     private CreateOrderResult createOrderInternal(
             String idempotencyKey,
             CreateOrderRequest request,

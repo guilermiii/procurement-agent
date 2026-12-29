@@ -1,7 +1,10 @@
 package com.portfolio.procurement.docs;
 
+import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.portfolio.procurement.ArchitectureTest;
 import com.portfolio.procurement.rules.BusinessRule;
 import com.portfolio.procurement.rules.RuleCode;
 import com.tngtech.archunit.core.domain.JavaClasses;
@@ -56,15 +59,17 @@ class BusinessRuleCatalogTest {
     }
 
     @Test
-    void extractorShouldSurfaceInvalidRuleIdInsideRepeatableContainer() {
+    void archUnitRuleShouldRejectInvalidRuleIdInsideRepeatableContainer() {
         JavaClasses fixtureClasses =
                 new ClassFileImporter().importClasses(InvalidContainerFixture.class);
-        List<BusinessRuleCatalogGenerator.RuleEntry> entries =
-                BusinessRuleCatalogGenerator.extractFromClasses(fixtureClasses);
 
-        assertThat(entries)
-                .extracting(BusinessRuleCatalogGenerator.RuleEntry::ruleId)
-                .containsExactlyInAnyOrder("RN-01", "BAD-ID");
+        assertThatThrownBy(
+                        () ->
+                                classes()
+                                        .should(ArchitectureTest.haveValidBusinessRuleAnnotations())
+                                        .check(fixtureClasses))
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("BAD-ID");
     }
 
     @Test

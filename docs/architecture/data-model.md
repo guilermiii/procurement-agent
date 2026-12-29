@@ -41,6 +41,7 @@ erDiagram
         vector_1536 embedding
         varchar embedding_model
         timestamptz embedding_updated_at
+        timestamptz created_at
     }
     quotes {
         bigint id PK
@@ -58,6 +59,7 @@ erDiagram
         varchar inventory_type
         integer available_quantity
         varchar source_reference
+        timestamptz updated_at
     }
     budgets {
         bigint id PK
@@ -89,7 +91,7 @@ erDiagram
         varchar approved_by
         varchar approved_role
         varchar rule_triggered
-        varchar rejection_reason
+        text rejection_reason
         timestamptz hold_expires_at
         timestamptz created_at
         timestamptz updated_at
@@ -169,10 +171,10 @@ erDiagram
 | `quotes` | `V1`, `V4`, `V15` | `unit_price NUMERIC(14,2) >= 0`, `delivery_days >= 0`, `uk_quotes_supplier_catalog_item (supplier_id, catalog_item_id)`, `idx_quotes_catalog_item_supplier` |
 | `internal_inventory` | `V8`, `V15` | `inventory_type` (`HARDWARE_STOCK` / `SAAS_LICENSE_POOL`), `idx_internal_inventory_saas_avail` parcial (`WHERE available_quantity > 0`) |
 | `budgets` | `V1`, `V5` | `(department, expense_type) UNIQUE`, `NUMERIC(14,2)`, invariante `total_budget = available_budget + reserved_budget + spent_budget` |
-| `purchase_orders` | `V1`, `V4..V7`, `V10`, `V11`, `V15` | `idempotency_key UNIQUE`, `status IN ('APPROVED','PENDING_APPROVAL','REJECTED','NEEDS_CLARIFICATION')`, `beneficiary_team VARCHAR(100) NULL`, `hold_expires_at TIMESTAMPTZ`, `idx_po_created_desc`, `idx_po_requester_created_desc`, `idx_po_status_created_desc`, índice anti-split 24h (`V7`) |
+| `purchase_orders` | `V1`, `V4..V7`, `V10`, `V11`, `V15` | `idempotency_key UNIQUE`, `status IN ('APPROVED','PENDING_APPROVAL','REJECTED','NEEDS_CLARIFICATION')`, `beneficiary_team VARCHAR(100) NULL`, `rejection_reason TEXT` (`V4`), `hold_expires_at TIMESTAMPTZ`, `idx_po_requester_status_created` (anti-split 24h, `V7`), `idx_purchase_orders_hold_expiry` parcial (`V10`), `idx_po_created_desc`, `idx_po_requester_created_desc`, `idx_po_status_created_desc` |
 | `idempotency_keys` | `V1`, `V4`, `V15` | `idempotency_key PK`, `request_hash VARCHAR(64)`, `response_payload TEXT` (limpo na exclusão/expurgo LGPD), `idx_idempotency_keys_orphan_created` (`WHERE purchase_order_id IS NULL`) |
 | `audit_logs` | `V1`, `V15` | `agent_justification TEXT`, `estimated_cost_usd NUMERIC(10,6)`, `idx_audit_logs_po_created` (`WHERE purchase_order_id IS NOT NULL`), `idx_audit_logs_requester_created`, `idx_audit_logs_created_desc` |
-| `agent_conversations` | `V11`, `V14`, `V15` | `id UUID PK`, `status IN ('ACTIVE','COMPLETED','EXPIRED')`, `idx_agent_conversations_owner_updated_id` (`V14`; índice legado `V11` removido em `V15`), `idx_agent_conversations_expiry` parcial (`WHERE status <> 'EXPIRED'`) |
+| `agent_conversations` | `V11`, `V14`, `V15` | `id UUID PK`, `status IN ('ACTIVE','COMPLETED','EXPIRED')`, `idx_agent_conversations_owner_updated_id` (`V14`; índice legado `V11` removido em `V15`), `idx_agent_conversations_expired_updated` (`V14`), `idx_agent_conversations_expiry` parcial (`WHERE status <> 'EXPIRED'`) |
 | `agent_messages` | `V11` | `conversation_id FK ON DELETE CASCADE`, `purchase_order_id FK ON DELETE SET NULL`, `structured_payload JSONB NULL`, `uk_agent_messages_idempotency_role (idempotency_key, role)`, `idx_agent_messages_conv_created` |
 | `catalog_inclusion_requests` | `V12`, `V14` | `conversation_id FK ON DELETE SET NULL`, `created_catalog_item_id FK ON DELETE SET NULL`, `status IN ('PENDING_TRIAGE','APPROVED','REJECTED')`, `uk_catalog_inclusion_pending_item` parcial (`PENDING_TRIAGE`, `V14`), `idx_catalog_inclusion_requests_status_created`, `idx_catalog_inclusion_requests_requester` |
 

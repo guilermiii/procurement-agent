@@ -28,7 +28,7 @@ import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 import org.springframework.transaction.annotation.Transactional;
 
-class ArchitectureTest {
+public class ArchitectureTest {
 
     private static final Pattern BUSINESS_RULE_ID_PATTERN =
             Pattern.compile("^RN-\\d{2}(\\.\\d+)?$");
@@ -300,7 +300,7 @@ class ArchitectureTest {
         };
     }
 
-    private static ArchCondition<JavaClass> haveValidBusinessRuleAnnotations() {
+    public static ArchCondition<JavaClass> haveValidBusinessRuleAnnotations() {
         return new ArchCondition<>(
                 "have valid @BusinessRule metadata (direct or unwrapped from @BusinessRules)") {
             @Override

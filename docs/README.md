@@ -26,7 +26,6 @@ docs/
 | [rule-catalog.md](product/rule-catalog.md) | **Catálogo vivo gerado automaticamente** (`@BusinessRule` / `@BusinessRules` × `RuleCode`, 54 códigos), validado por `BusinessRuleCatalogTest` no CI. |
 | [decision-tables.md](product/decision-tables.md) | Tabelas de decisão explícitas (DoA/Anti-Split 24h, TCV/CAPEX/OPEX, InfoSec/LGPD, Estoque Interno, `AgentIntentClassifier` e `DepartmentScopeGuard`). |
 | [agent-tools.md](product/agent-tools.md) | Catálogo das **7 `@Tool`s** do agente (`ProcurementTools.java`), separando `@ToolParam` (LLM) de `ToolContext` (backend) e *allowlist* fechada. |
-| [data-model.md](architecture/data-model.md) | ERD completo, constraints, índices e ordem canônica de locks do schema `V1..V15` (PostgreSQL 17 + `pgvector`). |
 | [flows.md](product/flows.md) | Diagramas de fluxo ponta a ponta (API direta, agente conversacional V1–V3, SSE, preview/confirmação, inclusão no catálogo, aprovação humana HITL, expiração TTL/LGPD e cadastros mestres). |
 | [use-cases.md](product/use-cases.md) | Catálogo de casos de uso (`UC-01`..`UC-16`) com atores, pré-condições, fluxos principais/alternativos e regras `RN-*` vinculadas. |
 | [personas-and-roles.md](product/personas-and-roles.md) | Personas de produto × roles JWT (`SecurityConfig`), matriz de permissões por endpoint/view e regras de Segregação de Funções (SoD). |
@@ -34,7 +33,15 @@ docs/
 
 ---
 
-## 2. PRDs (`docs/prd/`)
+## 2. Arquitetura e Dados (`docs/architecture/`)
+
+| Documento | Descrição |
+| :--- | :--- |
+| [data-model.md](architecture/data-model.md) | ERD completo, constraints, índices e ordem canônica de locks do schema `V1..V15` (PostgreSQL 17 + `pgvector`). |
+
+---
+
+## 3. PRDs (`docs/prd/`)
 
 | Documento | Status | Resumo |
 | :--- | :--- | :--- |
@@ -42,7 +49,7 @@ docs/
 
 ---
 
-## 3. Decisões de Arquitetura (`docs/adr/`)
+## 4. Decisões de Arquitetura (`docs/adr/`)
 
 | ADR | Status | Tema |
 | :--- | :--- | :--- |
@@ -56,7 +63,7 @@ docs/
 
 ---
 
-## 4. Especificações Técnicas (`docs/specs/` — *local-only*)
+## 5. Especificações Técnicas (`docs/specs/` — *local-only*)
 
 > **Nota de versionamento:** `docs/specs/` é ignorado no Git (`.gitignore`) — as especificações técnicas são artefatos locais de apoio à implementação por IA/TDD e não são versionadas para evitar conflitos e confusão entre múltiplos desenvolvedores. A documentação versionada de referência é composta por `docs/product/`, `docs/prd/` e `docs/adr/`.
 
