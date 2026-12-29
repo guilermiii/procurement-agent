@@ -53,4 +53,23 @@ public record CatalogEmbeddingProperties(
                 "",
                 DEFAULT_ENDPOINT_PATH);
     }
+
+    @Override
+    public String toString() {
+        return "CatalogEmbeddingProperties[enabled="
+                + enabled
+                + ", model="
+                + model
+                + ", dimensions="
+                + dimensions
+                + ", batchSize="
+                + batchSize
+                + ", baseUrl="
+                + baseUrl
+                + ", apiKey="
+                + (apiKey.isBlank() ? "<empty>" : "<redacted>")
+                + ", endpointPath="
+                + endpointPath
+                + "]";
+    }
 }

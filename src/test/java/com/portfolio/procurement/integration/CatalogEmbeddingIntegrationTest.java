@@ -171,8 +171,12 @@ class CatalogEmbeddingIntegrationTest {
                             itemName);
             assertThat(vectorDims).isEqualTo(1536);
 
+            jdbcTemplate.update(
+                    "UPDATE catalog_items SET embedding = NULL, embedding_model = NULL, embedding_updated_at = NULL WHERE item_name = ?",
+                    itemName);
+
             int firstRun = embeddingIndexService.reindexMissingEmbeddings();
-            assertThat(firstRun).isGreaterThanOrEqualTo(0);
+            assertThat(firstRun).isGreaterThanOrEqualTo(1);
 
             Integer remainingNull =
                     jdbcTemplate.queryForObject(
