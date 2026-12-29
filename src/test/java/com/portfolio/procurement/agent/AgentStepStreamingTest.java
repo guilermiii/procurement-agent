@@ -338,15 +338,20 @@ class AgentStepStreamingTest {
                     }
 
                     @Override
-                    public void sendFinalErrorAndComplete(AgentStreamErrorEvent error) {
+                    public synchronized boolean sendFinalErrorAndComplete(
+                            AgentStreamErrorEvent error) {
+                        if (!closed.compareAndSet(false, true)) {
+                            return false;
+                        }
                         order.add("error");
                         errors.add(error);
                         order.add("complete");
+                        return true;
                     }
                 };
 
-        service.handleTimeout(sink, closed, "trace-timeout", "span-timeout");
-        service.handleTimeout(sink, closed, "trace-timeout", "span-timeout");
+        service.handleTimeout(sink, "trace-timeout", "span-timeout");
+        service.handleTimeout(sink, "trace-timeout", "span-timeout");
 
         assertThat(closed.get()).isTrue();
         assertThat(order).containsExactly("error", "complete");
@@ -355,5 +360,64 @@ class AgentStepStreamingTest {
         assertThat(errors.getFirst().error()).isEqualTo("GATEWAY_TIMEOUT");
         assertThat(errors.getFirst().traceId()).isEqualTo("trace-timeout");
         assertThat(errors.getFirst().spanId()).isEqualTo("span-timeout");
+    }
+
+    @Test
+    void timeoutDoesNotEmitWhenResultAlreadyCompletedStream() {
+        ProcurementAgent agent = mock(ProcurementAgent.class);
+        AgentStepStreamService service = new AgentStepStreamService(agent, Duration.ofSeconds(10));
+        AtomicBoolean closed = new AtomicBoolean(false);
+        List<String> order = new ArrayList<>();
+
+        AgentStepStreamService.StreamSink sink =
+                new AgentStepStreamService.StreamSink() {
+                    @Override
+                    public void sendStep(AgentStepEvent event) {
+                        order.add("step");
+                    }
+
+                    @Override
+                    public void sendResult(AgentOrderResponse response) {
+                        order.add("result");
+                    }
+
+                    @Override
+                    public void sendError(AgentStreamErrorEvent error) {
+                        order.add("error");
+                    }
+
+                    @Override
+                    public void complete() {
+                        order.add("complete");
+                    }
+
+                    @Override
+                    public synchronized boolean sendFinalResultAndComplete(
+                            AgentOrderResponse response) {
+                        if (!closed.compareAndSet(false, true)) {
+                            return false;
+                        }
+                        order.add("result");
+                        order.add("complete");
+                        return true;
+                    }
+
+                    @Override
+                    public synchronized boolean sendFinalErrorAndComplete(
+                            AgentStreamErrorEvent error) {
+                        if (!closed.compareAndSet(false, true)) {
+                            return false;
+                        }
+                        order.add("error");
+                        order.add("complete");
+                        return true;
+                    }
+                };
+
+        sink.sendFinalResultAndComplete(null);
+        service.handleTimeout(sink, "trace-late", "span-late");
+
+        assertThat(closed.get()).isTrue();
+        assertThat(order).containsExactly("result", "complete");
     }
 }

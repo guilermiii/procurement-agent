@@ -57,7 +57,7 @@ public class AgentStepStreamService {
 
         StreamSink sink = new SseStreamSink(emitter, closed);
         emitter.onCompletion(() -> closed.set(true));
-        emitter.onTimeout(() -> handleTimeout(sink, closed, traceId, spanId));
+        emitter.onTimeout(() -> handleTimeout(sink, traceId, spanId));
         emitter.onError(
                 ex -> {
                     closed.set(true);
@@ -119,39 +119,34 @@ public class AgentStepStreamService {
                             requireConfirmationPreview,
                             listener);
 
-            if (!closed.get()) {
-                sink.sendResult(response);
-                sink.complete();
-            }
+            sink.sendFinalResultAndComplete(response);
         } catch (RuntimeException ex) {
-            if (!closed.get()) {
-                AgentStreamErrorEvent errorEvent = toErrorEvent(ex, traceId, spanId);
+            AgentStreamErrorEvent errorEvent = toErrorEvent(ex, traceId, spanId);
+            if (sink.sendFinalErrorAndComplete(errorEvent)) {
                 log.warn(
                         "SSE stream error status={} type={} traceId={} spanId={}",
                         errorEvent.status(),
                         ex.getClass().getSimpleName(),
                         traceId,
                         spanId);
-                sink.sendError(errorEvent);
-                sink.complete();
             }
         } finally {
             applyMdc(previousTraceId, previousSpanId);
         }
     }
 
-    void handleTimeout(StreamSink sink, AtomicBoolean closed, String traceId, String spanId) {
-        if (closed.compareAndSet(false, true)) {
+    void handleTimeout(StreamSink sink, String traceId, String spanId) {
+        AgentStreamErrorEvent timeoutEvent =
+                new AgentStreamErrorEvent(
+                        504,
+                        "GATEWAY_TIMEOUT",
+                        "Tempo limite ao processar a solicitação.",
+                        null,
+                        Instant.now(),
+                        traceId,
+                        spanId);
+        if (sink.sendFinalErrorAndComplete(timeoutEvent)) {
             log.warn("SSE stream timed out for traceId={} spanId={}", traceId, spanId);
-            sink.sendFinalErrorAndComplete(
-                    new AgentStreamErrorEvent(
-                            504,
-                            "GATEWAY_TIMEOUT",
-                            "Tempo limite ao processar a solicitação.",
-                            null,
-                            Instant.now(),
-                            traceId,
-                            spanId));
         }
     }
 
@@ -260,9 +255,16 @@ public class AgentStepStreamService {
 
         void complete();
 
-        default void sendFinalErrorAndComplete(AgentStreamErrorEvent error) {
+        default boolean sendFinalResultAndComplete(AgentOrderResponse response) {
+            sendResult(response);
+            complete();
+            return true;
+        }
+
+        default boolean sendFinalErrorAndComplete(AgentStreamErrorEvent error) {
             sendError(error);
             complete();
+            return true;
         }
     }
 
@@ -299,25 +301,41 @@ public class AgentStepStreamService {
         }
 
         @Override
-        public synchronized void sendFinalErrorAndComplete(AgentStreamErrorEvent error) {
-            try {
-                emitter.send(SseEmitter.event().name(EVENT_ERROR).data(error));
-            } catch (IOException | IllegalStateException ex) {
-                log.debug("SSE client disconnected while sending timeout error event");
-            } finally {
-                safeComplete(emitter);
+        public synchronized boolean sendFinalResultAndComplete(AgentOrderResponse response) {
+            if (!closed.compareAndSet(false, true)) {
+                return false;
             }
+            sendUnchecked(EVENT_RESULT, response);
+            safeComplete(emitter);
+            return true;
+        }
+
+        @Override
+        public synchronized boolean sendFinalErrorAndComplete(AgentStreamErrorEvent error) {
+            if (!closed.compareAndSet(false, true)) {
+                return false;
+            }
+            sendUnchecked(EVENT_ERROR, error);
+            safeComplete(emitter);
+            return true;
         }
 
         private synchronized void send(String eventName, Object payload) {
             if (closed.get()) {
                 return;
             }
+            if (!sendUnchecked(eventName, payload)) {
+                closed.set(true);
+            }
+        }
+
+        private boolean sendUnchecked(String eventName, Object payload) {
             try {
                 emitter.send(SseEmitter.event().name(eventName).data(payload));
+                return true;
             } catch (IOException | IllegalStateException ex) {
-                closed.set(true);
                 log.debug("SSE client disconnected while sending event={}", eventName);
+                return false;
             }
         }
     }
