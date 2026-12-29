@@ -26,9 +26,115 @@ export async function renderAuditView(root, notify, onOpenSession, options = {})
   let ruleFilter = "";
   let loadedLogs = [];
   let auditSeq = 0;
+  let lastTriggerEl = null;
 
   const titleEl = el("h2", { text: "Trilha de auditoria" });
   const kpiHost = el("div", { class: "kpi-grid" });
+
+  const auditDrawer = el("dialog", {
+    id: "audit-drawer",
+    class: "drawer",
+    "aria-labelledby": "audit-drawer-title",
+  });
+
+  function isDrawerOpen() {
+    return Boolean(auditDrawer.open || auditDrawer.hasAttribute("open"));
+  }
+
+  function closeAuditDrawer() {
+    if (typeof auditDrawer.close === "function" && auditDrawer.open) {
+      auditDrawer.close();
+    } else {
+      auditDrawer.removeAttribute("open");
+      if (lastTriggerEl && typeof lastTriggerEl.focus === "function" && document.body.contains(lastTriggerEl)) {
+        lastTriggerEl.focus();
+      }
+      lastTriggerEl = null;
+    }
+  }
+
+  auditDrawer.addEventListener("close", () => {
+    if (lastTriggerEl && typeof lastTriggerEl.focus === "function" && document.body.contains(lastTriggerEl)) {
+      lastTriggerEl.focus();
+    }
+    lastTriggerEl = null;
+  });
+
+  auditDrawer.addEventListener("click", (e) => {
+    if (e.target === auditDrawer) {
+      closeAuditDrawer();
+    }
+  });
+
+  function openAuditDrawer(log, triggerEl) {
+    lastTriggerEl = triggerEl || document.activeElement;
+    const ruleDesc = describeRuleTriggered(log.ruleTriggered);
+    const promptTokens = Number(log.promptTokens) || 0;
+    const completionTokens = Number(log.completionTokens) || 0;
+    const totalTokens = promptTokens + completionTokens;
+    const closeBtn = el("button", {
+      type: "button",
+      class: "btn-icon",
+      "aria-label": "Fechar detalhe de auditoria",
+      text: "×",
+      onclick: closeAuditDrawer,
+    });
+
+    const metaGrid = [
+      ["ID do registro", `#${log.id}`],
+      ["Pedido", log.purchaseOrderId != null ? `#${log.purchaseOrderId}` : "-"],
+      ["Data/Hora", formatDateTime(log.createdAt)],
+      ["Solicitante", log.requester || "-"],
+      ["Fornecedor ID", log.supplierId != null ? `#${log.supplierId}` : "-"],
+      ["Regra acionada", ruleDesc.code ? `${ruleDesc.label} (${ruleDesc.code})` : "-"],
+      ["Prompt tokens", String(promptTokens)],
+      ["Completion tokens", String(completionTokens)],
+      ["Tokens totais", String(totalTokens)],
+      ["Custo estimado (USD)", log.estimatedCostUsd != null ? formatUsd(log.estimatedCostUsd) : "-"],
+    ];
+
+    auditDrawer.replaceChildren(
+      el("div", { class: "drawer-header" }, [
+        el("div", { class: "drawer-title-row" }, [
+          el("h2", { id: "audit-drawer-title", text: `Auditoria #${log.id}` }),
+          buildActorBadge(log),
+          statusBadge(log.decision),
+        ]),
+        closeBtn,
+      ]),
+      el("div", { class: "drawer-body" }, [
+        el("div", { class: "drawer-section" }, [
+          el("h3", { text: "Justificativa" }),
+          el("div", {
+            class: "justification-body",
+            text: String(log.agentJustification || "Nenhuma justificativa registrada."),
+          }),
+        ]),
+        el("div", { class: "drawer-section" }, [
+          el("h3", { text: "Metadados técnicos" }),
+          el(
+            "div",
+            { class: "detail-grid" },
+            metaGrid.map(([label, value]) =>
+              el("div", {}, [
+                el("div", { class: "detail-field-label", text: label }),
+                el("div", { class: "detail-field-value tabular-nums", text: value }),
+              ]),
+            ),
+          ),
+        ]),
+      ]),
+    );
+
+    if (!isDrawerOpen()) {
+      if (typeof auditDrawer.showModal === "function") {
+        auditDrawer.showModal();
+      } else {
+        auditDrawer.setAttribute("open", "");
+      }
+    }
+    closeBtn.focus();
+  }
 
   const filterInput = el("input", {
     id: "audit-order-filter",
@@ -78,7 +184,7 @@ export async function renderAuditView(root, notify, onOpenSession, options = {})
     const card = (label, value, key) =>
       el("div", { class: "kpi-card audit-kpi-card" }, [
         el("div", { class: "kpi-label", text: label }),
-        el("div", { class: "kpi-value num", "data-kpi": key, text: value }),
+        el("div", { class: "kpi-value tabular-nums", "data-kpi": key, text: value }),
       ]);
 
     kpiHost.replaceChildren(
@@ -128,42 +234,63 @@ export async function renderAuditView(root, notify, onOpenSession, options = {})
           const promptTokens = Number(l.promptTokens) || 0;
           const completionTokens = Number(l.completionTokens) || 0;
           const totalTokens = promptTokens + completionTokens;
-          return el("tr", {}, [
-            el("td", { class: "mono num", text: `#${l.id}` }),
-            el("td", { class: "mono num" }, [
-              l.purchaseOrderId
-                ? el("button", {
-                    type: "button",
-                    class: "link-btn mono num",
-                    title: `Filtrar auditoria do pedido #${l.purchaseOrderId}`,
-                    text: `#${l.purchaseOrderId}`,
-                    onclick: () => {
-                      const nextId = String(l.purchaseOrderId);
-                      currentOrderId = nextId;
-                      filterInput.value = nextId;
-                      syncHash(nextId);
-                      load(nextId);
-                    },
-                  })
-                : "-",
-            ]),
-            el("td", { class: "num", text: formatDateTime(l.createdAt) }),
-            el("td", {}, [
-              el("div", { class: "actor-cell" }, [
-                el("div", { class: "actions" }, [buildActorBadge(l), statusBadge(l.decision)]),
-                l.requester ? el("span", { class: "code-hint", text: `Solic.: ${l.requester}` }) : null,
+          const row = el(
+            "tr",
+            {
+              class: "row-clickable ledger-row",
+              tabindex: "0",
+              onclick: (e) => {
+                if (e.target.closest("button, a, details, summary")) return;
+                openAuditDrawer(l, row);
+              },
+              onkeydown: (e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  openAuditDrawer(l, row);
+                }
+              },
+            },
+            [
+              el("td", { class: "mono tabular-nums", text: `#${l.id}` }),
+              el("td", { class: "mono tabular-nums" }, [
+                l.purchaseOrderId
+                  ? el("button", {
+                      type: "button",
+                      class: "link-btn mono tabular-nums",
+                      title: `Filtrar auditoria do pedido #${l.purchaseOrderId}`,
+                      text: `#${l.purchaseOrderId}`,
+                      onclick: () => {
+                        const nextId = String(l.purchaseOrderId);
+                        currentOrderId = nextId;
+                        filterInput.value = nextId;
+                        syncHash(nextId);
+                        load(nextId);
+                      },
+                    })
+                  : "-",
               ]),
-            ]),
-            el("td", { class: "mono num", text: l.supplierId != null ? `#${l.supplierId}` : "-" }),
-            ruleCell(l.ruleTriggered),
-            buildJustificationCell(l.agentJustification),
-            el("td", {
-              class: "num",
-              title: `Prompt: ${promptTokens} · Completion: ${completionTokens}`,
-              text: String(totalTokens),
-            }),
-            el("td", { class: "mono num", text: l.estimatedCostUsd != null ? formatUsd(l.estimatedCostUsd) : "-" }),
-          ]);
+              el("td", { class: "tabular-nums", text: formatDateTime(l.createdAt) }),
+              el("td", {}, [
+                el("div", { class: "actor-cell" }, [
+                  el("div", { class: "actions" }, [buildActorBadge(l), statusBadge(l.decision)]),
+                  l.requester ? el("span", { class: "code-hint", text: `Solic.: ${l.requester}` }) : null,
+                ]),
+              ]),
+              el("td", { class: "mono tabular-nums", text: l.supplierId != null ? `#${l.supplierId}` : "-" }),
+              ruleCell(l.ruleTriggered),
+              buildJustificationCell(l.agentJustification),
+              el("td", {
+                class: "tabular-nums",
+                title: `Prompt: ${promptTokens} · Completion: ${completionTokens}`,
+                text: String(totalTokens),
+              }),
+              el("td", {
+                class: "mono tabular-nums",
+                text: l.estimatedCostUsd != null ? formatUsd(l.estimatedCostUsd) : "-",
+              }),
+            ],
+          );
+          return row;
         })
       : [emptyRow(9, "Nenhum registro de auditoria encontrado.")];
 
@@ -242,12 +369,17 @@ export async function renderAuditView(root, notify, onOpenSession, options = {})
   });
 
   const bodyContainer = el("div", {});
-  const card = el("div", { class: "card" }, [
-    el("div", { class: "card-header" }, [titleEl]),
-    el("div", { class: "toolbar" }, [filterForm]),
-    bodyContainer,
+  const header = el("div", { class: "page-header" }, [
+    el("div", {}, [
+      titleEl,
+      el("p", {
+        class: "muted orders-subtitle",
+        text: "Clique em uma linha para inspecionar justificativa completa e metadados técnicos.",
+      }),
+    ]),
   ]);
-  root.append(kpiHost, card);
+  const card = el("div", { class: "card ledger-card" }, [el("div", { class: "toolbar" }, [filterForm]), bodyContainer]);
+  root.append(header, kpiHost, card, auditDrawer);
 
   async function load(orderId = "") {
     const seq = ++auditSeq;

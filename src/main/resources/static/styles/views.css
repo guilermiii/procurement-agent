@@ -1201,3 +1201,59 @@
     padding-right: 0.15rem;
   }
 }
+
+/* Slice 5 — #resources, #suppliers, #audit Obsidian Polish */
+.seg-bar--thin {
+  height: 6px;
+}
+
+.policy-details {
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  font-size: 0.84rem;
+}
+
+.policy-line {
+  margin: 0 0 0.45rem;
+}
+
+.policy-line:last-child {
+  margin-bottom: 0;
+}
+
+.suppliers-underline-tabs {
+  margin-bottom: 1rem;
+  gap: 0.25rem;
+}
+
+.suppliers-underline-tabs .tab-btn[aria-selected="true"] {
+  background: transparent;
+  color: var(--accent-text);
+  border-bottom-color: var(--accent);
+}
+
+.tab-error-dot {
+  display: inline-block;
+  margin-left: 0.4rem;
+  vertical-align: middle;
+}
+
+.approvals-detail--padded {
+  padding: 1.2rem 1.35rem;
+}
+
+.ledger-card .table-wrap {
+  margin-top: 0.25rem;
+}
+
+.ledger-row:hover {
+  background: var(--surface-hover);
+}
+
+#suppliers-panel-suppliers.hidden,
+#suppliers-panel-catalog.hidden,
+#catalog-inclusion-queue-host.hidden {
+  display: none;
+}

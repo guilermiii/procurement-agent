@@ -1014,9 +1014,21 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(capexCard).toContainText("Crítico");
     await expect(capexCard.locator(".seg-spent")).toHaveClass(/util--danger/);
 
-    // RN-03 explanatory note and partial inventory failure
-    await expect(page.locator("body")).toContainText("RN-03");
-    await expect(page.locator("body")).toContainText("INTERNAL_STOCK_OR_LICENSE_AVAILABLE");
+    // RN-03 technical jargon is hidden by default and revealed on demand via policy dialog
+    await expect(page.locator("#resources-policy-btn")).toBeVisible();
+    const policyDialog = page.locator("#resources-policy-dialog");
+    await expect(policyDialog).toBeHidden();
+    const visibleText = await page.locator("main").innerText();
+    expect(visibleText).not.toContain("RN-03");
+    expect(visibleText).not.toContain("INTERNAL_STOCK_OR_LICENSE_AVAILABLE");
+    await page.click("#resources-policy-btn");
+    await expect(policyDialog).toBeVisible();
+    await expect(policyDialog).toContainText("RN-03");
+    await expect(policyDialog).toContainText("HARDWARE_STOCK");
+    await expect(policyDialog).toContainText("SAAS_LICENSE_POOL");
+    await expect(policyDialog).toContainText("INTERNAL_STOCK_OR_LICENSE_AVAILABLE");
+    await page.keyboard.press("Escape");
+    await expect(policyDialog).toBeHidden();
     await expect(page.locator("body")).toContainText("DB error");
 
     // Refresh button reloads budgets
@@ -1123,6 +1135,19 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await page.locator("details.justification-details summary").first().click();
     await expect(page.locator("details.justification-details").first()).toContainText("Dentro da alçada automática.");
     expect(await page.evaluate(() => Boolean(window.__xssAudit))).toBe(false);
+
+    // Clicking a ledger row opens #audit-drawer with XSS-safe justification and technical metadata
+    const firstLedgerRow = page.locator("table tbody tr.ledger-row").first();
+    await firstLedgerRow.locator("td").nth(2).click();
+    const auditDrawer = page.locator("#audit-drawer");
+    await expect(auditDrawer).toBeVisible();
+    await expect(auditDrawer).toContainText("Dentro da alçada automática.");
+    await expect(auditDrawer).toContainText("AUTO_APPROVAL_UP_TO_500");
+    await expect(auditDrawer).toContainText("$0.000123");
+    await expect(auditDrawer.locator("img")).toHaveCount(0);
+    expect(await page.evaluate(() => Boolean(window.__xssAudit))).toBe(false);
+    await page.keyboard.press("Escape");
+    await expect(auditDrawer).toBeHidden();
 
     // Combined decision + rule filters active simultaneously update aggregated KPIs
     await page.selectOption("#audit-decision-filter", "HUMAN");
@@ -1436,27 +1461,35 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator("#suppliers-view")).toContainText("Inelegível InfoSec");
     expect(await page.evaluate(() => Boolean(window.__xssSup))).toBe(false);
 
-    // Update compliance DPA -> signed
+    // Update compliance DPA -> signed (via modal)
+    await page.getByRole("button", { name: "Editar conformidade" }).click();
+    await expect(page.locator("#supplier-compliance-dialog")).toBeVisible();
     await page.locator("#edit-supplier-dpa").check();
     await page.getByRole("button", { name: "Atualizar conformidade" }).click();
+    await expect(page.locator("#supplier-compliance-dialog")).toBeHidden();
     await expect(page.locator("#suppliers-view")).toContainText("Elegível");
 
-    // Link a new quote
+    // Link a new quote (via modal)
+    await page.getByRole("button", { name: "+ Vincular cotação" }).click();
+    await expect(page.locator("#quote-create-dialog")).toBeVisible();
     await page.selectOption("#new-quote-item", "11");
     await page.fill("#new-quote-price", "1200");
     await page.fill("#new-quote-days", "3");
-    await page.getByRole("button", { name: "Vincular cotação" }).click();
+    await page.locator('#new-quote-form button[type="submit"]').click();
+    await expect(page.locator("#quote-create-dialog")).toBeHidden();
     await expect(page.locator("#suppliers-view")).toContainText("Monitor 27");
 
-    // Create new catalog item
-    await page.getByRole("button", { name: "Novo item de catálogo" }).click();
+    // Create new catalog item (via modal)
+    await page.getByRole("button", { name: "+ Novo item de catálogo" }).click();
+    await expect(page.locator("#catalog-create-dialog")).toBeVisible();
     await page.fill("#new-catalog-name", "Figma Pro");
     await page.fill("#new-catalog-capability", "ui-design");
     await page.getByRole("button", { name: "Salvar item de catálogo" }).click();
+    await expect(page.locator("#catalog-create-dialog")).toBeHidden();
     await expect(page.locator("#banner")).toContainText("Figma Pro");
 
     // Inline quote edit validates blank values and persists valid update
-    await page.getByRole("button", { name: "Editar" }).first().click();
+    await page.getByRole("button", { name: "Editar", exact: true }).first().click();
     const editDaysInput = page.getByLabel("Prazo em dias de CRM PII");
     await editDaysInput.fill("");
     await page.getByRole("button", { name: "Salvar" }).click();
@@ -1471,16 +1504,20 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator("#suppliers-view")).toContainText("2 dia(s)");
 
     // Create new supplier -> test 409 persistent error banner first, then succeed
-    await page.getByRole("button", { name: "Novo fornecedor" }).click();
+    await page.getByRole("button", { name: "+ Novo fornecedor" }).click();
+    await expect(page.locator("#supplier-create-dialog")).toBeVisible();
     await page.fill("#new-supplier-name", "Duplicado");
     await page.getByRole("button", { name: "Salvar fornecedor" }).click();
     await expect(page.locator("#banner")).toHaveAttribute("role", "alert");
     await expect(page.locator("#banner")).toContainText("Ja existe fornecedor cadastrado");
+    await page.keyboard.press("Escape");
     await page.click("#banner-dismiss");
 
+    await page.getByRole("button", { name: "+ Novo fornecedor" }).click();
     await page.fill("#new-supplier-name", "Dell Brasil");
     await page.fill("#new-supplier-expires", "2028-12-31");
     await page.getByRole("button", { name: "Salvar fornecedor" }).click();
+    await expect(page.locator("#supplier-create-dialog")).toBeHidden();
     await expect(page.locator(".detail-title")).toContainText("Dell Brasil");
     await expect(page.locator("#suppliers-view")).toContainText("Nenhuma cotação vinculada");
 
@@ -2108,6 +2145,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     // Regular manager does NOT see triage buttons
     await page.goto("/#suppliers");
     await connectSession(page, SAMPLE_JWT);
+    await page.click('[data-suppliers-tab="inclusion"]');
     await expect(page.locator("#catalog-inclusion-queue-host")).toContainText("windows-server");
     await expect(page.locator(".inclusion-triage-actions button")).toHaveCount(0);
 
@@ -2115,6 +2153,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await connectSession(page, DIRECTOR_JWT);
     await page.goto("/#audit");
     await page.goto("/#suppliers");
+    await page.click('[data-suppliers-tab="inclusion"]');
     await expect(page.locator("#catalog-inclusion-queue-host")).toContainText("Homologar item");
     await page.click('#catalog-inclusion-queue-host button:has-text("Homologar item")');
     await expect(page.locator("#catalog-inclusion-queue-host")).toContainText("Homologado");
@@ -3279,6 +3318,8 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await connectSession(page, SAMPLE_JWT);
 
     await expect(page.locator("#suppliers-view")).toContainText("Acme Corp");
+    await expect(page.locator('[data-suppliers-tab="inclusion"] .tab-error-dot')).toBeVisible();
+    await page.click('[data-suppliers-tab="inclusion"]');
     await expect(page.locator("#catalog-inclusion-queue-host")).toContainText("Falha temporária na fila de inclusão.");
 
     const ruleLabels = await page.evaluate(async () => {
