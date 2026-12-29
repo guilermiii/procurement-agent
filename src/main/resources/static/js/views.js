@@ -996,10 +996,14 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       if (!actions) continue;
       if (latestAssistantBubble?.contains(card)) continue;
       const alreadySuperseded = card.dataset.superseded === "true";
+      const enabledButtons = [];
       card.dataset.superseded = "true";
       card.classList.add("confirmation-preview-card--superseded");
       for (const btn of actions.querySelectorAll("button")) {
-        btn.disabled = true;
+        if (!btn.disabled) {
+          enabledButtons.push(btn);
+          btn.disabled = true;
+        }
       }
       if (!card.querySelector(".confirmation-preview-superseded-label")) {
         const header = card.querySelector(".chat-struct-card-header");
@@ -1013,23 +1017,24 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
         }
       }
       if (!alreadySuperseded) {
-        newlySuperseded.push(card);
+        newlySuperseded.push({ card, enabledButtons });
       }
     }
     return newlySuperseded;
   }
 
-  function restoreSupersededConfirmationPreviews(cards) {
-    if (!Array.isArray(cards) || !cards.length) return;
-    for (const card of cards) {
-      if (!agentThread.contains(card)) continue;
-      const actions = card.querySelector(".confirmation-preview-actions");
-      if (!actions) continue;
+  function restoreSupersededConfirmationPreviews(entries) {
+    if (!Array.isArray(entries) || !entries.length) return;
+    for (const entry of entries) {
+      const card = entry?.card;
+      if (!card || !agentThread.contains(card)) continue;
       delete card.dataset.superseded;
       card.classList.remove("confirmation-preview-card--superseded");
       card.querySelector(".confirmation-preview-superseded-label")?.remove();
-      for (const btn of actions.querySelectorAll("button")) {
-        btn.disabled = false;
+      for (const btn of entry.enabledButtons || []) {
+        if (card.contains(btn)) {
+          btn.disabled = false;
+        }
       }
     }
   }

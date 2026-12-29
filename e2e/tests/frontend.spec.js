@@ -3349,4 +3349,146 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(cards.last().locator('button:has-text("Preview desatualizado")')).toBeDisabled();
     await expect(page.locator(".confirmation-preview-card", { hasText: "Pedido #" })).toHaveCount(0);
   });
+
+  test("Wave 4 polish: aborting a follow-up turn does not re-enable a 409-invalidated confirmation preview button", async ({
+    page,
+  }) => {
+    const convId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    await page.route("**/api/orders", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/conversations*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.addInitScript((targetConvId) => {
+      const origFetch = window.fetch.bind(window);
+      const encoder = new TextEncoder();
+      window.__streamMode = "preview";
+      window.fetch = async (url, init) => {
+        const href = String(url);
+        if (!href.includes("/api/agent/orders/stream")) {
+          return origFetch(url, init);
+        }
+        if (window.__streamMode === "preview") {
+          const payload = {
+            idempotencyKey: "k-polish-1",
+            conversationId: targetConvId,
+            responseMode: "CLARIFICATION",
+            purchaseOrderId: null,
+            status: "NEEDS_CLARIFICATION",
+            expenseType: "CAPEX",
+            totalAmount: 1800.0,
+            requiredApproverRole: "IT_MANAGER",
+            ruleTriggered: "CONFIRMATION_REQUIRED",
+            beneficiaryTeam: "plataforma",
+            justification: "Confirme os dados abaixo antes de enviar.",
+            quickReplies: [],
+            catalogOptions: [],
+            orderSummaries: [],
+            budgetSummaries: [],
+            confirmationPreview: {
+              requiresConfirmation: true,
+              itemName: "monitor 27 polegadas",
+              quantity: 1,
+              supplierId: 1,
+              supplierName: "TechCorp Brasil",
+              deliveryDays: 2,
+              maxDeliveryDays: null,
+              unitPrice: 1800.0,
+              totalAmount: 1800.0,
+              expenseType: "CAPEX",
+              expectedApproverRole: "IT_MANAGER",
+              predictedStatus: "PENDING_APPROVAL",
+              ruleTriggered: "MANAGER_APPROVAL_UP_TO_5000",
+              beneficiaryTeam: "plataforma",
+              justification: null,
+              multiTurn: true,
+            },
+            promptTokens: 80,
+            completionTokens: 30,
+            estimatedCostUsd: 0.0001,
+          };
+          const stream = new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode(`event: result\ndata: ${JSON.stringify(payload)}\n\n`));
+              controller.close();
+            },
+          });
+          return new Response(stream, {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream;charset=UTF-8" },
+          });
+        }
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                'event: step\ndata: {"step":"EXECUTING_AGENT","label":"Executando agente...","status":"IN_PROGRESS"}\n\n',
+              ),
+            );
+            init?.signal?.addEventListener("abort", () => {
+              try {
+                controller.error(new DOMException("Aborted", "AbortError"));
+              } catch {
+                // already closed
+              }
+            });
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream;charset=UTF-8" },
+        });
+      };
+    }, convId);
+    await page.route("**/api/agent/orders/confirm", (route) =>
+      route.fulfill({
+        status: 409,
+        contentType: "application/problem+json",
+        body: JSON.stringify({
+          status: 409,
+          title: "Conflict",
+          detail: "A prévia de confirmação foi substituída por um turno mais recente.",
+          ruleTriggered: "STALE_CONFIRMATION_PREVIEW",
+        }),
+      }),
+    );
+
+    await page.goto("/#new-order");
+    await connectSession(page, SAMPLE_JWT);
+    await page.click('button:has-text("Assistente IA")');
+
+    await page.fill("#agent-message", "Quero 1 monitor 27 polegadas para plataforma");
+    await page.click('#panel-agent button[type="submit"]');
+
+    const card = page.locator(".confirmation-preview-card").first();
+    await expect(card).toBeVisible();
+    await card.locator('button:has-text("Confirmar envio")').click();
+
+    const staleBtn = card.locator('button:has-text("Preview desatualizado")');
+    const adjustBtn = card.locator('button:has-text("Solicitar novo preview")');
+    await expect(staleBtn).toBeDisabled();
+    await expect(adjustBtn).toBeEnabled();
+
+    await page.evaluate(() => {
+      window.__streamMode = "slow";
+    });
+    await page.fill("#agent-message", "Quero ajustar para 2 monitores");
+    await page.click('#panel-agent button[type="submit"]');
+
+    await expect(card).toHaveClass(/confirmation-preview-card--superseded/);
+    await expect(adjustBtn).toBeDisabled();
+    await page.click("#agent-cancel-stream-btn");
+
+    await expect(page.locator(".chat-bubble--info").last()).toContainText("cancelada pelo usuário");
+    await expect(card).not.toHaveClass(/confirmation-preview-card--superseded/);
+    await expect(staleBtn).toBeDisabled();
+    await expect(adjustBtn).toBeEnabled();
+  });
 });

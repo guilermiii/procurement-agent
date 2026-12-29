@@ -4,13 +4,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.portfolio.procurement.agent.tools.ProcurementTools;
 import com.portfolio.procurement.agent.tools.TurnContextCollector;
 import com.portfolio.procurement.dto.CatalogLookupResponse;
+import com.portfolio.procurement.dto.CreateOrderRequest;
 import com.portfolio.procurement.model.AgentResponseMode;
 import com.portfolio.procurement.model.BillingCycle;
 import com.portfolio.procurement.model.Budget;
@@ -37,6 +42,8 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -44,9 +51,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.ai.chat.model.ToolContext;
+import org.springframework.ai.support.ToolCallbacks;
+import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.data.domain.PageRequest;
 
@@ -842,5 +852,243 @@ class ProcurementToolsTest {
         assertThat(directCollector.policyRejection().reason())
                 .doesNotContain("\u0000", "\r", "\n", "\t")
                 .hasSize(ProcurementTools.MAX_REJECTION_REASON_LENGTH);
+    }
+
+    @Test
+    void shouldListRecentOrdersWhenOrderIdIsZeroOrNegative() {
+        PurchaseOrder aliceOrder =
+                new PurchaseOrder(
+                        "k-a1",
+                        "alice",
+                        "TI",
+                        1L,
+                        "mouse sem fio",
+                        2,
+                        null,
+                        1L,
+                        new BigDecimal("150.00"),
+                        new BigDecimal("300.00"),
+                        ExpenseType.OPEX,
+                        OrderStatus.APPROVED,
+                        "AUTO_APPROVAL_UP_TO_500",
+                        null,
+                        OffsetDateTime.parse("2026-12-27T12:00:00Z"));
+        setId(aliceOrder, 10L);
+
+        when(orderRepository.findByRequesterNormalizedOrderByCreatedAtDescIdDesc(
+                        "alice", PageRequest.of(0, 5)))
+                .thenReturn(List.of(aliceOrder));
+
+        TurnContextCollector collector = new TurnContextCollector();
+        ToolContext aliceCtx =
+                new ToolContext(
+                        Map.of(
+                                ProcurementTools.CTX_REQUESTER,
+                                "alice",
+                                ProcurementTools.CTX_TURN_COLLECTOR,
+                                collector));
+
+        var zeroResult = procurementTools.listMyOrders(0L, 5, aliceCtx);
+        var negativeResult = procurementTools.listMyOrders(-1L, null, aliceCtx);
+
+        assertThat(zeroResult.found()).isTrue();
+        assertThat(zeroResult.orders())
+                .extracting(ProcurementTools.OrderSummary::id)
+                .containsExactly(10L);
+        assertThat(negativeResult.found()).isTrue();
+        assertThat(negativeResult.orders())
+                .extracting(ProcurementTools.OrderSummary::id)
+                .containsExactly(10L);
+        verify(orderRepository, never()).findByIdAndRequesterNormalized(any(), any());
+        verify(orderRepository, times(2))
+                .findByRequesterNormalizedOrderByCreatedAtDescIdDesc("alice", PageRequest.of(0, 5));
+    }
+
+    @Test
+    void shouldNormalizeNonPositiveSupplierIdAndMaxDeliveryDaysInSubmitPurchaseOrder() {
+        PurchaseOrder saved =
+                new PurchaseOrder(
+                        "k-norm",
+                        "gui",
+                        "TI",
+                        1L,
+                        "mouse sem fio",
+                        2,
+                        null,
+                        1L,
+                        new BigDecimal("150.00"),
+                        new BigDecimal("300.00"),
+                        ExpenseType.OPEX,
+                        OrderStatus.APPROVED,
+                        "AUTO_APPROVAL_UP_TO_500",
+                        null,
+                        OffsetDateTime.parse("2026-12-27T12:00:00Z"));
+        setId(saved, 42L);
+        when(orderService.createOrderForAgent(any(), any(), any()))
+                .thenReturn(new OrderService.CreateOrderResult(saved, true));
+
+        ToolContext ctxZero =
+                new ToolContext(
+                        Map.of(
+                                ProcurementTools.CTX_IDEMPOTENCY_KEY,
+                                "key-zero",
+                                ProcurementTools.CTX_REQUESTER,
+                                "gui",
+                                ProcurementTools.CTX_DEPARTMENT,
+                                "TI",
+                                ProcurementTools.CTX_REQUEST_HASH,
+                                "hash-zero",
+                                ProcurementTools.CTX_SUBMITTED_GUARD,
+                                new AtomicBoolean(false)));
+        ToolContext ctxNegative =
+                new ToolContext(
+                        Map.of(
+                                ProcurementTools.CTX_IDEMPOTENCY_KEY,
+                                "key-neg",
+                                ProcurementTools.CTX_REQUESTER,
+                                "gui",
+                                ProcurementTools.CTX_DEPARTMENT,
+                                "TI",
+                                ProcurementTools.CTX_REQUEST_HASH,
+                                "hash-neg",
+                                ProcurementTools.CTX_SUBMITTED_GUARD,
+                                new AtomicBoolean(false)));
+        ToolContext ctxPositive =
+                new ToolContext(
+                        Map.of(
+                                ProcurementTools.CTX_IDEMPOTENCY_KEY,
+                                "key-pos",
+                                ProcurementTools.CTX_REQUESTER,
+                                "gui",
+                                ProcurementTools.CTX_DEPARTMENT,
+                                "TI",
+                                ProcurementTools.CTX_REQUEST_HASH,
+                                "hash-pos",
+                                ProcurementTools.CTX_SUBMITTED_GUARD,
+                                new AtomicBoolean(false)));
+
+        procurementTools.submitPurchaseOrder("mouse sem fio", 2, 0L, 0, "sem pressa", ctxZero);
+        procurementTools.submitPurchaseOrder(
+                "mouse sem fio", 2, -5L, -3, "sem pressa", ctxNegative);
+        procurementTools.submitPurchaseOrder("mouse sem fio", 2, 2L, 5, "prazo 5d", ctxPositive);
+
+        ArgumentCaptor<CreateOrderRequest> captor =
+                ArgumentCaptor.forClass(CreateOrderRequest.class);
+        verify(orderService, times(3)).createOrderForAgent(any(), captor.capture(), any());
+        List<CreateOrderRequest> captured = captor.getAllValues();
+
+        assertThat(captured.get(0).supplierId()).isNull();
+        assertThat(captured.get(0).maxDeliveryDays()).isNull();
+        assertThat(captured.get(1).supplierId()).isNull();
+        assertThat(captured.get(1).maxDeliveryDays()).isNull();
+        assertThat(captured.get(2).supplierId()).isEqualTo(2L);
+        assertThat(captured.get(2).maxDeliveryDays()).isEqualTo(5);
+    }
+
+    @Test
+    void shouldMarkOptionalToolParamsNotRequiredInGeneratedInputSchema() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        Map<String, ToolCallback> callbacksByName = new HashMap<>();
+        for (ToolCallback cb : ToolCallbacks.from(procurementTools)) {
+            callbacksByName.put(cb.getToolDefinition().name(), cb);
+        }
+
+        assertThat(callbacksByName)
+                .containsKeys("searchCatalog", "listMyOrders", "submitPurchaseOrder");
+
+        List<String> searchRequired =
+                readRequiredFields(mapper, callbacksByName.get("searchCatalog"));
+        assertThat(searchRequired).contains("query").doesNotContain("limit");
+
+        List<String> listOrdersRequired =
+                readRequiredFields(mapper, callbacksByName.get("listMyOrders"));
+        assertThat(listOrdersRequired).doesNotContain("orderId", "limit");
+
+        List<String> submitRequired =
+                readRequiredFields(mapper, callbacksByName.get("submitPurchaseOrder"));
+        assertThat(submitRequired)
+                .contains("itemName", "quantity", "justification")
+                .doesNotContain("supplierId", "maxDeliveryDays");
+    }
+
+    @Test
+    void shouldNotMarkUncatalogedItemNotFoundForGenericUmbrellaQueries() {
+        List<String> umbrellaTerms =
+                List.of(
+                        "equipamento",
+                        "equipamentos",
+                        "material",
+                        "materiais",
+                        "item",
+                        "itens",
+                        "produto",
+                        "produtos",
+                        "periferico",
+                        "perifericos",
+                        "periférico",
+                        "software",
+                        "softwares",
+                        "hardware",
+                        "ferramenta",
+                        "ferramentas",
+                        "licenca",
+                        "licencas",
+                        "licença",
+                        "coisa",
+                        "coisas",
+                        "algo",
+                        "tudo",
+                        "EQUIPAMENTOS",
+                        "",
+                        "   ");
+
+        for (String term : umbrellaTerms) {
+            when(catalogLookupService.normalizeSearchTerm(term)).thenReturn(term);
+            when(catalogLookupService.searchCatalogScored(
+                            term, CatalogLookupService.DEFAULT_SEARCH_LIMIT))
+                    .thenReturn(List.of());
+            TurnContextCollector collector = new TurnContextCollector();
+            ToolContext ctx =
+                    new ToolContext(Map.of(ProcurementTools.CTX_TURN_COLLECTOR, collector));
+
+            var result = procurementTools.searchCatalog(term, null, ctx);
+
+            assertThat(result.found()).as("umbrella term '%s' found", term).isFalse();
+            assertThat(collector.isUncatalogedItemNotFound())
+                    .as("umbrella term '%s' must NOT mark uncatalogedItemNotFound", term)
+                    .isFalse();
+        }
+        assertThat(ProcurementTools.isGenericUmbrellaQuery(null)).isTrue();
+
+        for (String specificMissing :
+                List.of("windows-server", "windows server", "photoshop", "slack")) {
+            when(catalogLookupService.normalizeSearchTerm(specificMissing))
+                    .thenReturn(specificMissing.replace("-", " "));
+            when(catalogLookupService.searchCatalogScored(
+                            specificMissing, CatalogLookupService.DEFAULT_SEARCH_LIMIT))
+                    .thenReturn(List.of());
+            TurnContextCollector collector = new TurnContextCollector();
+            ToolContext ctx =
+                    new ToolContext(Map.of(ProcurementTools.CTX_TURN_COLLECTOR, collector));
+
+            var result = procurementTools.searchCatalog(specificMissing, null, ctx);
+
+            assertThat(result.found()).as("missing term '%s' found", specificMissing).isFalse();
+            assertThat(collector.isUncatalogedItemNotFound())
+                    .as("missing term '%s' MUST mark uncatalogedItemNotFound", specificMissing)
+                    .isTrue();
+        }
+    }
+
+    private static List<String> readRequiredFields(ObjectMapper mapper, ToolCallback callback)
+            throws Exception {
+        JsonNode schema = mapper.readTree(callback.getToolDefinition().inputSchema());
+        JsonNode required = schema.get("required");
+        if (required == null || !required.isArray()) {
+            return List.of();
+        }
+        List<String> fields = new ArrayList<>();
+        required.forEach(node -> fields.add(node.asText()));
+        return fields;
     }
 }
