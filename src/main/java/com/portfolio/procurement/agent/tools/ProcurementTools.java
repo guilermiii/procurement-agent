@@ -36,6 +36,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.support.ToolCallbacks;
 import org.springframework.ai.tool.ToolCallback;
@@ -75,7 +76,9 @@ public class ProcurementTools {
     private static final int DEFAULT_MY_ORDERS_LIMIT = 5;
     private static final int MAX_MY_ORDERS_LIMIT = 10;
     private static final int MAX_ORDER_QUANTITY = 10_000;
-    private static final int MAX_REJECTION_REASON_LENGTH = 500;
+    public static final int MAX_REJECTION_REASON_LENGTH = 500;
+    private static final int MAX_RULE_CODE_ERROR_LENGTH = 64;
+    private static final Pattern CONTROL_CHARS = Pattern.compile("[\\r\\n\\t\\p{Cntrl}]+");
     private static final int UNIQUE_MATCH_MIN_SCORE =
             CatalogLookupService.SCORE_ALL_TOKENS_ITEM_NAME;
     private static final int SIMILAR_SOFTWARE_LIMIT = 3;
@@ -476,21 +479,19 @@ public class ProcurementTools {
             @ToolParam(description = "Motivo objetivo da recusa") String reason,
             ToolContext toolContext) {
         Map<String, Object> ctx = toolContext != null ? toolContext.getContext() : Map.of();
-        if (ctx.get(CTX_RESPONSE_MODE) == AgentResponseMode.QUERY) {
-            throw new IllegalStateException("reportPolicyRejection nao permitida em modo QUERY");
+        if (ctx.get(CTX_RESPONSE_MODE) != AgentResponseMode.TRANSACTION) {
+            throw new IllegalStateException(
+                    "reportPolicyRejection permitida apenas em modo TRANSACTION");
         }
         String normalizedCode = ruleCode != null ? ruleCode.trim().toUpperCase(Locale.ROOT) : "";
         if (!ALLOWED_POLICY_REJECTION_RULES.contains(normalizedCode)) {
             throw new IllegalArgumentException(
-                    "Codigo de politica invalido ou nao permitido: " + ruleCode);
+                    "Codigo de politica invalido ou nao permitido: "
+                            + sanitizeRuleCodeForError(ruleCode));
         }
-        String sanitizedReason =
-                reason != null ? reason.replace('\r', ' ').replace('\n', ' ').trim() : "";
+        String sanitizedReason = sanitizeRejectionReason(reason);
         if (sanitizedReason.isEmpty()) {
             throw new IllegalArgumentException("Motivo da recusa e obrigatorio");
-        }
-        if (sanitizedReason.length() > MAX_REJECTION_REASON_LENGTH) {
-            sanitizedReason = sanitizedReason.substring(0, MAX_REJECTION_REASON_LENGTH);
         }
         TurnContextCollector collector = extractCollector(toolContext);
         if (collector != null) {
@@ -499,6 +500,26 @@ public class ProcurementTools {
             collector.recordPolicyRejection(normalizedCode, sanitizedReason);
         }
         return new PolicyRejectionSignal(normalizedCode, sanitizedReason);
+    }
+
+    static String sanitizeRejectionReason(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String cleaned = CONTROL_CHARS.matcher(raw).replaceAll(" ").trim();
+        return cleaned.length() > MAX_REJECTION_REASON_LENGTH
+                ? cleaned.substring(0, MAX_REJECTION_REASON_LENGTH)
+                : cleaned;
+    }
+
+    private static String sanitizeRuleCodeForError(String raw) {
+        if (raw == null) {
+            return "null";
+        }
+        String cleaned = CONTROL_CHARS.matcher(raw).replaceAll(" ").trim();
+        return cleaned.length() > MAX_RULE_CODE_ERROR_LENGTH
+                ? cleaned.substring(0, MAX_RULE_CODE_ERROR_LENGTH)
+                : cleaned;
     }
 
     @Tool(

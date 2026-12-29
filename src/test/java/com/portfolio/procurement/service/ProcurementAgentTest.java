@@ -1762,6 +1762,13 @@ class ProcurementAgentTest {
                         BillingCycle.ONE_TIME,
                         DataClassification.INTERNAL,
                         true);
+        try {
+            java.lang.reflect.Field idField = CatalogItem.class.getDeclaredField("id");
+            idField.setAccessible(true);
+            idField.set(hdmi, 20L);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
         InternalInventory stock =
                 new InternalInventory(
                         20L, "cables", InventoryType.HARDWARE_STOCK, 4, "DEPOSITO-SP-A");
@@ -1794,5 +1801,180 @@ class ProcurementAgentTest {
         assertThat(response.responseMode()).isEqualTo(AgentResponseMode.CLARIFICATION);
         assertThat(response.status()).isEqualTo(OrderStatus.NEEDS_CLARIFICATION);
         verify(orderService, never()).createOrder(anyString(), any(), any());
+    }
+
+    @Test
+    void shouldNotCrossQuantityWhenMultipleSpacesOrNfdAccentsPrecedeBoundary() {
+        ChatClient.Builder builder = mock(ChatClient.Builder.class);
+        ChatClient chatClient = mock(ChatClient.class);
+        ChatClient.ChatClientRequestSpec reqSpec = mock(ChatClient.ChatClientRequestSpec.class);
+        ChatClient.CallResponseSpec callSpec = mock(ChatClient.CallResponseSpec.class);
+        when(builder.build()).thenReturn(chatClient);
+        when(chatClient.prompt()).thenReturn(reqSpec);
+        when(reqSpec.system(anyString())).thenReturn(reqSpec);
+        when(reqSpec.messages(anyList())).thenReturn(reqSpec);
+        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolContext(any())).thenReturn(reqSpec);
+        when(reqSpec.call()).thenReturn(callSpec);
+        when(callSpec.chatResponse()).thenReturn(null);
+
+        PurchaseOrderRepository orderRepo = mock(PurchaseOrderRepository.class);
+        IdempotencyService idempotencyService = mock(IdempotencyService.class);
+        CatalogItemRepository catalogRepo = mock(CatalogItemRepository.class);
+        InternalInventoryRepository inventoryRepo = mock(InternalInventoryRepository.class);
+        OrderService orderService = mock(OrderService.class);
+
+        CatalogItem monitor =
+                new CatalogItem(
+                        "monitor 27 polegadas",
+                        ItemCategory.HARDWARE,
+                        "display",
+                        BillingCycle.ONE_TIME,
+                        DataClassification.INTERNAL,
+                        true);
+        CatalogItem hdmi =
+                new CatalogItem(
+                        "cabo hdmi",
+                        ItemCategory.PERIPHERAL,
+                        "cables",
+                        BillingCycle.ONE_TIME,
+                        DataClassification.INTERNAL,
+                        true);
+        try {
+            java.lang.reflect.Field idField = CatalogItem.class.getDeclaredField("id");
+            idField.setAccessible(true);
+            idField.set(hdmi, 20L);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+        InternalInventory stock =
+                new InternalInventory(
+                        20L, "cables", InventoryType.HARDWARE_STOCK, 4, "DEPOSITO-SP-A");
+
+        // Decomposed NFD accents ("vi\u0301deo", "ja\u0301") + leading/multiple spaces shift
+        // indices
+        // between raw and normalized strings
+        String msg = "quero comprar 1   monitor de vi\u0301deo   ja\u0301 tenho cabo hdmi";
+        when(idempotencyService.computeAgentHash("gui", "TI", msg)).thenReturn("h-nfd-qty");
+        when(idempotencyService.findAndValidate("k-nfd-qty", "h-nfd-qty"))
+                .thenReturn(Optional.empty());
+        when(orderRepo.findByIdempotencyKey("k-nfd-qty")).thenReturn(Optional.empty());
+        when(catalogRepo.findAll()).thenReturn(List.of(monitor, hdmi));
+        when(inventoryRepo.findByCatalogItemIdAndInventoryTypeAndAvailableQuantityGreaterThan(
+                        20L, InventoryType.HARDWARE_STOCK, 0))
+                .thenReturn(List.of(stock));
+
+        ProcurementAgent agent =
+                new ProcurementAgent(
+                        builder,
+                        mock(ProcurementTools.class),
+                        new CostTracker(),
+                        mock(AuditService.class),
+                        orderRepo,
+                        idempotencyService,
+                        catalogRepo,
+                        inventoryRepo,
+                        orderService,
+                        new ObjectMapper());
+
+        AgentOrderResponse response = agent.handleRequest("k-nfd-qty", "gui", "TI", msg);
+
+        assertThat(response.responseMode()).isEqualTo(AgentResponseMode.CLARIFICATION);
+        assertThat(response.status()).isEqualTo(OrderStatus.NEEDS_CLARIFICATION);
+        verify(orderService, never()).createOrder(anyString(), any(), any());
+    }
+
+    @Test
+    void shouldBindStockFallbackCorrectlyWhenLeadingSpacesAndNfdAccentsPrecedesBoundary() {
+        ChatClient.Builder builder = mock(ChatClient.Builder.class);
+        ChatClient chatClient = mock(ChatClient.class);
+        ChatClient.ChatClientRequestSpec reqSpec = mock(ChatClient.ChatClientRequestSpec.class);
+        ChatClient.CallResponseSpec callSpec = mock(ChatClient.CallResponseSpec.class);
+        when(builder.build()).thenReturn(chatClient);
+        when(chatClient.prompt()).thenReturn(reqSpec);
+        when(reqSpec.system(anyString())).thenReturn(reqSpec);
+        when(reqSpec.messages(anyList())).thenReturn(reqSpec);
+        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolContext(any())).thenReturn(reqSpec);
+        when(reqSpec.call()).thenReturn(callSpec);
+        when(callSpec.chatResponse()).thenReturn(null);
+
+        PurchaseOrderRepository orderRepo = mock(PurchaseOrderRepository.class);
+        IdempotencyService idempotencyService = mock(IdempotencyService.class);
+        CatalogItemRepository catalogRepo = mock(CatalogItemRepository.class);
+        InternalInventoryRepository inventoryRepo = mock(InternalInventoryRepository.class);
+        OrderService orderService = mock(OrderService.class);
+
+        CatalogItem hdmi =
+                new CatalogItem(
+                        "cabo hdmi",
+                        ItemCategory.PERIPHERAL,
+                        "cables",
+                        BillingCycle.ONE_TIME,
+                        DataClassification.INTERNAL,
+                        true);
+        try {
+            java.lang.reflect.Field idField = CatalogItem.class.getDeclaredField("id");
+            idField.setAccessible(true);
+            idField.set(hdmi, 20L);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+        InternalInventory stock =
+                new InternalInventory(
+                        20L, "cables", InventoryType.HARDWARE_STOCK, 4, "DEPOSITO-SP-A");
+        PurchaseOrder rejectedPo =
+                new PurchaseOrder(
+                        "k-nfd-pos",
+                        "gui",
+                        "TI",
+                        20L,
+                        "cabo hdmi",
+                        1,
+                        null,
+                        null,
+                        BigDecimal.ZERO,
+                        BigDecimal.ZERO,
+                        null,
+                        OrderStatus.REJECTED,
+                        "INTERNAL_STOCK_OR_LICENSE_AVAILABLE",
+                        "Saldo interno disponivel",
+                        OffsetDateTime.now(ZoneOffset.UTC));
+
+        // 4 leading spaces after "1" would truncate "cabo hdmi" to "cabo h" under raw indexing
+        String msg = "quero comprar 1    cabo hdmi ja\u0301 tenho monitor";
+        when(idempotencyService.computeAgentHash("gui", "TI", msg)).thenReturn("h-nfd-pos");
+        when(idempotencyService.findAndValidate("k-nfd-pos", "h-nfd-pos"))
+                .thenReturn(Optional.empty());
+        when(orderRepo.findByIdempotencyKey("k-nfd-pos")).thenReturn(Optional.empty());
+        when(catalogRepo.findAll()).thenReturn(List.of(hdmi));
+        when(inventoryRepo.findByCatalogItemIdAndInventoryTypeAndAvailableQuantityGreaterThan(
+                        20L, InventoryType.HARDWARE_STOCK, 0))
+                .thenReturn(List.of(stock));
+        when(orderService.createOrder(
+                        eq("k-nfd-pos"), any(CreateOrderRequest.class), eq("h-nfd-pos")))
+                .thenReturn(new OrderService.CreateOrderResult(rejectedPo, true));
+
+        ProcurementAgent agent =
+                new ProcurementAgent(
+                        builder,
+                        mock(ProcurementTools.class),
+                        new CostTracker(),
+                        mock(AuditService.class),
+                        orderRepo,
+                        idempotencyService,
+                        catalogRepo,
+                        inventoryRepo,
+                        orderService,
+                        new ObjectMapper());
+
+        AgentOrderResponse response = agent.handleRequest("k-nfd-pos", "gui", "TI", msg);
+
+        assertThat(response.status()).isEqualTo(OrderStatus.REJECTED);
+        assertThat(response.ruleTriggered()).isEqualTo("INTERNAL_STOCK_OR_LICENSE_AVAILABLE");
+        ArgumentCaptor<CreateOrderRequest> captor =
+                ArgumentCaptor.forClass(CreateOrderRequest.class);
+        verify(orderService).createOrder(eq("k-nfd-pos"), captor.capture(), eq("h-nfd-pos"));
+        assertThat(captor.getValue().itemName()).isEqualTo("cabo hdmi");
     }
 }

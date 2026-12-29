@@ -1203,12 +1203,12 @@ public final class ProcurementAgent {
     }
 
     private static String extractSegmentBoundToQuantity(String clause, int afterQuantityIndex) {
-        String remainder = clause.substring(afterQuantityIndex);
-        Matcher boundary = BOUNDARY_AFTER_QUANTITY_PATTERN.matcher(normalizeForMatching(remainder));
+        String normalizedRemainder = normalizeForMatching(clause.substring(afterQuantityIndex));
+        Matcher boundary = BOUNDARY_AFTER_QUANTITY_PATTERN.matcher(normalizedRemainder);
         if (boundary.find()) {
-            return remainder.substring(0, boundary.start()).trim();
+            return normalizedRemainder.substring(0, boundary.start()).trim();
         }
-        return remainder.trim();
+        return normalizedRemainder.trim();
     }
 
     private ToolCallback[] resolveReadOnlyToolCallbacks() {

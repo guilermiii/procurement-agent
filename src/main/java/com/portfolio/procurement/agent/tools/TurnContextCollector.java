@@ -59,7 +59,7 @@ public final class TurnContextCollector {
             return;
         }
         String normalizedCode = ruleCode.trim().toUpperCase(Locale.ROOT);
-        String sanitizedReason = reason.replace('\r', ' ').replace('\n', ' ').trim();
+        String sanitizedReason = ProcurementTools.sanitizeRejectionReason(reason);
         if (!ProcurementTools.ALLOWED_POLICY_REJECTION_RULES.contains(normalizedCode)
                 || sanitizedReason.isEmpty()) {
             return;

@@ -91,7 +91,10 @@ class AgentIntentClassifierTest {
                 "2 unidades, sem pressa",
                 "1 unidade de monitor 27 polegadas, sem pressa",
                 "Comprar 1 mouse sem fio",
-                "Quero comprar 2 monitores para o time de engenharia"
+                "Quero comprar 2 monitores para o time de engenharia",
+                "Comprar 1 monitor e se possivel entregar rapido",
+                "Comprar 1 monitor, e se possivel entregar rapido",
+                "Pedir 2 mouses e se der entregue ate sexta"
             })
     void shouldClassifyImperativeAndAmbiguousPurchaseRequestsAsTransaction(String message) {
         assertThat(classifier.classify(message)).isEqualTo(AgentResponseMode.TRANSACTION);
