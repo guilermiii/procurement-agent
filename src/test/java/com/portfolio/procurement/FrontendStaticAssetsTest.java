@@ -27,15 +27,25 @@ class FrontendStaticAssetsTest extends AbstractPostgresIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(content().string(containsString("Procurement Agent")));
 
-        mockMvc.perform(get("/styles.css")).andExpect(status().isOk());
-
-        mockMvc.perform(get("/js/api.js")).andExpect(status().isOk());
-
-        mockMvc.perform(get("/js/domain.js")).andExpect(status().isOk());
-
-        mockMvc.perform(get("/js/views.js")).andExpect(status().isOk());
-
-        mockMvc.perform(get("/js/app.js")).andExpect(status().isOk());
+        for (String asset :
+                new String[] {
+                    "/styles/tokens.css",
+                    "/styles/layout.css",
+                    "/styles/components.css",
+                    "/styles/views.css",
+                    "/js/api.js",
+                    "/js/domain.js",
+                    "/js/app.js",
+                    "/js/ui/dom.js",
+                    "/js/ui/feedback.js",
+                    "/js/views/orders.js",
+                    "/js/views/approvals.js",
+                    "/js/views/resources.js",
+                    "/js/views/suppliers.js",
+                    "/js/views/audit.js"
+                }) {
+            mockMvc.perform(get(asset)).andExpect(status().isOk());
+        }
 
         mockMvc.perform(get("/api/orders")).andExpect(status().isUnauthorized());
     }

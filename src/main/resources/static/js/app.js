@@ -1,26 +1,29 @@
 import { clearConversationStorageForSubject, getToken, setToken } from "./api.js";
-import { decodeJwtSession, describeApproverRole, describeRuleTriggered } from "./domain.js";
-import {
-  cleanupApprovalsListeners,
-  cleanupOrdersListeners,
-  cleanupSuppliersListeners,
-  renderApprovalsView,
-  renderAuditView,
-  renderOrdersView,
-  renderResourcesView,
-  renderSuppliersView,
-} from "./views.js";
+import { decodeJwtSession, describeApproverRole } from "./domain.js";
+import { el } from "./ui/dom.js";
+import { createBannerController } from "./ui/feedback.js";
+import { cleanupApprovalsListeners, renderApprovalsView } from "./views/approvals.js";
+import { renderAuditView } from "./views/audit.js";
+import { cleanupOrdersListeners, renderOrdersView } from "./views/orders.js";
+import { renderResourcesView } from "./views/resources.js";
+import { cleanupSuppliersListeners, renderSuppliersView } from "./views/suppliers.js";
 
 const DT_FORMATTER = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "medium" });
+const LEADING_HASH_RE = /^#/;
 
 const root = document.getElementById("app-root");
-const banner = document.getElementById("banner");
-const bannerContent = document.getElementById("banner-content");
-const bannerDismiss = document.getElementById("banner-dismiss");
+const sidebar = document.getElementById("sidebar");
+const sidebarBackdrop = document.getElementById("sidebar-backdrop");
+const mobileMenuBtn = document.getElementById("mobile-menu-btn");
+const sidebarCloseBtn = document.getElementById("sidebar-close-btn");
+
 const sessionChip = document.getElementById("session-chip");
+const sessionAvatarText = document.getElementById("session-avatar-text");
 const sessionChipLabel = document.getElementById("session-chip-label");
+const sessionChipSub = document.getElementById("session-chip-sub");
 const sessionDialog = document.getElementById("session-dialog");
 const sessionForm = document.getElementById("session-form");
+const sessionAdvancedDetails = document.getElementById("session-advanced-details");
 const sessionTokenInput = document.getElementById("session-token-input");
 const sessionClearBtn = document.getElementById("session-clear-btn");
 const sessionCloseBtn = document.getElementById("session-close-btn");
@@ -28,7 +31,12 @@ const sessionPreview = document.getElementById("session-preview");
 const approvalsBadge = document.getElementById("approvals-badge");
 const navButtons = Array.from(document.querySelectorAll(".nav-btn"));
 
-let bannerTimer = null;
+const { notify } = createBannerController({
+  banner: document.getElementById("banner"),
+  bannerContent: document.getElementById("banner-content"),
+  bannerDismiss: document.getElementById("banner-dismiss"),
+});
+
 let navigationSeq = 0;
 
 function updateApprovalsBadge(count) {
@@ -38,40 +46,27 @@ function updateApprovalsBadge(count) {
   approvalsBadge.classList.toggle("hidden", total <= 0);
 }
 
-function dismissBanner() {
-  if (bannerTimer) {
-    clearTimeout(bannerTimer);
-    bannerTimer = null;
+function setMobileSidebarOpen(open) {
+  if (!sidebar) return;
+  sidebar.classList.toggle("is-open", open);
+  if (sidebarBackdrop) {
+    sidebarBackdrop.classList.toggle("is-open", open);
   }
-  banner.classList.add("hidden");
+  if (mobileMenuBtn) {
+    mobileMenuBtn.setAttribute("aria-expanded", String(open));
+  }
 }
 
-function notify(message, type = "ok", options = {}) {
-  bannerContent.replaceChildren();
-  const main = document.createElement("span");
-  main.textContent = message;
-  bannerContent.append(main);
+function avatarInitials(subject) {
+  const clean = String(subject || "").trim();
+  if (!clean || clean === "-") return "?";
+  return clean.slice(0, 2).toUpperCase();
+}
 
-  if (options.ruleTriggered) {
-    const desc = describeRuleTriggered(options.ruleTriggered);
-    const ruleLine = document.createElement("span");
-    ruleLine.className = "code-hint";
-    ruleLine.textContent = `Regra: ${desc.label} (${desc.code})`;
-    bannerContent.append(ruleLine);
-  }
-
-  banner.className = `banner ${type}`;
-  banner.setAttribute("role", type === "error" ? "alert" : "status");
-  banner.setAttribute("aria-live", type === "error" ? "assertive" : "polite");
-
-  if (bannerTimer) {
-    clearTimeout(bannerTimer);
-    bannerTimer = null;
-  }
-  // Errors stay visible until explicitly dismissed by the user.
-  if (type !== "error") {
-    bannerTimer = setTimeout(dismissBanner, 5000);
-  }
+function syncAdvancedDetails(session) {
+  if (!sessionAdvancedDetails) return;
+  const needsTokenEntry = !session?.validFormat || session.isExpired;
+  sessionAdvancedDetails.open = needsTokenEntry;
 }
 
 function updateSessionUi() {
@@ -81,28 +76,38 @@ function updateSessionUi() {
 
   if (!session) {
     sessionChip.classList.add("session-chip--empty");
+    if (sessionAvatarText) sessionAvatarText.textContent = "?";
     sessionChipLabel.textContent = "Conectar sessão";
+    if (sessionChipSub) sessionChipSub.textContent = "Token JWT ausente";
     sessionPreview.classList.add("hidden");
     sessionPreview.replaceChildren();
+    syncAdvancedDetails(null);
     return;
   }
 
   const roleLabel = session.role && session.role !== "-" ? describeApproverRole(session.role).label : "Sessão";
-  const parts = [session.sub, roleLabel];
+  const subParts = [roleLabel];
   if (session.departmentId && session.departmentId !== "-") {
-    parts.push(session.departmentId);
+    subParts.push(session.departmentId);
   }
+
   if (!session.validFormat) {
     sessionChip.classList.add("session-chip--expired");
+    if (sessionAvatarText) sessionAvatarText.textContent = "!";
     sessionChipLabel.textContent = "Token inválido";
+    if (sessionChipSub) sessionChipSub.textContent = "Revise o JWT";
   } else if (session.isExpired) {
     sessionChip.classList.add("session-chip--expired");
-    parts.push("Expirada");
-    sessionChipLabel.textContent = parts.join(" · ");
+    if (sessionAvatarText) sessionAvatarText.textContent = avatarInitials(session.sub);
+    sessionChipLabel.textContent = session.sub;
+    subParts.push("Expirada");
+    if (sessionChipSub) sessionChipSub.textContent = subParts.join(" · ");
   } else {
     sessionChip.classList.add("session-chip--active");
-    parts.push("Ativa");
-    sessionChipLabel.textContent = parts.join(" · ");
+    if (sessionAvatarText) sessionAvatarText.textContent = avatarInitials(session.sub);
+    sessionChipLabel.textContent = session.sub;
+    subParts.push("Ativa");
+    if (sessionChipSub) sessionChipSub.textContent = subParts.join(" · ");
   }
 
   sessionPreview.classList.remove("hidden");
@@ -117,12 +122,9 @@ function updateSessionUi() {
     items.push(["Expira em", DT_FORMATTER.format(new Date(session.exp * 1000))]);
   }
   for (const [k, v] of items) {
-    const span = document.createElement("span");
-    const strong = document.createElement("strong");
-    strong.textContent = `${k}: `;
-    span.append(strong, document.createTextNode(String(v)));
-    sessionPreview.append(span);
+    sessionPreview.append(el("span", {}, [el("strong", { text: `${k}: ` }), document.createTextNode(String(v))]));
   }
+  syncAdvancedDetails(session);
 }
 
 function openSessionDialog() {
@@ -143,8 +145,6 @@ function closeSessionDialog() {
   }
 }
 
-const LEADING_HASH_RE = /^#/;
-
 const currentHashView = () => {
   const raw = location.hash.replace(LEADING_HASH_RE, "").trim();
   const base = raw.split("?")[0].split("/")[0];
@@ -158,6 +158,13 @@ const currentHashQuery = () => {
 };
 
 const VIEWS = {
+  // Slice 1 keeps the existing intake/orders view powering both #orders and #assistant
+  // until Slice 2 promotes #assistant to the dedicated 3-column split-view.
+  assistant: (ctx) =>
+    renderOrdersView(root, notify, openSessionDialog, {
+      onPendingCountChange: updateApprovalsBadge,
+      isActive: ctx.isActive,
+    }),
   orders: (ctx) =>
     renderOrdersView(root, notify, openSessionDialog, {
       onPendingCountChange: updateApprovalsBadge,
@@ -191,6 +198,7 @@ async function navigate(view, updateHash = true) {
   cleanupApprovalsListeners();
   cleanupOrdersListeners();
   cleanupSuppliersListeners();
+  setMobileSidebarOpen(false);
 
   navButtons.forEach((btn) => {
     const active = btn.dataset.view === target;
@@ -218,11 +226,25 @@ navButtons.forEach((btn) => {
   btn.addEventListener("click", () => navigate(btn.dataset.view));
 });
 
+if (mobileMenuBtn) {
+  mobileMenuBtn.addEventListener("click", () => {
+    const isOpen = sidebar ? sidebar.classList.contains("is-open") : false;
+    setMobileSidebarOpen(!isOpen);
+  });
+}
+
+if (sidebarCloseBtn) {
+  sidebarCloseBtn.addEventListener("click", () => setMobileSidebarOpen(false));
+}
+
+if (sidebarBackdrop) {
+  sidebarBackdrop.addEventListener("click", () => setMobileSidebarOpen(false));
+}
+
 window.addEventListener("hashchange", () => {
   navigate(currentHashView(), false);
 });
 
-bannerDismiss.addEventListener("click", dismissBanner);
 sessionChip.addEventListener("click", openSessionDialog);
 sessionCloseBtn.addEventListener("click", closeSessionDialog);
 

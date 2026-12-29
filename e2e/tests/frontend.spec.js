@@ -29,7 +29,11 @@ const SINGULAR_ROLE_JWT = makeJwt({
 
 async function connectSession(page, token) {
   await page.click("#session-chip");
-  await page.fill("#session-token-input", token);
+  const tokenInput = page.locator("#session-token-input");
+  if (!(await tokenInput.isVisible())) {
+    await page.click("#session-advanced-details > summary");
+  }
+  await tokenInput.fill(token);
   await page.click("#session-save-btn");
 }
 
@@ -52,6 +56,10 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
 
     await page.click("#session-chip");
     await expect(page.locator("#session-preview")).toContainText("Expira em:");
+    await expect(page.locator("#session-advanced-details")).not.toHaveAttribute("open", "");
+    await expect(page.locator("#session-token-input")).toBeHidden();
+    await page.click("#session-advanced-details > summary");
+    await expect(page.locator("#session-token-input")).toBeVisible();
     await page.click("#session-close-btn");
 
     for (const badToken of [
@@ -64,10 +72,17 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       await connectSession(page, badToken);
       await expect(page.locator("#session-chip")).toContainText("Token inválido");
       await expect(page.locator("#session-chip")).toHaveClass(/session-chip--expired/);
+      await page.click("#session-chip");
+      await expect(page.locator("#session-advanced-details")).toHaveAttribute("open", "");
+      await expect(page.locator("#session-token-input")).toBeVisible();
+      await page.click("#session-close-btn");
     }
 
     await connectSession(page, EXPIRED_JWT);
     await expect(page.locator("#session-chip")).toContainText("Expirada");
+    await page.click("#session-chip");
+    await expect(page.locator("#session-advanced-details")).toHaveAttribute("open", "");
+    await page.click("#session-close-btn");
 
     // Singular "role" and "department" claims are ignored to stay aligned with backend JwtClaimExtractor
     await connectSession(page, SINGULAR_ROLE_JWT);
@@ -102,6 +117,46 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await page.goForward();
     await expect(page).toHaveURL(/#resources$/);
     await expect(page.locator('.nav-btn[data-view="resources"]')).toHaveAttribute("aria-current", "page");
+  });
+
+  test("2b. Mobile sidebar drawer toggles via Menu button and closes on route selection (390x844)", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.route("**/api/**", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+
+    await page.goto("/");
+    const sidebar = page.locator("#sidebar");
+    const menuBtn = page.locator("#mobile-menu-btn");
+    await expect(menuBtn).toBeVisible();
+    await expect(sidebar).not.toHaveClass(/is-open/);
+
+    await menuBtn.click();
+    await expect(sidebar).toHaveClass(/is-open/);
+    await page.click('.nav-btn[data-view="audit"]');
+    await expect(page).toHaveURL(/#audit$/);
+    await expect(page.locator('.nav-btn[data-view="audit"]')).toHaveAttribute("aria-current", "page");
+    await expect(sidebar).not.toHaveClass(/is-open/);
+
+    // Verify Obsidian design token is active
+    const accent = await page.evaluate(() =>
+      getComputedStyle(document.documentElement).getPropertyValue("--accent").trim().toLowerCase(),
+    );
+    expect(accent).toBe("#0f172a");
+  });
+
+  test("2c. Session dialog opens advanced JWT section automatically when disconnected (RN-08)", async ({ page }) => {
+    await page.route("**/api/**", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+
+    await page.goto("/");
+    await page.click("#session-chip");
+    await expect(page.locator("#session-advanced-details")).toHaveAttribute("open", "");
+    await expect(page.locator("#session-token-input")).toBeVisible();
+    await page.click("#session-close-btn");
   });
 
   test("3. Intake tabs default to Assistant IA with example chips; Structured tab auto-fills JWT read-only, uses progressive disclosure, sends Idempotency-Key, and renders unified result card", async ({
@@ -2144,7 +2199,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
 
     await page.goto("/#new-order");
     await connectSession(page, SAMPLE_JWT);
-    await page.click('button:has-text("Assistente IA")');
+    await page.click('button[role="tab"]:has-text("Assistente IA")');
     await page.fill("#agent-message", "Quero 1 notebook para engenharia");
     await page.click('#panel-agent button[type="submit"]');
 
@@ -2248,7 +2303,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
 
     await page.goto("/#new-order");
     await connectSession(page, SAMPLE_JWT);
-    await page.click('button:has-text("Assistente IA")');
+    await page.click('button[role="tab"]:has-text("Assistente IA")');
     await page.fill("#agent-message", "Quais monitores temos?");
     await page.click('#panel-agent button[type="submit"]');
 
@@ -2312,7 +2367,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
 
     await page.goto("/#new-order");
     await connectSession(page, SAMPLE_JWT);
-    await page.click('button:has-text("Assistente IA")');
+    await page.click('button[role="tab"]:has-text("Assistente IA")');
     await page.fill("#agent-message", "Consultar saldo");
     await page.click('#panel-agent button[type="submit"]');
 
@@ -2393,7 +2448,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
 
     await page.goto("/#new-order");
     await connectSession(page, SAMPLE_JWT);
-    await page.click('button:has-text("Assistente IA")');
+    await page.click('button[role="tab"]:has-text("Assistente IA")');
 
     // Case 1: XSS step label + SSE error event
     await page.fill("#agent-message", "Teste erro stream");
@@ -2527,7 +2582,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
 
     await page.goto("/#new-order");
     await connectSession(page, SAMPLE_JWT);
-    await page.click('button:has-text("Assistente IA")');
+    await page.click('button[role="tab"]:has-text("Assistente IA")');
 
     // LGPD retention policy and history sidebar render
     await expect(page.locator("#agent-lgpd-retention-text")).toContainText("LGPD");
@@ -2546,7 +2601,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
 
     // Reload resumes active conversation from cross-session storage
     await page.reload();
-    await page.click('button:has-text("Assistente IA")');
+    await page.click('button[role="tab"]:has-text("Assistente IA")');
     await expect(page.locator("#agent-chat-thread")).toContainText("Preciso de um mouse sem fio.");
 
     // Switch to expired conversation -> read-only hint & disabled composer
@@ -2674,7 +2729,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
 
     await page.goto("/#new-order");
     await connectSession(page, SAMPLE_JWT);
-    await page.click('button:has-text("Assistente IA")');
+    await page.click('button[role="tab"]:has-text("Assistente IA")');
 
     // Race 1: start deleting A, switch to B before DELETE resolves -> B stays open
     await page.click(`#agent-history-list button[data-conversation-id="${convA}"]`);
@@ -2789,7 +2844,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
 
     await page.goto("/#new-order");
     await connectSession(page, SAMPLE_JWT);
-    await page.click('button:has-text("Assistente IA")');
+    await page.click('button[role="tab"]:has-text("Assistente IA")');
 
     // Open saved conversation and verify historical inclusion card restoration
     await page.click(`#agent-history-list button[data-conversation-id="${convId}"]`);
@@ -2990,7 +3045,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
 
     await page.goto("/#new-order");
     await connectSession(page, SAMPLE_JWT);
-    await page.click('button:has-text("Assistente IA")');
+    await page.click('button[role="tab"]:has-text("Assistente IA")');
 
     // Expired conversation disables quick replies and preview buttons
     await page.click(`#agent-history-list button[data-conversation-id="${expiredId}"]`);
@@ -3117,7 +3172,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
 
     await page.goto("/#new-order");
     await connectSession(page, SAMPLE_JWT);
-    await page.click('button:has-text("Assistente IA")');
+    await page.click('button[role="tab"]:has-text("Assistente IA")');
 
     // Case 1: split CRLF chunks parsed cleanly
     await page.fill("#agent-message", "Teste CRLF");
@@ -3317,7 +3372,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
 
     await page.goto("/#new-order");
     await connectSession(page, SAMPLE_JWT);
-    await page.click('button:has-text("Assistente IA")');
+    await page.click('button[role="tab"]:has-text("Assistente IA")');
 
     // Turn 1: preview card 1 is active
     await page.fill("#agent-message", "Quero 1 monitor 27 polegadas para engenharia");
@@ -3462,7 +3517,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
 
     await page.goto("/#new-order");
     await connectSession(page, SAMPLE_JWT);
-    await page.click('button:has-text("Assistente IA")');
+    await page.click('button[role="tab"]:has-text("Assistente IA")');
 
     await page.fill("#agent-message", "Quero 1 monitor 27 polegadas para plataforma");
     await page.click('#panel-agent button[type="submit"]');
