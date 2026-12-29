@@ -305,13 +305,39 @@ public class ConversationService {
 
     @Transactional(readOnly = true)
     public List<ConversationSummaryResponse> listConversations(String ownerSub, int limit) {
+        return listConversations(ownerSub, limit, 0);
+    }
+
+    @Transactional(readOnly = true)
+    public List<ConversationSummaryResponse> listConversations(
+            String ownerSub, int limit, int page) {
         int safeLimit = clampListLimit(limit);
+        int safePage = Math.max(page, 0);
         return conversationRepository
                 .findByOwnerSubNormalizedOrderByUpdatedAtDesc(
-                        ownerSub != null ? ownerSub.trim() : "", PageRequest.of(0, safeLimit))
+                        ownerSub != null ? ownerSub.trim() : "",
+                        PageRequest.of(safePage, safeLimit))
                 .stream()
                 .map(ConversationSummaryResponse::from)
                 .toList();
+    }
+
+    @Transactional
+    public void deleteConversation(UUID conversationId, String ownerSub) {
+        if (conversationId != null && activeTurnLocks.containsKey(conversationId)) {
+            throw new ConflictException(
+                    "Ja existe um turno em andamento para esta conversa ("
+                            + RULE_CONVERSATION_TURN_IN_PROGRESS
+                            + ")",
+                    RULE_CONVERSATION_TURN_IN_PROGRESS);
+        }
+        AgentConversation conversation =
+                requireOwnedConversationForUpdate(conversationId, ownerSub);
+        conversationRepository.delete(conversation);
+        conversationRepository.flush();
+        log.info(
+                "Conversation deleted by owner conversationId={}",
+                sanitizeForLog(String.valueOf(conversationId)));
     }
 
     @Transactional(readOnly = true)
