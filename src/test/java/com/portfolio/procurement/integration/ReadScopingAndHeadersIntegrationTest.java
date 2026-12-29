@@ -198,6 +198,31 @@ class ReadScopingAndHeadersIntegrationTest extends AbstractPostgresIntegrationTe
     }
 
     @Test
+    void scopesInventoryReadsToTiDepartmentOrPrivilegedRoles() throws Exception {
+        String tiEmployee = "Bearer " + TestJwtHelper.token("inv-ti", "TI", List.of("EMPLOYEE"));
+        String finEmployee =
+                "Bearer " + TestJwtHelper.token("inv-fin", "Financeiro", List.of("USER"));
+        String finManager =
+                "Bearer " + TestJwtHelper.token("inv-fin-mgr", "Financeiro", List.of("IT_MANAGER"));
+        String finAdmin =
+                "Bearer " + TestJwtHelper.token("inv-fin-adm", "Financeiro", List.of("ADMIN"));
+
+        mockMvc.perform(get("/api/inventory").header("Authorization", tiEmployee))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/inventory").header("Authorization", finEmployee))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.title").value("Forbidden"));
+
+        mockMvc.perform(get("/api/inventory").header("Authorization", finManager))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/inventory").header("Authorization", finAdmin))
+                .andExpect(status().isOk());
+    }
+
+    @Test
     void sendsExplicitSecurityHeadersIncludingCspReferrerAndPermissionsPolicy() throws Exception {
         mockMvc.perform(get("/index.html"))
                 .andExpect(status().isOk())
