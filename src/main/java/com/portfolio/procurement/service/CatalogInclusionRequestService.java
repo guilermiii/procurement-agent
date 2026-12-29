@@ -146,12 +146,24 @@ public class CatalogInclusionRequestService {
     @Transactional(readOnly = true)
     public List<CatalogInclusionRequestResponse> listRequests(
             CatalogInclusionStatus status, String requesterSub, boolean isAdmin) {
+        return listRequests(status, requesterSub, isAdmin, PaginationSupport.DEFAULT_LIST_LIMIT, 0);
+    }
+
+    @Transactional(readOnly = true)
+    public List<CatalogInclusionRequestResponse> listRequests(
+            CatalogInclusionStatus status,
+            String requesterSub,
+            boolean isAdmin,
+            int limit,
+            int page) {
+        var pageable = PaginationSupport.toPageable(limit, page);
         List<CatalogInclusionRequest> rows;
         if (isAdmin) {
             rows =
                     status != null
-                            ? requestRepository.findByStatusOrderByCreatedAtDescIdDesc(status)
-                            : requestRepository.findAllByOrderByCreatedAtDescIdDesc();
+                            ? requestRepository.findByStatusOrderByCreatedAtDescIdDesc(
+                                    status, pageable)
+                            : requestRepository.findAllByOrderByCreatedAtDescIdDesc(pageable);
         } else {
             String safeRequester =
                     requesterSub != null ? requesterSub.trim().toLowerCase(Locale.ROOT) : "";
@@ -159,10 +171,10 @@ public class CatalogInclusionRequestService {
                     status != null
                             ? requestRepository
                                     .findByRequesterSubIgnoreCaseAndStatusOrderByCreatedAtDescIdDesc(
-                                            safeRequester, status)
+                                            safeRequester, status, pageable)
                             : requestRepository
                                     .findByRequesterSubIgnoreCaseOrderByCreatedAtDescIdDesc(
-                                            safeRequester);
+                                            safeRequester, pageable);
         }
         return rows.stream().map(CatalogInclusionRequestService::toResponse).toList();
     }

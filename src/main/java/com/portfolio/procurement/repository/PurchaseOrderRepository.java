@@ -1,5 +1,6 @@
 package com.portfolio.procurement.repository;
 
+import com.portfolio.procurement.model.OrderStatus;
 import com.portfolio.procurement.model.PurchaseOrder;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
@@ -12,6 +13,21 @@ import org.springframework.data.repository.query.Param;
 
 public interface PurchaseOrderRepository extends JpaRepository<PurchaseOrder, Long> {
     Optional<PurchaseOrder> findByIdempotencyKey(String idempotencyKey);
+
+    List<PurchaseOrder> findAllByOrderByCreatedAtDescIdDesc(Pageable pageable);
+
+    List<PurchaseOrder> findByStatusOrderByCreatedAtDescIdDesc(
+            OrderStatus status, Pageable pageable);
+
+    @Query(
+            "SELECT p FROM PurchaseOrder p "
+                    + "WHERE LOWER(TRIM(p.requester)) = LOWER(TRIM(:requester)) "
+                    + "AND p.status = :status "
+                    + "ORDER BY p.createdAt DESC, p.id DESC")
+    List<PurchaseOrder> findByRequesterNormalizedAndStatusOrderByCreatedAtDescIdDesc(
+            @Param("requester") String requester,
+            @Param("status") OrderStatus status,
+            Pageable pageable);
 
     @Query(
             "SELECT p FROM PurchaseOrder p "

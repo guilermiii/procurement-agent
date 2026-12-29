@@ -230,36 +230,40 @@ public class OrderService {
                     multiTurn);
         }
 
+        List<Quote> activeQuotes =
+                quoteRepository.findByCatalogItemIdAndSupplierStatus(
+                        catalogItem.getId(), SupplierStatus.ACTIVE);
         Supplier requestedSupplier = null;
         if (request.supplierId() != null) {
-            Optional<Supplier> supplierOpt = supplierRepository.findById(request.supplierId());
-            if (supplierOpt.isEmpty()) {
-                return rejectedPreview(
-                        catalogItem.getItemName(),
-                        request.quantity(),
-                        request.maxDeliveryDays(),
-                        request.supplierId(),
-                        "QUOTE_NOT_FOUND_FOR_SUPPLIER",
-                        "Fornecedor nao encontrado: " + request.supplierId(),
-                        request.beneficiaryTeam(),
-                        multiTurn);
-            }
-            requestedSupplier = supplierOpt.get();
-            if (requestedSupplier.getStatus() != SupplierStatus.ACTIVE) {
-                return rejectedPreview(
-                        catalogItem.getItemName(),
-                        request.quantity(),
-                        request.maxDeliveryDays(),
-                        requestedSupplier.getId(),
-                        "SUPPLIER_BLOCKED",
-                        "Fornecedor bloqueado nao pode receber pedidos",
-                        request.beneficiaryTeam(),
-                        multiTurn);
-            }
-            if (quoteRepository
-                    .findBySupplierIdAndCatalogItemId(
-                            requestedSupplier.getId(), catalogItem.getId())
-                    .isEmpty()) {
+            Optional<Supplier> quotedSupplier =
+                    findSupplierInActiveQuotes(activeQuotes, request.supplierId());
+            if (quotedSupplier.isPresent()) {
+                requestedSupplier = quotedSupplier.get();
+            } else {
+                Optional<Supplier> supplierOpt = supplierRepository.findById(request.supplierId());
+                if (supplierOpt.isEmpty()) {
+                    return rejectedPreview(
+                            catalogItem.getItemName(),
+                            request.quantity(),
+                            request.maxDeliveryDays(),
+                            request.supplierId(),
+                            "QUOTE_NOT_FOUND_FOR_SUPPLIER",
+                            "Fornecedor nao encontrado: " + request.supplierId(),
+                            request.beneficiaryTeam(),
+                            multiTurn);
+                }
+                requestedSupplier = supplierOpt.get();
+                if (requestedSupplier.getStatus() != SupplierStatus.ACTIVE) {
+                    return rejectedPreview(
+                            catalogItem.getItemName(),
+                            request.quantity(),
+                            request.maxDeliveryDays(),
+                            requestedSupplier.getId(),
+                            "SUPPLIER_BLOCKED",
+                            "Fornecedor bloqueado nao pode receber pedidos",
+                            request.beneficiaryTeam(),
+                            multiTurn);
+                }
                 return rejectedPreview(
                         catalogItem.getItemName(),
                         request.quantity(),
@@ -272,9 +276,6 @@ public class OrderService {
             }
         }
 
-        List<Quote> activeQuotes =
-                quoteRepository.findByCatalogItemIdAndSupplierStatus(
-                        catalogItem.getId(), SupplierStatus.ACTIVE);
         if (activeQuotes.size() < PolicyService.MINIMUM_ACTIVE_QUOTES) {
             return rejectedPreview(
                     catalogItem.getItemName(),
@@ -599,12 +600,41 @@ public class OrderService {
                     expectedPreview);
         }
 
-        // Fase 2 — RN-04: Elegibilidade do fornecedor (quando informado)
+        // Fase 2 — RN-04/RN-06: Carrega cotacoes ACTIVE antes de consultar fornecedor
+        List<Quote> activeQuotes =
+                quoteRepository.findByCatalogItemIdAndSupplierStatus(
+                        catalogItem.getId(), SupplierStatus.ACTIVE);
         Supplier requestedSupplier = null;
         if (request.supplierId() != null) {
-            Optional<Supplier> supplierOpt = supplierRepository.findById(request.supplierId());
-            if (supplierOpt.isEmpty()) {
-                if (rejectMissingCatalogItem) {
+            Optional<Supplier> quotedSupplier =
+                    findSupplierInActiveQuotes(activeQuotes, request.supplierId());
+            if (quotedSupplier.isPresent()) {
+                requestedSupplier = quotedSupplier.get();
+            } else {
+                Optional<Supplier> supplierOpt = supplierRepository.findById(request.supplierId());
+                if (supplierOpt.isEmpty()) {
+                    if (rejectMissingCatalogItem) {
+                        return persistAndAuditRejected(
+                                idempotencyKey,
+                                requestHash,
+                                requester,
+                                department,
+                                catalogItem.getId(),
+                                itemName,
+                                request.quantity(),
+                                request.maxDeliveryDays(),
+                                request.supplierId(),
+                                "QUOTE_NOT_FOUND_FOR_SUPPLIER",
+                                "Fornecedor nao encontrado: " + request.supplierId(),
+                                request,
+                                now,
+                                expectedPreview);
+                    }
+                    throw new ResourceNotFoundException(
+                            "Fornecedor nao encontrado: " + request.supplierId());
+                }
+                requestedSupplier = supplierOpt.get();
+                if (requestedSupplier.getStatus() != SupplierStatus.ACTIVE) {
                     return persistAndAuditRejected(
                             idempotencyKey,
                             requestHash,
@@ -614,38 +644,13 @@ public class OrderService {
                             itemName,
                             request.quantity(),
                             request.maxDeliveryDays(),
-                            request.supplierId(),
-                            "QUOTE_NOT_FOUND_FOR_SUPPLIER",
-                            "Fornecedor nao encontrado: " + request.supplierId(),
+                            requestedSupplier.getId(),
+                            "SUPPLIER_BLOCKED",
+                            "Fornecedor bloqueado nao pode receber pedidos",
                             request,
                             now,
                             expectedPreview);
                 }
-                throw new ResourceNotFoundException(
-                        "Fornecedor nao encontrado: " + request.supplierId());
-            }
-            requestedSupplier = supplierOpt.get();
-            if (requestedSupplier.getStatus() != SupplierStatus.ACTIVE) {
-                return persistAndAuditRejected(
-                        idempotencyKey,
-                        requestHash,
-                        requester,
-                        department,
-                        catalogItem.getId(),
-                        itemName,
-                        request.quantity(),
-                        request.maxDeliveryDays(),
-                        requestedSupplier.getId(),
-                        "SUPPLIER_BLOCKED",
-                        "Fornecedor bloqueado nao pode receber pedidos",
-                        request,
-                        now,
-                        expectedPreview);
-            }
-            if (quoteRepository
-                    .findBySupplierIdAndCatalogItemId(
-                            requestedSupplier.getId(), catalogItem.getId())
-                    .isEmpty()) {
                 return persistAndAuditRejected(
                         idempotencyKey,
                         requestHash,
@@ -665,9 +670,6 @@ public class OrderService {
         }
 
         // Fase 2 — RN-06: Minimo de 3 cotacoes ACTIVE
-        List<Quote> activeQuotes =
-                quoteRepository.findByCatalogItemIdAndSupplierStatus(
-                        catalogItem.getId(), SupplierStatus.ACTIVE);
         if (activeQuotes.size() < PolicyService.MINIMUM_ACTIVE_QUOTES) {
             return persistAndAuditRejected(
                     idempotencyKey,
@@ -1164,13 +1166,45 @@ public class OrderService {
                 .orElseThrow(() -> new ResourceNotFoundException("Pedido nao encontrado: " + id));
     }
 
+    private static Optional<Supplier> findSupplierInActiveQuotes(
+            List<Quote> activeQuotes, Long supplierId) {
+        if (activeQuotes == null || supplierId == null) {
+            return Optional.empty();
+        }
+        return activeQuotes.stream()
+                .map(Quote::getSupplier)
+                .filter(supplier -> supplier != null && supplierId.equals(supplier.getId()))
+                .findFirst();
+    }
+
     @Transactional(readOnly = true)
     public List<PurchaseOrder> findAll() {
         return orderRepository.findAll(Sort.by(Sort.Direction.DESC, "createdAt", "id"));
     }
 
     @Transactional(readOnly = true)
+    public List<PurchaseOrder> findAll(OrderStatus status, int limit, int page) {
+        var pageable = PaginationSupport.toPageable(limit, page);
+        if (status != null) {
+            return orderRepository.findByStatusOrderByCreatedAtDescIdDesc(status, pageable);
+        }
+        return orderRepository.findAllByOrderByCreatedAtDescIdDesc(pageable);
+    }
+
+    @Transactional(readOnly = true)
     public List<PurchaseOrder> findAllByRequester(String requester) {
         return orderRepository.findByRequesterNormalizedOrderByCreatedAtDescIdDesc(requester);
+    }
+
+    @Transactional(readOnly = true)
+    public List<PurchaseOrder> findAllByRequester(
+            String requester, OrderStatus status, int limit, int page) {
+        var pageable = PaginationSupport.toPageable(limit, page);
+        if (status != null) {
+            return orderRepository.findByRequesterNormalizedAndStatusOrderByCreatedAtDescIdDesc(
+                    requester, status, pageable);
+        }
+        return orderRepository.findByRequesterNormalizedOrderByCreatedAtDescIdDesc(
+                requester, pageable);
     }
 }

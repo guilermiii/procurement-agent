@@ -4,11 +4,13 @@ import com.portfolio.procurement.dto.AuditLogResponse;
 import com.portfolio.procurement.security.JwtClaimExtractor;
 import com.portfolio.procurement.service.AuditService;
 import com.portfolio.procurement.service.OrderService;
+import com.portfolio.procurement.service.PaginationSupport;
 import java.util.List;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -29,12 +31,15 @@ public class AuditController {
     }
 
     @GetMapping
-    public List<AuditLogResponse> listAll(JwtAuthenticationToken authentication) {
+    public List<AuditLogResponse> listAll(
+            @RequestParam(defaultValue = "" + PaginationSupport.DEFAULT_LIST_LIMIT) int limit,
+            @RequestParam(defaultValue = "0") int page,
+            JwtAuthenticationToken authentication) {
         if (jwtClaimExtractor.hasPrivilegedReadAccess(authentication)) {
-            return auditService.findAll().stream().map(AuditLogResponse::from).toList();
+            return auditService.findAll(limit, page).stream().map(AuditLogResponse::from).toList();
         }
         String requester = jwtClaimExtractor.extractSubject(authentication.getToken());
-        return auditService.findByRequester(requester).stream()
+        return auditService.findByRequester(requester, limit, page).stream()
                 .map(AuditLogResponse::from)
                 .toList();
     }

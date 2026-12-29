@@ -622,7 +622,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       await dialog.dismiss();
     });
 
-    await page.route("**/api/orders", (route) =>
+    await page.route(/\/api\/orders(\?.*)?$/, (route) =>
       route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -762,7 +762,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     ];
     const submittedDecisions = [];
 
-    await page.route("**/api/orders", (route) =>
+    await page.route(/\/api\/orders(\?.*)?$/, (route) =>
       route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -807,7 +807,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
 
   test("6d. Approvals view keeps 403 and 409 errors visible until dismissed", async ({ page }) => {
     let attempt = 0;
-    await page.route("**/api/orders", (route) =>
+    await page.route(/\/api\/orders(\?.*)?$/, (route) =>
       route.fulfill({
         status: 200,
         contentType: "application/json",

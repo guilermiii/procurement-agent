@@ -5,6 +5,7 @@ import com.portfolio.procurement.model.CatalogInclusionStatus;
 import jakarta.persistence.LockModeType;
 import java.util.List;
 import java.util.Optional;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -19,14 +20,25 @@ public interface CatalogInclusionRequestRepository
 
     List<CatalogInclusionRequest> findAllByOrderByCreatedAtDescIdDesc();
 
+    List<CatalogInclusionRequest> findAllByOrderByCreatedAtDescIdDesc(Pageable pageable);
+
     List<CatalogInclusionRequest> findByStatusOrderByCreatedAtDescIdDesc(
             CatalogInclusionStatus status);
+
+    List<CatalogInclusionRequest> findByStatusOrderByCreatedAtDescIdDesc(
+            CatalogInclusionStatus status, Pageable pageable);
 
     List<CatalogInclusionRequest> findByRequesterSubIgnoreCaseOrderByCreatedAtDescIdDesc(
             String requesterSub);
 
+    List<CatalogInclusionRequest> findByRequesterSubIgnoreCaseOrderByCreatedAtDescIdDesc(
+            String requesterSub, Pageable pageable);
+
     List<CatalogInclusionRequest> findByRequesterSubIgnoreCaseAndStatusOrderByCreatedAtDescIdDesc(
             String requesterSub, CatalogInclusionStatus status);
+
+    List<CatalogInclusionRequest> findByRequesterSubIgnoreCaseAndStatusOrderByCreatedAtDescIdDesc(
+            String requesterSub, CatalogInclusionStatus status, Pageable pageable);
 
     @Query(
             "SELECT COUNT(r) > 0 FROM CatalogInclusionRequest r "
