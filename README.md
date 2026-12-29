@@ -1,20 +1,20 @@
 # IT Procurement Agent
 
-Agente de compras corporativas do departamento de **TI** construído sob o padrão ***Thin Agent / Fat Platform***: a IA interpreta pedidos em linguagem natural e conduz a triagem conversacional, enquanto **regras financeiras, patrimoniais, de segurança, de autenticação e de auditoria 100% determinísticas** vivem no backend Java com PostgreSQL 17.
+Agente de compras corporativas do departamento de **TI** construído sob o padrão ***Thin Agent / Fat Platform***: a IA conduz conversas *multi-turn*, consultas *read-only* e triagem de solicitações em linguagem natural, enquanto **regras financeiras, patrimoniais, de segurança, de autenticação, de concorrência, de retenção LGPD e de auditoria 100% determinísticas** vivem no backend Java com PostgreSQL 17 (`pgvector`).
 
-> **Princípio central:** *O LLM propõe; o motor determinístico dispõe.* O modelo nunca decide `totalAmount`, `idempotencyKey`, `requester`, `department`, `approverRole` ou status transacional final.
+> **Princípio central:** *O LLM propõe; o motor determinístico dispõe.* O modelo nunca decide `totalAmount`, `idempotencyKey`, `requester`, `department`, `approverRole` ou status transacional final (e recusas de política sem PO passam por tool estruturada com *allowlist* fechada, nunca por regex em texto livre).
 
 ---
 
 ## Stack Técnica
 
 - **Java 25** · **Spring Boot 3.4.5** · **Maven**
-- **Spring AI 1.0.0** (DeepSeek via API compatível com OpenAI, `temperature: 0.0`)
-- **Spring Security OAuth2 Resource Server** (JWT *stateless* via `JWK Set URI`, `Issuer URI` ou `HS256`)
-- **PostgreSQL 17** (Docker Compose) + **Flyway** (`V1..V10`, `ddl-auto: validate`)
-- **Observabilidade:** Spring Boot Actuator (`/actuator/health/**`, `/actuator/prometheus`, `/actuator/info`) · Micrometer Prometheus · OpenTelemetry OTLP · MDC (`traceId`/`spanId`)
-- **Front-end minimalista ([ADR-0001](docs/adr/0001-minimalist-frontend-stack.md)):** HTML5 + CSS3 + Vanilla JS ES Modules (`src/main/resources/static/`) servido diretamente pelo Spring Boot (sem bundler em runtime)
-- **Qualidade & Testes:** JUnit 5 · Mockito · Testcontainers (`postgres:17-alpine`) · ArchUnit · Spotless · SpotBugs + FindSecBugs · JaCoCo · PIT (opcional) · Biome · Playwright E2E
+- **Spring AI 1.0.0** (DeepSeek via API compatível com OpenAI, `temperature: 0.0`, histórico com mensagens tipadas `UserMessage`/`AssistantMessage`)
+- **Spring Security OAuth2 Resource Server** (JWT *stateless* via `JWK Set URI`, `Issuer URI` ou `HS256`, `DispatcherType.ASYNC`/`ERROR` liberados para SSE)
+- **PostgreSQL 17 (`pgvector/pgvector:pg17`)** (Docker Compose) + **Flyway** (`V1..V14`, `ddl-auto: validate`, coluna `vector(1536)` + índice parcial HNSW)
+- **Observabilidade:** Spring Boot Actuator (`/actuator/health/**`, `/actuator/prometheus`, `/actuator/info`) · Micrometer Prometheus · OpenTelemetry OTLP · MDC (`traceId`/`spanId` propagados em SSE)
+- **Front-end minimalista ([ADR-0001](docs/adr/0001-minimalist-frontend-stack.md), [ADR-0006](docs/adr/0006-guided-chat-ui-and-progressive-feedback.md), [ADR-0007](docs/adr/0007-authenticated-step-event-streaming.md)):** HTML5 + CSS3 + Vanilla JS ES Modules (`src/main/resources/static/`) servido diretamente pelo Spring Boot (sem bundler em runtime), com streaming autenticado via `fetch` SSE
+- **Qualidade & Testes:** JUnit 5 · Mockito · Testcontainers (`pgvector/pgvector:pg17`) · ArchUnit · Spotless · SpotBugs + FindSecBugs · JaCoCo · PIT (opcional) · Biome · Playwright E2E
 - **Padrões de código:** sem Lombok (`record` para DTOs), configuração em YAML (`application.yml`), SLF4J
 
 ---
@@ -23,19 +23,23 @@ Agente de compras corporativas do departamento de **TI** construído sob o padr�
 
 ```mermaid
 flowchart TD
-    UI(["Front-end Web (static/)"]) -->|"Bearer JWT"| Sec["SecurityFilterChain (OAuth2 Resource Server)"]
-    User(["Solicitante / API"]) -->|"POST /api/agent/orders ou /api/orders"| Sec
+    UI(["Front-end Web (static/)"]) -->|"Bearer JWT + fetch SSE / REST"| Sec["SecurityFilterChain (OAuth2 Resource Server)"]
+    User(["Solicitante / API"]) -->|"POST /api/agent/orders(/stream|/confirm) ou /api/orders"| Sec
     Sec -->|"401/403 ProblemDetail"| Denied["Rejeição Stateless"]
-    Sec -->|"sub, department_id, roles"| AgentCtrl["AgentController"]
+    Sec -->|"sub, department_id, roles"| AgentCtrl["AgentController / AgentConversationController"]
     Sec -->|"sub, department_id, roles"| OrderCtrl["OrderController"]
     Sec -->|"IT_MANAGER / IT_DIRECTOR"| ApprovalCtrl["ApprovalController"]
-    Sec -->|"GET autenticado / POST,PATCH IT_DIRECTOR ou ADMIN"| MasterCtrl["CatalogController / SupplierController"]
+    Sec -->|"GET autenticado / POST,PATCH IT_DIRECTOR ou ADMIN"| MasterCtrl["CatalogController / SupplierController / CatalogInclusionRequestController"]
 
-    AgentCtrl --> Agent["ProcurementAgent (Spring AI + ToolContext)"]
-    Agent --> T1["checkInternalInventoryAndCatalog"]
-    Agent --> T2["listQuotesForItem (InfoSec UTC)"]
-    Agent --> T3["getDepartmentBudgets (CAPEX/OPEX)"]
-    Agent -->|"Max 1x submitPurchaseOrder"| OrderSvc["OrderService (@Transactional)"]
+    AgentCtrl --> Stream["AgentStepStreamService (Semaphore + SseEmitter + MDC)"]
+    Stream --> Agent["ProcurementAgent (Spring AI + ToolContext + Typed History)"]
+    AgentCtrl --> Agent
+    Agent --> Intent["AgentIntentClassifier (QUERY vs TRANSACTION)"]
+    Intent -->|"QUERY (read-only)"| ReadTools["searchCatalog / checkInternalInventoryAndCatalog / listQuotesForItem / getDepartmentBudgets / listMyOrders"]
+    Intent -->|"TRANSACTION"| Scope["DepartmentScopeGuard (TI vs externos + beneficiaryTeam)"]
+    Scope --> TxTools["Tools read-only + submitPurchaseOrder + reportPolicyRejection (allowlist)"]
+    TxTools --> OrderSvc["OrderService (@Transactional)"]
+    ReadTools --> CatSvc["CatalogLookupService (Lexical + Hybrid pgvector)"]
     OrderCtrl --> OrderSvc
     ApprovalCtrl --> OrderSvc
 
@@ -44,21 +48,22 @@ flowchart TD
     P2 --> Locks["pg_advisory_xact_lock(requester) → Budget FOR UPDATE"]
     Locks --> DoA["Alçada Multinível + Anti-Split 24h + Budget Hold (TTL)"]
     DoA --> TTL["BudgetHoldExpirationJob (@Scheduled, FOR UPDATE SKIP LOCKED)"]
+    Agent --> ConvJob["ConversationExpirationJob (3 estágios LGPD + V14)"]
     DoA --> HITL(["Aprovador Humano: POST /api/approvals/{id}/decision"])
 ```
 
 ### Estrutura de Pacotes
-- `controller/` — Endpoints REST (`AgentController`, `OrderController`, `ApprovalController`, `BudgetController`, `InventoryController`, `CatalogController`, `SupplierController`, `AuditController`, `GlobalExceptionHandler`)
+- `controller/` — Endpoints REST e SSE (`AgentController`, `AgentConversationController`, `OrderController`, `ApprovalController`, `BudgetController`, `InventoryController`, `CatalogController`, `CatalogInclusionRequestController`, `SupplierController`, `AuditController`, `GlobalExceptionHandler`)
 - `dto/` — Contratos de entrada/saída (`record` + Bean Validation)
-- `service/` — Regras determinísticas (`PolicyService`), orquestração transacional (`OrderService`), expiração TTL (`BudgetHoldExpirationJob`), lookup (`CatalogLookupService`), gestão RBAC de cadastros (`MasterDataAdminService`), idempotência (`IdempotencyService`) e auditoria (`AuditService`)
-- `security/` — `SecurityConfig` (OAuth2 Resource Server *stateless* + RBAC + `ProblemDetail`) e `JwtClaimExtractor`
+- `service/` — Regras determinísticas (`PolicyService`), orquestração transacional (`OrderService`), expiração TTL (`BudgetHoldExpirationJob`), conversas/retenção LGPD (`ConversationService`, `ConversationExpirationJob`), intenção e escopo (`AgentIntentClassifier`, `DepartmentScopeGuard`), busca lexical e híbrida `pgvector` (`CatalogLookupService`, `CatalogVectorSearchService`, `CatalogEmbeddingIndexService`, `OpenAiCompatibleEmbeddingProvider`, `NoOpCatalogEmbeddingProvider`), solicitações de inclusão (`CatalogInclusionRequestService`), gestão RBAC de cadastros (`MasterDataAdminService`), idempotência *insert-only* (`IdempotencyService`) e auditoria (`AuditService`)
+- `security/` — `SecurityConfig` (OAuth2 Resource Server *stateless* + RBAC + `DispatcherType.ASYNC`/`ERROR` + `ProblemDetail`) e `JwtClaimExtractor`
 - `observability/` — `ProcurementMetrics` (contadores Micrometer/Prometheus)
-- `agent/` e `agent/tools/` — `ProcurementAgent`, `CostTracker` e `ProcurementTools` (blindagem via `ToolContext` e fallbacks determinísticos para Shadow IT e estoque/pool SaaS)
-- `model/` e `repository/` — Entidades JPA e repositórios Spring Data
-- `config/` — `ClockConfig` (relógio canônico em UTC)
+- `agent/` e `agent/tools/` — `ProcurementAgent`, `AgentStepStreamService`, `AgentStepListener`, `CostTracker`, `ProcurementTools` e `TurnContextCollector`
+- `model/` e `repository/` — Entidades JPA (`IdempotencyKeyRecord` com `Persistable<String>`) e repositórios Spring Data
+- `config/` — `ClockConfig` (relógio canônico em UTC) e `CatalogEmbeddingProperties`
 - `src/main/resources/prompts/` — System prompt externo (`procurement-system.md`)
-- `src/main/resources/static/` — Interface web minimalista (5 views: Pedidos, Aprovações *Master-Detail*, Orçamento & Estoque, Fornecedores & Catálogo e Auditoria; `api.js`, `app.js`, `domain.js`, `views.js`, `styles.css`)
-- `src/main/resources/db/migration/` — Migrations Flyway imutáveis (`V1`–`V10`)
+- `src/main/resources/static/` — Interface web minimalista (5 views: Pedidos & Chat Guiado com Histórico/LGPD/Preview/Streaming SSE, Aprovações *Master-Detail*, Orçamento & Estoque, Fornecedores & Catálogo com fila de inclusão e Auditoria)
+- `src/main/resources/db/migration/` — Migrations Flyway imutáveis (`V1`–`V14`)
 
 ---
 
@@ -66,32 +71,39 @@ flowchart TD
 
 | Área | Destaques Técnicos |
 | :--- | :--- |
-| **Fundação Determinística** | `Clock` UTC, catálogo tipado (`catalog_items`), pipeline bifásico, cálculo de TCV (`MONTHLY * 12`), SLA/melhor cotação determinística, idempotência `SHA-256` na entrada do agente e da API direta, `ToolContext` com guard de chamada única. |
-| **Orçamentos `CAPEX`/`OPEX` & *Budget Hold*** | Buckets independentes (`TI/CAPEX` R\$ 50.000,00 e `TI/OPEX` R\$ 20.000,00), reserva transacional (`RESERVED`) e ordem canônica de locks (`FOR NO KEY UPDATE` / `FOR UPDATE SKIP LOCKED` → `Budget FOR UPDATE`). |
-| **TTL de *Budget Hold* (`V10`)** | `hold_expires_at` (`PT24H` default) + `BudgetHoldExpirationJob` (`@Scheduled`, `FOR UPDATE SKIP LOCKED`) liberando reserva automaticamente (`BUDGET_HOLD_EXPIRED`) e impedindo decisão humana em holds vencidos (`409 Conflict`). |
-| **Alçada Multinível & *SoD*** | Auto-aprovação até R\$ 500,00 (`qty == 1`); `IT_MANAGER` (R\$ 500,01–5.000,00 ou `qty > 1`); `IT_DIRECTOR` (R\$ 5.000,01–25.000,00); rejeição `> R\$ 25.000,00`. Violação de *SoD* ou cargo grava `APPROVAL_DENIED` (`noRollbackFor`) e retorna HTTP `422`. |
-| ***Anti-Split PO* (Janela 24h)** | `pg_advisory_xact_lock(hashtext(LOWER(TRIM(requester))))` + soma móvel de 24h na escada monotônica (`> 500 → IT_MANAGER`, `> 5.000 → IT_DIRECTOR`, `> 25.000 → REJECTED`). |
-| **Estoque Interno & *Shadow IT*** | Bloqueio de ferramentas não homologadas (`SHADOW_IT_UNSANCTIONED_TOOL`) com alternativas e deduplicação por `SUM(available_quantity)` em `HARDWARE_STOCK` / `SAAS_LICENSE_POOL`. |
-| **Gate InfoSec / SOC 2 / LGPD** | Validação em UTC (`infosec_certified`, `infosec_expires_at`, `dpa_signed`) para `SAAS`/`CLOUD`/`SERVICE` com dados `CONFIDENTIAL`/`RESTRICTED_PII`. |
-| **Autenticação OAuth2/JWT & RBAC** | API *stateless* (`401`/`403` em `ProblemDetail`); `requester`, `department`, `approver` e `approverRole` vinculados exclusivamente às claims JWT (`sub`, `department_id`, `roles`/`scope`/`scp`). |
-| **Cadastros Mestres (Lookup & Admin)** | Consulta de catálogo/fornecedores (`GET`) autenticada e gestão de fornecedores, itens de catálogo e cotações (`POST`/`PATCH`) restrita a `IT_DIRECTOR`/`ADMIN` com TCV anual e elegibilidade InfoSec calculados no backend. |
-| **Observabilidade** | Probes públicos (`/actuator/health/**`), métricas Prometheus protegidas (`/actuator/prometheus`: `procurement.orders.created`, `procurement.orders.rejected`, `procurement.budget_holds.expired`, `procurement.approvals.decisions`, `procurement.agent.llm.tokens`, `procurement.agent.llm.cost_usd`) e tracing OpenTelemetry OTLP com `traceId`/`spanId` no MDC. |
-| **Front-end Minimalista** | Sessão JWT via modal (apenas UX), dicionário PT-BR (`domain.js`), intake unificado (Assistente IA + Pedido Estruturado com autocomplete), Inbox de Aprovações *Master-Detail* com countdown TTL e aviso de SoD, painel CAPEX/OPEX, auditoria explicável com deep-link e tela administrativa de Fornecedores & Catálogo. |
+| **Fundação Determinística** | `Clock` UTC, catálogo tipado (`catalog_items`), pipeline bifásico, cálculo de TCV (`MONTHLY * 12`), SLA/melhor cotação determinística, idempotência `SHA-256` *insert-only* (sem colisão `|PREVIEW`), `ToolContext` com guard de chamada única. |
+| **Agente Conversacional (V1)** | Histórico *multi-turn* persistido (`V11`, mensagens tipadas `UserMessage`/`AssistantMessage`), separação `QUERY` vs `TRANSACTION` (`AgentIntentClassifier`), `DepartmentScopeGuard` com `beneficiaryTeam`, `quickReplies` determinísticos, Anti-IDOR antes de `activeTurnLocks` (`404`) e `409 CONVERSATION_TURN_IN_PROGRESS` para turnos concorrentes (incluindo mesma chave). |
+| **Inclusão, Preview & Streaming SSE (V2)** | Fluxo estruturado fora do catálogo (`V12` + deduplicação `V14`), triagem RBAC com `FOR UPDATE`, card de confirmação determinística com binding completo preview → confirm (`6` códigos `PREVIEW_*_CHANGED`), streaming autenticado `POST /api/agent/orders/stream` (`Semaphore`, interrupção cooperativa, `504` em timeout, `ruleTriggered` em `event: error`) e parser SSE CRLF seguro no cliente. |
+| **`pgvector`, Busca Híbrida & LGPD (V3)** | Schema `pgvector` (`V13`, índice parcial HNSW), indexação assíncrona feature-flagged (`CATALOG_EMBEDDINGS_ENABLED=false` padrão) com guard contra reindex concorrente, ranking híbrido (vetor puro limitado a `49 < 70`), sidebar entre sessões, `DELETE` voluntário + `ConversationExpirationJob` em 3 estágios (`P30D` + `P7D` + TTL `P37D` para chaves sem PO) e replay neutro pós-exclusão LGPD. |
+| **Fronteira *Untrusted* do LLM (Onda 4)** | Regex `explicitReject` removida; recusas de política sem PO passam por `ProcurementTools.reportPolicyRejection` com *allowlist* fechada (fail-closed fora de `TRANSACTION`, sanitização `[\r\n\t\p{Cntrl}]+`, máx. `500` chars); fallbacks de Shadow IT e estoque blindados contra negação e cruzamento de cláusula. |
+| **Orçamentos `CAPEX`/`OPEX` & *Budget Hold*** | Buckets independentes (`TI/CAPEX` R\$ 50.000,00 e `TI/OPEX` R\$ 20.000,00), reserva transacional (`RESERVED`), TTL `PT24H` (`BudgetHoldExpirationJob` com `FOR UPDATE SKIP LOCKED`) e ordem canônica de locks. |
+| **Alçada Multinível, *SoD* & *Anti-Split 24h*** | Auto-aprovação até R\$ 500,00 (`qty == 1`); `IT_MANAGER` (R\$ 500,01–5.000,00 ou `qty > 1`); `IT_DIRECTOR` (R\$ 5.000,01–25.000,00); rejeição `> R\$ 25.000,00`. Violação de *SoD* ou cargo grava `APPROVAL_DENIED` (`noRollbackFor`) e retorna HTTP `422`. `pg_advisory_xact_lock` impede fracionamento em 24h. |
+| **InfoSec, Estoque Interno & *Shadow IT*** | Bloqueio de ferramentas não homologadas (`SHADOW_IT_UNSANCTIONED_TOOL`), pool SaaS restrito a itens homologados, preço de referência filtrado por InfoSec/DPA e gate UTC (`infosec_certified`, `infosec_expires_at`, `dpa_signed`). |
+| **Observabilidade** | Probes públicos (`/actuator/health/**`), métricas Prometheus protegidas (`/actuator/prometheus`) e tracing OpenTelemetry OTLP com `traceId`/`spanId` no MDC (propagado nas threads virtuais SSE). |
 
 ---
 
-## Endpoints REST e Observabilidade
+## Endpoints REST e Streaming
 
 | Método | Rota | Autenticação / Role | Descrição |
 | :--- | :--- | :--- | :--- |
-| `POST` | `/api/agent/orders` | JWT autenticado + `Idempotency-Key` | Intake conversacional via IA |
+| `POST` | `/api/agent/orders` | JWT autenticado + `Idempotency-Key` | Intake conversacional via IA (síncrono) |
+| `POST` | `/api/agent/orders/stream` | JWT autenticado + `Idempotency-Key` | Streaming SSE (`step` / `result` / `error` com `ruleTriggered`) |
+| `POST` | `/api/agent/orders/confirm` | JWT autenticado + `Idempotency-Key` | Confirmação revalidada de preview determinístico |
+| `GET` | `/api/agent/conversations` | JWT autenticado | Listagem paginada das próprias conversas |
+| `GET` | `/api/agent/conversations/{id}` | JWT autenticado *(owner)* | Detalhe e mensagens da conversa (Anti-IDOR `404`) |
+| `DELETE` | `/api/agent/conversations/{id}` | JWT autenticado *(owner)* | Exclusão voluntária LGPD (scrub de `response_payload`) |
 | `POST` | `/api/orders` | JWT autenticado + `Idempotency-Key` | Criação determinística direta sem LLM |
-| `GET` | `/api/orders` / `/api/orders/{id}` | JWT autenticado | Consulta de pedidos (inclui `holdExpiresAt`) |
+| `GET` | `/api/orders` / `/api/orders/{id}` | JWT autenticado | Consulta de pedidos (inclui `holdExpiresAt` e `beneficiaryTeam`) |
 | `POST` | `/api/approvals/{orderId}/decision` | `IT_MANAGER` ou `IT_DIRECTOR` | Aprovação/rejeição humana (*HITL* com *SoD*, cargo e guarda TTL) |
 | `GET` | `/api/budgets?department=TI` | JWT autenticado | Saldos `CAPEX` e `OPEX` (`total`, `reserved`, `spent`, `available`) |
 | `GET` | `/api/inventory` | JWT autenticado | Lotes de estoque interno e pool de licenças SaaS |
-| `GET` | `/api/catalog?q=` | JWT autenticado | Lookup somente leitura do catálogo com estoque e contagem de cotações |
-| `POST` | `/api/catalog` | `IT_DIRECTOR` ou `ADMIN` | Criação de item de catálogo |
+| `GET` | `/api/catalog?q=` | JWT autenticado | Lookup somente leitura do catálogo (preço InfoSec e pool apenas homologados) |
+| `POST` | `/api/catalog` | `IT_DIRECTOR` ou `ADMIN` | Criação de item de catálogo (+ indexação assíncrona se habilitada) |
+| `POST` | `/api/catalog/embeddings/reindex` | `IT_DIRECTOR` ou `ADMIN` | Backfill manual idempotente de embeddings `pgvector` |
+| `POST` | `/api/catalog/inclusion-requests` | JWT autenticado | Solicitação estruturada de inclusão de item fora do catálogo |
+| `GET` | `/api/catalog/inclusion-requests` | JWT autenticado | Próprias solicitações (`IT_DIRECTOR`/`ADMIN` veem fila global) |
+| `POST` | `/api/catalog/inclusion-requests/{id}/triage` | `IT_DIRECTOR` ou `ADMIN` | Triagem `APPROVED`/`REJECTED` com lock pessimista (`FOR UPDATE`) |
 | `GET` | `/api/suppliers?q=&status=` | JWT autenticado | Lookup somente leitura de fornecedores e status InfoSec |
 | `POST` | `/api/suppliers` | `IT_DIRECTOR` ou `ADMIN` | Criação de fornecedor |
 | `PATCH` | `/api/suppliers/{id}` | `IT_DIRECTOR` ou `ADMIN` | Atualização de nome, status e conformidade InfoSec/DPA |
@@ -102,7 +114,7 @@ flowchart TD
 | `GET` | `/actuator/health` (`/liveness`, `/readiness`) | Público | Health check e probes Kubernetes |
 | `GET` | `/actuator/prometheus` / `/actuator/info` | `OPS` ou `ADMIN` | Métricas Prometheus e metadados da aplicação |
 
-Erros seguem **RFC 7807 (`ProblemDetail`)**: `400`, `401`, `403`, `404`, `409` e `422` (com propriedade `ruleTriggered`).
+Erros REST seguem **RFC 7807 (`ProblemDetail`)**: `400`, `401`, `403`, `404`, `409` e `422` (com propriedade `ruleTriggered`). Em SSE, falhas após o início do stream chegam em `event: error` com `status`, `error`, `message`, `ruleTriggered`, `traceId` e `spanId`.
 
 ---
 
@@ -111,13 +123,13 @@ Erros seguem **RFC 7807 (`ProblemDetail`)**: `400`, `401`, `403`, `404`, `409` e
 ### 1. Pré-requisitos
 - Java 25
 - Maven 3.9+
-- Docker & Docker Compose
+- Docker & Docker Compose (`pgvector/pgvector:pg17`)
 - Node.js 22+ (apenas para Biome e Playwright E2E)
-- Chave de API da DeepSeek (apenas para `/api/agent/orders` e evals)
+- Chave de API da DeepSeek (apenas para `/api/agent/orders*` e evals)
 
 ### 2. Variáveis de Ambiente
 ```bash
-# LLM (obrigatório apenas para /api/agent/orders e evals)
+# LLM (obrigatório apenas para /api/agent/orders* e evals)
 export DEEPSEEK_API_KEY="sk-..."
 export DEEPSEEK_BASE_URL="https://api.deepseek.com"
 export DEEPSEEK_MODEL="deepseek-chat"
@@ -127,11 +139,21 @@ export JWT_JWK_SET_URI=""
 export JWT_ISSUER_URI=""
 export JWT_SECRET=""
 
-# Budget Hold TTL (valores padrão do application.yml)
+# SSE, Budget Hold, Conversas e Idempotência (valores padrão do application.yml)
+export AGENT_STREAM_TIMEOUT="PT60S"
+export AGENT_STREAM_MAX_CONCURRENT="32"
 export BUDGET_HOLD_SWEEP_ENABLED="true"
 export BUDGET_HOLD_TTL="PT24H"
 export BUDGET_HOLD_SWEEP_INTERVAL="PT5M"
 export BUDGET_HOLD_BATCH_SIZE="50"
+export CONVERSATION_CLEANUP_ENABLED="true"
+export CONVERSATION_TTL="P30D"
+export CONVERSATION_PURGE_GRACE_PERIOD="P7D"
+export IDEMPOTENCY_TTL="P37D"
+
+# Embeddings pgvector (opcional; desabilitado por padrão)
+export CATALOG_EMBEDDINGS_ENABLED="false"
+export CATALOG_EMBEDDINGS_SEND_DIMENSIONS="true"
 
 # OpenTelemetry (opcional)
 export OTEL_SAMPLING_PROBABILITY="1.0"
@@ -139,7 +161,7 @@ export OTEL_EXPORTER_OTLP_ENABLED="false"
 export OTEL_EXPORTER_OTLP_ENDPOINT="http://localhost:4318/v1/traces"
 ```
 
-### 3. Subir PostgreSQL 17 e a Aplicação
+### 3. Subir PostgreSQL 17 (`pgvector`) e a Aplicação
 ```bash
 docker compose up -d --wait
 mvn spring-boot:run
@@ -151,11 +173,10 @@ A interface web fica disponível em `http://localhost:8080/`.
 
 ## Estratégia de Testes e Quality Gates
 
-O repositório segue **TDD rigoroso** em 3 camadas (unitários, integração/E2E com PostgreSQL real e evals de IA), detalhadas em [.agents/rules/testing-strategy.md](.agents/rules/testing-strategy.md):
+O repositório segue **TDD rigoroso** em 3 camadas (unitários, integração/E2E com PostgreSQL `pgvector` real e evals de IA), detalhadas em [.agents/rules/testing-strategy.md](.agents/rules/testing-strategy.md):
 
 ```bash
 # Quality gates completos do backend sem custo de LLM (CI: job verify)
-# Executa testes unitários + Testcontainers PG 17, ArchUnit, Spotless, SpotBugs+FindSecBugs e JaCoCo
 mvn verify -DexcludedGroups=eval
 
 # Formatar código Java
@@ -171,20 +192,22 @@ cd e2e && npx playwright test
 # Mutation testing sob demanda (profile opcional)
 mvn test-compile pitest:mutationCoverage -Pmutation-testing
 
-# Evals com LLM (requer DEEPSEEK_API_KEY; 19 casos no golden dataset)
+# Evals com LLM (requer DEEPSEEK_API_KEY; 26 casos no golden dataset)
 set -a && source .env && set +a && mvn test -Dgroups=eval
 ```
 
-**Status atual (último relatório Surefire em `target/surefire-reports/`):** `106/106` testes passando em `23` suítes (`73` unitários + `25` integração/E2E com PostgreSQL 17 via Testcontainers + `7` ArchUnit + `1` smoke test de assets estáticos, `0` falhas, `0` skipped). Golden dataset atual: `19` casos (`5` normal, `5` borda, `5` adversarial, `4` ambíguo).
+**Status atual verificado:**
+- **CI backend (`CI/verify`, run `52465212922`):** `340/340` testes passando (`0` falhas, `0` erros, `0` skipped) — Spotless, ArchUnit (`8/8`), SpotBugs + FindSecBugs (`0` bugs) e JaCoCo verdes.
+- **Playwright local:** `33/33` testes E2E passando.
+- **Biome (`CI/frontend-lint`):** `9` arquivos limpos.
+- **Evals LLM (`golden-dataset.json` — `26` casos):** **`25/26` (`96,2%`)** — `normal` `100%` (`5/5`), `ambiguo` `83,3%` (`5/6`), `borda` `100%` (`5/5`), `adversarial` `100%` (`6/6`), `consulta` `100%` (`4/4`).
 
 ---
 
 ## Documentação Complementar
 - Índice da documentação: [docs/README.md](docs/README.md)
-- Regras de negócio vigentes: [docs/product/business-rules.md](docs/product/business-rules.md)
-- ADR-0001 (Front-end minimalista): [docs/adr/0001-minimalist-frontend-stack.md](docs/adr/0001-minimalist-frontend-stack.md)
-- ADR-0002 (Stack e arquitetura do backend): [docs/adr/0002-backend-stack-and-architecture.md](docs/adr/0002-backend-stack-and-architecture.md)
-- Especificação histórica V2: `docs/specs/it-procurement-spec.md` *(artefato local em `docs/specs/`, ignorado no Git)*
+- Regras de negócio vigentes (`V1..V14`): [docs/product/business-rules.md](docs/product/business-rules.md)
+- ADRs: [ADR-0001](docs/adr/0001-minimalist-frontend-stack.md) · [ADR-0002](docs/adr/0002-backend-stack-and-architecture.md) · [ADR-0003](docs/adr/0003-conversational-multi-turn-and-query-mode.md) · [ADR-0004](docs/adr/0004-deterministic-lexical-catalog-search.md) · [ADR-0005](docs/adr/0005-department-scope-guard-and-beneficiary-team.md) · [ADR-0006](docs/adr/0006-guided-chat-ui-and-progressive-feedback.md) · [ADR-0007](docs/adr/0007-authenticated-step-event-streaming.md)
 - Regras do agente e invariantes: [AGENTS.md](AGENTS.md)
 - Padrões de código backend: [.agents/rules/code-standards.md](.agents/rules/code-standards.md)
 - Padrões de front-end: [.agents/rules/frontend-standards.md](.agents/rules/frontend-standards.md)

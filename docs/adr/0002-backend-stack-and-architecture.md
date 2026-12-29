@@ -51,7 +51,7 @@ Este ADR registra **retrospectivamente** as decisões já implementadas no backe
 - **Logging estruturado via SLF4J** (com `traceId`/`spanId` via MDC), sem `System.out.println`.
 
 ### 4.2 Persistência, Migrations e Concorrência
-- **PostgreSQL 17** com **Flyway** (`ddl-auto: validate`) — migrations imutáveis (`V1..V10`); toda evolução entra como nova migration `Vn+1`.
+- **PostgreSQL 17 (`pgvector/pgvector:pg17`)** com **Flyway** (`ddl-auto: validate`) — migrations imutáveis (`V1..V14`); toda evolução entra como nova migration `Vn+1`.
 - **Ordem canônica de locks** para eliminar deadlocks: `purchase_orders` (`FOR NO KEY UPDATE` / `FOR UPDATE SKIP LOCKED`) → `budgets` (`PESSIMISTIC_WRITE`), mais `pg_advisory_xact_lock` para anti-split 24h por solicitante.
 - **Expiração de *Budget Hold* (TTL)** via `@Scheduled` nativo + `FOR UPDATE SKIP LOCKED`, evitando introduzir ShedLock, Quartz ou Kafka.
 - **Relógio injetável (`Clock` UTC)** para testes determinísticos de expiração e validade InfoSec.
@@ -59,7 +59,7 @@ Este ADR registra **retrospectivamente** as decisões já implementadas no backe
 ### 4.3 Orquestração de IA e Fronteira de Segurança
 - **Spring AI 1.0.0 (`spring-ai-starter-model-openai`)** apontando para **DeepSeek** via API OpenAI-compatível (`DEEPSEEK_BASE_URL`, `DEEPSEEK_MODEL`, `DEEPSEEK_API_KEY`, `temperature: 0.0`).
 - **System prompt externalizado** em `src/main/resources/prompts/procurement-system.md` (nunca hardcoded em Java).
-- **Fronteira *untrusted*:** identidade (`requester`), `Idempotency-Key` e cálculos financeiros **nunca** são expostos como `@ToolParam` ao LLM; toda decisão passa por `PolicyService`/`OrderService` e grava trilha em `audit_logs` com tokens e custo estimado em USD. *(Nota as-built pré-V1: `getDepartmentBudgets` e `submitPurchaseOrder` em `ProcurementTools.java` ainda expõem `@ToolParam department`, com remoção prevista em [ADR-0005](0005-department-scope-guard-and-beneficiary-team.md).)*
+- **Fronteira *untrusted*:** identidade (`requester`), departamento orçamentário (`department`), `Idempotency-Key` e cálculos financeiros **nunca** são expostos como `@ToolParam` ao LLM; toda decisão passa por `PolicyService`/`OrderService` (ou `reportPolicyRejection` com *allowlist* fechada) e grava trilha em `audit_logs` com tokens e custo estimado em USD.
 
 ### 4.4 Segurança e Observabilidade
 - **Spring Security OAuth2 Resource Server** *stateless* (JWT via `JWK Set URI`, `Issuer URI` ou `HS256` em dev/testes), retornando `ProblemDetail` (RFC 7807) em erros `401`, `403`, `404`, `409`, `422` e `400`.
@@ -67,7 +67,7 @@ Este ADR registra **retrospectivamente** as decisões já implementadas no backe
 - **Observabilidade:** Spring Boot Actuator + Micrometer Prometheus + OpenTelemetry OTLP (desativável por env em testes/dev).
 
 ### 4.5 Estratégia de Testes e CI
-- **Separação de custo zero:** `mvn test -DexcludedGroups=eval` executa testes unitários e E2E com **Testcontainers (`postgres:17-alpine`)** sem chamar LLM.
+- **Separação de custo zero:** `mvn test -DexcludedGroups=eval` executa testes unitários e E2E com **Testcontainers (`pgvector/pgvector:pg17`)** sem chamar LLM.
 - **Evals isolados:** `mvn test -Dgroups=eval` executados apenas sob demanda em mudanças de prompt, agente ou regras.
 
 ---

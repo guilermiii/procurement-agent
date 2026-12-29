@@ -13,8 +13,8 @@ Todo código e agente deste projeto deve seguir a separação em **3 camadas de 
 - **Restrição:** Nunca chamar LLM nem subir banco de dados.
 
 ## 2. Testes de Integração, Concorrência e E2E (`src/test/java/com/portfolio/procurement/integration/`)
-- **Ferramentas:** Spring Boot Test + Testcontainers (`postgres:17-alpine`) + `TestJwtHelper` (reusar em vez de criar mocks JWT paralelos).
-- **Suítes de referência:** `ProcurementE2EIntegrationTest`, `ProcurementConcurrencyIntegrationTest`, `SecurityJwtIntegrationTest`, `BudgetHoldExpirationIntegrationTest`, `ObservabilityIntegrationTest`, `CatalogAndSupplierLookupIntegrationTest` e `MasterDataManagementIntegrationTest`.
+- **Ferramentas:** Spring Boot Test + Testcontainers (`pgvector/pgvector:pg17`) + `TestJwtHelper` (reusar em vez de criar mocks JWT paralelos).
+- **Suítes de referência:** `ProcurementE2EIntegrationTest`, `ProcurementConcurrencyIntegrationTest`, `SecurityJwtIntegrationTest`, `BudgetHoldExpirationIntegrationTest`, `ObservabilityIntegrationTest`, `CatalogAndSupplierLookupIntegrationTest`, `MasterDataManagementIntegrationTest`, `AgentQueryModeIntegrationTest`, `AgentConversationIntegrationTest`, `CatalogInclusionRequestIntegrationTest`, `AgentConfirmationPreviewIntegrationTest`, `AgentStepStreamIntegrationTest`, `CatalogEmbeddingIntegrationTest` e `Wave1SecurityConcurrencyIntegrationTest`.
 - **Escopo obrigatório:**
   - **Idempotência:** requisições repetidas ou simultâneas com a mesma `Idempotency-Key` devem gerar no máximo **1 pedido**.
   - **Payload divergente:** mesma `Idempotency-Key` com dados diferentes deve retornar `409 Conflict`.
