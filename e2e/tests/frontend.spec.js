@@ -1508,6 +1508,11 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator("#supplier-create-dialog")).toBeVisible();
     await page.fill("#new-supplier-name", "Duplicado");
     await page.getByRole("button", { name: "Salvar fornecedor" }).click();
+    await expect(page.locator("#supplier-create-dialog .modal-inline-feedback")).toBeVisible();
+    await expect(page.locator("#supplier-create-dialog .modal-inline-feedback")).toHaveAttribute("role", "alert");
+    await expect(page.locator("#supplier-create-dialog .modal-inline-feedback")).toContainText(
+      "Ja existe fornecedor cadastrado",
+    );
     await expect(page.locator("#banner")).toHaveAttribute("role", "alert");
     await expect(page.locator("#banner")).toContainText("Ja existe fornecedor cadastrado");
     await page.keyboard.press("Escape");
@@ -4027,5 +4032,226 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     expect(keys).toHaveLength(2);
     expect(keys[0]).toBeTruthy();
     expect(keys[1]).toBe(keys[0]);
+  });
+
+  test("Audit fix 1: sending a new turn while /confirm is in flight warns and does not corrupt confirmation state", async ({
+    page,
+  }) => {
+    let agentTurnCalls = 0;
+    let releaseConfirm = null;
+    await page.route("**/api/agent/conversations*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/budgets*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/agent/orders/stream", (route) =>
+      route.fulfill({ status: 501, contentType: "application/json", body: "{}" }),
+    );
+    await page.route("**/api/agent/orders", (route) => {
+      agentTurnCalls += 1;
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          conversationId: "conv-race-1",
+          responseMode: "CLARIFICATION",
+          ruleTriggered: "CONFIRMATION_REQUIRED",
+          justification: "Revise o pedido.",
+          confirmationPreview: {
+            itemName: "Monitor 27",
+            quantity: 1,
+            supplierId: 10,
+            supplierName: "TechCorp",
+            unitPrice: 1200,
+            totalAmount: 1200,
+            expenseType: "CAPEX",
+            expectedApproverRole: "IT_MANAGER",
+            predictedStatus: "PENDING_APPROVAL",
+          },
+          quickReplies: [],
+          catalogOptions: [],
+          orderSummaries: [],
+          budgetSummaries: [],
+        }),
+      });
+    });
+    await page.route("**/api/agent/orders/confirm", async (route) => {
+      await new Promise((resolve) => {
+        releaseConfirm = resolve;
+      });
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          conversationId: "conv-race-1",
+          responseMode: "TRANSACTION",
+          purchaseOrderId: 808,
+          status: "PENDING_APPROVAL",
+          totalAmount: 1200,
+          justification: "Pedido #808 confirmado.",
+          quickReplies: [],
+          catalogOptions: [],
+          orderSummaries: [],
+          budgetSummaries: [],
+        }),
+      });
+    });
+
+    await page.goto("/#assistant");
+    await connectSession(page, SAMPLE_JWT);
+    await page.fill("#agent-message", "1 monitor");
+    await page.click('#agent-order-form button[type="submit"]');
+    await page.click('#agent-artifact-pane button:has-text("Confirmar envio")');
+
+    await page.fill("#agent-message", "Nova mensagem paralela");
+    await page.click('#agent-order-form button[type="submit"]');
+    await expect(page.locator("#banner")).toContainText("Aguarde a confirmação do pedido em andamento");
+    expect(agentTurnCalls).toBe(1);
+
+    releaseConfirm();
+    await expect(page.locator("#agent-artifact-pane")).toContainText("Pedido #808 confirmado");
+  });
+
+  test("Audit fix 2: #suppliers CRUD modal displays inline role=alert with ruleTriggered without closing dialog", async ({
+    page,
+  }) => {
+    const DIRECTOR_JWT = makeJwt({
+      sub: "diretor",
+      roles: ["ROLE_IT_DIRECTOR"],
+      department_id: "TI",
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    });
+    await page.route("**/api/suppliers", (route) => {
+      if (route.request().method() === "POST") {
+        return route.fulfill({
+          status: 422,
+          contentType: "application/problem+json",
+          body: JSON.stringify({
+            detail: "Fornecedor sem certificação obrigatória.",
+            ruleTriggered: "SUPPLIER_INFOSEC_REQUIRED",
+          }),
+        });
+      }
+      return route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+    });
+    await page.route("**/api/catalog", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog/inclusion-requests", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+
+    await page.goto("/#suppliers");
+    await connectSession(page, DIRECTOR_JWT);
+    await page.getByRole("button", { name: "+ Novo fornecedor" }).click();
+    await page.fill("#new-supplier-name", "Inseguro Corp");
+    await page.getByRole("button", { name: "Salvar fornecedor" }).click();
+
+    const modalAlert = page.locator("#supplier-create-dialog .modal-inline-feedback");
+    await expect(modalAlert).toBeVisible();
+    await expect(modalAlert).toHaveAttribute("role", "alert");
+    await expect(modalAlert).toContainText("Fornecedor sem certificação obrigatória.");
+    await expect(modalAlert).toContainText("SUPPLIER_INFOSEC_REQUIRED");
+  });
+
+  test("Audit fix 3: terminal 422 rotates Idempotency-Key in /confirm and submitAgentTurn", async ({ page }) => {
+    const turnKeys = [];
+    const confirmKeys = [];
+    let turnAttempt = 0;
+    let confirmAttempt = 0;
+
+    await page.route("**/api/agent/conversations*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/budgets*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/agent/orders/stream", (route) =>
+      route.fulfill({ status: 501, contentType: "application/json", body: "{}" }),
+    );
+    await page.route("**/api/agent/orders", (route) => {
+      turnAttempt += 1;
+      turnKeys.push(route.request().headers()["idempotency-key"]);
+      if (turnAttempt === 1) {
+        return route.fulfill({
+          status: 422,
+          contentType: "application/problem+json",
+          body: JSON.stringify({ detail: "Item fora de política.", ruleTriggered: "SHADOW_IT_UNSANCTIONED_TOOL" }),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          conversationId: "conv-rotate-1",
+          responseMode: "CLARIFICATION",
+          ruleTriggered: "CONFIRMATION_REQUIRED",
+          justification: "Confirme.",
+          confirmationPreview: {
+            itemName: "Monitor 27",
+            quantity: 1,
+            supplierId: 10,
+            supplierName: "TechCorp",
+            unitPrice: 1200,
+            totalAmount: 1200,
+            expenseType: "CAPEX",
+            expectedApproverRole: "IT_MANAGER",
+            predictedStatus: "PENDING_APPROVAL",
+          },
+          quickReplies: [],
+          catalogOptions: [],
+          orderSummaries: [],
+          budgetSummaries: [],
+        }),
+      });
+    });
+    await page.route("**/api/agent/orders/confirm", (route) => {
+      confirmAttempt += 1;
+      confirmKeys.push(route.request().headers()["idempotency-key"]);
+      if (confirmAttempt === 1) {
+        return route.fulfill({
+          status: 422,
+          contentType: "application/problem+json",
+          body: JSON.stringify({ detail: "Orçamento insuficiente.", ruleTriggered: "INSUFFICIENT_BUDGET" }),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          conversationId: "conv-rotate-1",
+          responseMode: "TRANSACTION",
+          purchaseOrderId: 912,
+          status: "PENDING_APPROVAL",
+          totalAmount: 1200,
+          justification: "Pedido #912 criado.",
+          quickReplies: [],
+          catalogOptions: [],
+          orderSummaries: [],
+          budgetSummaries: [],
+        }),
+      });
+    });
+
+    await page.goto("/#assistant");
+    await connectSession(page, SAMPLE_JWT);
+    await page.fill("#agent-message", "Quero Trello");
+    await page.click('#agent-order-form button[type="submit"]');
+    await expect(page.locator("#banner")).toContainText("SHADOW_IT_UNSANCTIONED_TOOL");
+
+    // Re-submit same message without touching input: key MUST have rotated after terminal 422
+    await page.click('#agent-order-form button[type="submit"]');
+    await expect(page.locator('#agent-artifact-pane button:has-text("Confirmar envio")')).toBeVisible();
+    expect(turnKeys).toHaveLength(2);
+    expect(turnKeys[1]).not.toBe(turnKeys[0]);
+
+    // Confirm fails with terminal 422 -> second click MUST use a rotated key
+    await page.click('#agent-artifact-pane button:has-text("Confirmar envio")');
+    await expect(page.locator(".confirmation-preview-feedback")).toContainText("INSUFFICIENT_BUDGET");
+    await page.click('#agent-artifact-pane button:has-text("Confirmar envio")');
+    await expect(page.locator("#agent-artifact-pane")).toContainText("Pedido #912 confirmado");
+    expect(confirmKeys).toHaveLength(2);
+    expect(confirmKeys[1]).not.toBe(confirmKeys[0]);
   });
 });

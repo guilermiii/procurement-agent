@@ -1380,7 +1380,14 @@ export async function renderAssistantView(root, notify, onOpenSession, options =
           artifact.pendingConfirmKey,
           { signal: confirmController.signal },
         );
-        if (!isActive() || confirmGeneration !== conversationResetGeneration) return;
+        if (
+          !isActive() ||
+          confirmGeneration !== conversationResetGeneration ||
+          artifact.superseded ||
+          card.dataset.superseded === "true"
+        ) {
+          return;
+        }
         artifact.status = "CONFIRMED";
         if (confirmed.conversationId) {
           const nextMeta = confirmed.conversationId === activeConversationId ? activeConversationMeta : null;
@@ -1412,7 +1419,15 @@ export async function renderAssistantView(root, notify, onOpenSession, options =
           notificationTypeForStatus(confirmed.status),
         );
       } catch (err) {
-        if (!isActive() || confirmGeneration !== conversationResetGeneration || err?.code === "USER_ABORT") return;
+        if (
+          !isActive() ||
+          confirmGeneration !== conversationResetGeneration ||
+          err?.code === "USER_ABORT" ||
+          artifact.superseded ||
+          card.dataset.superseded === "true"
+        ) {
+          return;
+        }
         const isStalePreview = err?.status === 409 && STALE_PREVIEW_RULES.has(err?.ruleTriggered);
         adjustBtn.disabled = false;
         if (isStalePreview) {
@@ -1421,16 +1436,20 @@ export async function renderAssistantView(root, notify, onOpenSession, options =
           confirmBtn.disabled = true;
           confirmBtn.textContent = "Preview desatualizado";
           adjustBtn.textContent = "Solicitar novo preview";
+        } else if (!isRecoverableError(err) && err?.status === 409) {
+          artifact.invalidatedBy409 = true;
+          artifact.status = "STALE_409";
+          confirmBtn.disabled = true;
+          confirmBtn.textContent = "Preview desatualizado";
         } else {
-          // Recoverable error (network/timeout/5xx): preserve pendingConfirmKey for safe idempotent retry.
+          // Terminal 4xx (except 409): rotate pendingConfirmKey for next submission.
+          // Recoverable errors (network/timeout/5xx): keep pendingConfirmKey for safe idempotent retry.
+          if (!isRecoverableError(err)) {
+            artifact.pendingConfirmKey = newIdempotencyKey();
+          }
           artifact.status = "ACTIVE";
           confirmBtn.disabled = false;
           confirmBtn.textContent = "Confirmar envio";
-          if (!isRecoverableError(err) && err?.status === 409) {
-            artifact.invalidatedBy409 = true;
-            artifact.status = "STALE_409";
-            confirmBtn.disabled = true;
-          }
         }
         const errText = err?.ruleTriggered
           ? `[${err.ruleTriggered}] ${err.message || "Falha na revalidação do pedido."}`
@@ -1606,6 +1625,10 @@ export async function renderAssistantView(root, notify, onOpenSession, options =
   async function submitAgentTurn(messageText, idempotencyKey) {
     const cleanMessage = String(messageText || "").trim();
     if (!cleanMessage || agentSending) return;
+    if (activeConfirmController) {
+      notify("Aguarde a confirmação do pedido em andamento antes de enviar outra mensagem.", "warn");
+      return;
+    }
 
     agentSending = true;
     const streamController = new AbortController();
@@ -1696,6 +1719,9 @@ export async function renderAssistantView(root, notify, onOpenSession, options =
           const isResettable = err.status === 404 || err.ruleTriggered === "CONVERSATION_EXPIRED";
           if (!isResettable) {
             restoreArtifactSnapshot(previousArtifactSnapshot);
+          }
+          if (!isRecoverableError(err)) {
+            agentKey = newIdempotencyKey();
           }
           previousArtifactSnapshot = null;
           notify(err.message, "error", { ruleTriggered: err.ruleTriggered });

@@ -5,6 +5,7 @@ import {
   describeCatalogInclusionStatus,
   describeDataClassification,
   describeItemCategory,
+  describeRuleTriggered,
   describeSupplierStatus,
   isMasterDataAdminSession,
 } from "../domain.js";
@@ -70,6 +71,22 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
 
   function buildModalShell(id, title, formEl) {
     const dialog = el("dialog", { id, class: "session-dialog manual-order-dialog", "aria-label": title });
+    const inlineFeedback = el("div", { class: "modal-inline-feedback hidden", role: "alert" });
+    const clearError = () => {
+      inlineFeedback.replaceChildren();
+      inlineFeedback.classList.add("hidden");
+    };
+    const showError = (message, ruleTriggered) => {
+      const parts = [el("span", { text: message || "Erro ao processar solicitação." })];
+      if (ruleTriggered) {
+        const desc = describeRuleTriggered(ruleTriggered);
+        parts.push(el("span", { class: "code-hint", text: `Regra: ${desc.label} (${desc.code})` }));
+      }
+      inlineFeedback.replaceChildren(el("div", { class: "callout callout--danger" }, parts));
+      inlineFeedback.classList.remove("hidden");
+    };
+    formEl.addEventListener("input", clearError);
+    formEl.addEventListener("change", clearError);
     dialog.addEventListener("click", (e) => {
       if (e.target === dialog) closeNativeDialog(dialog);
     });
@@ -84,12 +101,13 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
           onclick: () => closeNativeDialog(dialog),
         }),
       ]),
+      inlineFeedback,
       formEl,
     ]);
     dialog.append(card);
     modalHost.replaceChildren(dialog);
     openNativeDialog(dialog);
-    return dialog;
+    return { dialog, showError, clearError };
   }
 
   function openNewSupplierModal() {
@@ -108,7 +126,7 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
     const expiresInput = el("input", { id: "new-supplier-expires", name: "infosecExpiresAt", type: "date" });
     const dpaCheck = el("input", { id: "new-supplier-dpa", name: "dpaSigned", type: "checkbox" });
     const submitBtn = el("button", { type: "submit", class: "btn btn-primary", text: "Salvar fornecedor" });
-    let dialog = null;
+    let modal = null;
 
     const form = el("form", { id: "new-supplier-form" }, [
       el("div", { class: "grid-2" }, [
@@ -130,7 +148,7 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
           type: "button",
           class: "btn btn-secondary",
           text: "Cancelar",
-          onclick: () => closeNativeDialog(dialog),
+          onclick: () => closeNativeDialog(modal.dialog),
         }),
         submitBtn,
       ]),
@@ -138,6 +156,7 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
 
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
+      modal.clearError();
       submitBtn.disabled = true;
       try {
         const created = await api.createSupplier({
@@ -148,13 +167,14 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
           dpaSigned: dpaCheck.checked,
         });
         if (!isActive()) return;
-        closeNativeDialog(dialog);
+        closeNativeDialog(modal.dialog);
         notify(`Fornecedor "${created.name}" criado com sucesso.`, "ok");
         selectedId = created.id;
         activeTab = "suppliers";
         await loadAll({ preserveSelection: true });
       } catch (err) {
         if (isActive()) {
+          modal.showError(err.message, err.ruleTriggered);
           notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
         }
       } finally {
@@ -162,7 +182,7 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
       }
     });
 
-    dialog = buildModalShell("supplier-create-dialog", "Novo fornecedor", form);
+    modal = buildModalShell("supplier-create-dialog", "Novo fornecedor", form);
     nameInput.focus();
   }
 
@@ -204,7 +224,7 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
       checked: "",
     });
     const submitBtn = el("button", { type: "submit", class: "btn btn-primary", text: "Salvar item de catálogo" });
-    let dialog = null;
+    let modal = null;
 
     const form = el("form", { id: "new-catalog-form" }, [
       el("div", { class: "grid-2" }, [
@@ -238,7 +258,7 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
           type: "button",
           class: "btn btn-secondary",
           text: "Cancelar",
-          onclick: () => closeNativeDialog(dialog),
+          onclick: () => closeNativeDialog(modal.dialog),
         }),
         submitBtn,
       ]),
@@ -246,6 +266,7 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
 
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
+      modal.clearError();
       submitBtn.disabled = true;
       try {
         const created = await api.createCatalogItem({
@@ -257,11 +278,12 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
           sanctioned: sanctionedCheck.checked,
         });
         if (!isActive()) return;
-        closeNativeDialog(dialog);
+        closeNativeDialog(modal.dialog);
         notify(`Item "${created.itemName}" cadastrado no catálogo.`, "ok");
         await loadAll({ preserveSelection: true });
       } catch (err) {
         if (isActive()) {
+          modal.showError(err.message, err.ruleTriggered);
           notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
         }
       } finally {
@@ -269,7 +291,7 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
       }
     });
 
-    dialog = buildModalShell("catalog-create-dialog", "Novo item de catálogo", form);
+    modal = buildModalShell("catalog-create-dialog", "Novo item de catálogo", form);
     itemNameInput.focus();
   }
 
@@ -290,7 +312,7 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
     const editDpa = el("input", { id: "edit-supplier-dpa", type: "checkbox" });
     editDpa.checked = Boolean(supplier.dpaSigned);
     const submitBtn = el("button", { type: "submit", class: "btn btn-primary", text: "Atualizar conformidade" });
-    let dialog = null;
+    let modal = null;
 
     const form = el("form", { id: "supplier-compliance-form" }, [
       el("div", { class: "grid-2" }, [
@@ -309,7 +331,7 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
           type: "button",
           class: "btn btn-secondary",
           text: "Cancelar",
-          onclick: () => closeNativeDialog(dialog),
+          onclick: () => closeNativeDialog(modal.dialog),
         }),
         submitBtn,
       ]),
@@ -317,6 +339,7 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
 
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
+      modal.clearError();
       submitBtn.disabled = true;
       try {
         const updated = await api.updateSupplier(supplier.id, {
@@ -327,12 +350,13 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
           dpaSigned: editDpa.checked,
         });
         if (!isActive()) return;
-        closeNativeDialog(dialog);
+        closeNativeDialog(modal.dialog);
         suppliers = suppliers.map((s) => (s.id === updated.id ? updated : s));
         notify(`Conformidade de "${updated.name}" atualizada.`, "ok");
         await loadQuotes(updated.id);
       } catch (err) {
         if (isActive()) {
+          modal.showError(err.message, err.ruleTriggered);
           notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
         }
       } finally {
@@ -340,7 +364,7 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
       }
     });
 
-    dialog = buildModalShell("supplier-compliance-dialog", `Conformidade · ${supplier.name}`, form);
+    modal = buildModalShell("supplier-compliance-dialog", `Conformidade · ${supplier.name}`, form);
     editStatus.focus();
   }
 
@@ -384,7 +408,7 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
       disabled: availableCatalog.length === 0 ? "" : undefined,
       text: "Vincular cotação",
     });
-    let dialog = null;
+    let modal = null;
 
     const form = el("form", { id: "new-quote-form" }, [
       el("div", { class: "field" }, [el("label", { for: "new-quote-item", text: "Item do catálogo" }), catalogSelect]),
@@ -403,7 +427,7 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
           type: "button",
           class: "btn btn-secondary",
           text: "Cancelar",
-          onclick: () => closeNativeDialog(dialog),
+          onclick: () => closeNativeDialog(modal.dialog),
         }),
         submitBtn,
       ]),
@@ -412,6 +436,7 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       if (!catalogSelect.value) return;
+      modal.clearError();
       submitBtn.disabled = true;
       try {
         await api.createSupplierQuote(supplier.id, {
@@ -420,11 +445,12 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
           deliveryDays: Number(daysInput.value),
         });
         if (!isActive()) return;
-        closeNativeDialog(dialog);
+        closeNativeDialog(modal.dialog);
         notify("Cotação vinculada com sucesso (TCV e elegibilidade calculados no servidor).", "ok");
         await loadAll({ preserveSelection: true });
       } catch (err) {
         if (isActive()) {
+          modal.showError(err.message, err.ruleTriggered);
           notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
         }
       } finally {
@@ -432,7 +458,7 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
       }
     });
 
-    dialog = buildModalShell("quote-create-dialog", `Nova cotação · ${supplier.name}`, form);
+    modal = buildModalShell("quote-create-dialog", `Nova cotação · ${supplier.name}`, form);
     priceInput.focus();
   }
 

@@ -37,6 +37,7 @@
   text-align: left;
   background: var(--surface);
   border: 1px solid var(--border);
+  border-left: 3px solid transparent;
   border-radius: var(--radius-md);
   padding: 0.7rem 0.85rem;
   cursor: pointer;
@@ -45,6 +46,9 @@
   display: flex;
   flex-direction: column;
   gap: 0.3rem;
+  transition:
+    background 0.12s ease,
+    border-color 0.12s ease;
 }
 
 .approval-item:hover {
@@ -52,9 +56,10 @@
 }
 
 .approval-item[aria-selected="true"] {
-  border-color: var(--accent);
+  border-color: var(--border);
+  border-left-color: var(--accent);
   background: var(--accent-soft);
-  box-shadow: 0 0 0 1px var(--accent-border);
+  box-shadow: none;
 }
 
 .approval-item-top {
@@ -1028,20 +1033,6 @@
   grid-template-columns: minmax(280px, var(--inbox-list-w)) minmax(0, 1fr);
 }
 
-.approval-item {
-  border-left: 3px solid transparent;
-  transition:
-    background 0.12s ease,
-    border-color 0.12s ease;
-}
-
-.approval-item[aria-selected="true"] {
-  border-color: var(--border);
-  border-left-color: var(--accent);
-  background: var(--accent-soft);
-  box-shadow: none;
-}
-
 .approvals-detail {
   padding: 0;
   display: flex;
@@ -1252,6 +1243,11 @@
   background: var(--surface-hover);
 }
 
+.modal-inline-feedback {
+  margin-bottom: 0.75rem;
+}
+
+.modal-inline-feedback.hidden,
 #suppliers-panel-suppliers.hidden,
 #suppliers-panel-catalog.hidden,
 #catalog-inclusion-queue-host.hidden {
