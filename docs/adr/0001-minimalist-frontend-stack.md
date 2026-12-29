@@ -57,7 +57,31 @@ src/main/resources/static/
     └── views.js     # Renderização de Pedidos, Aprovações, Orçamento/Estoque e Auditoria
 ```
 
-> **Nota de evolução (as-built):** após `PROCU-22`..`PROCU-27`, a estrutura permanece 100% vanilla e sem build Node, tendo recebido o módulo `js/domain.js` (dicionário PT-BR, decodificação local de sessão JWT apenas para UX e helpers de segmentos orçamentários) e uma 5ª view (`Fornecedores & Catálogo`, *master-detail* com mutações protegidas por RBAC no backend).
+> **Nota de evolução (*as-built*, pós-redesign Obsidian `#0F172A` — PR #103/#104):** a stack permanece 100% vanilla e sem build Node, mas o monólito `views.js` (4.533 linhas) e `styles.css` (1.881 linhas) foram substituídos por CSS/ES Modules coesos e `SecurityConfig` passou a liberar `"/styles/**"` (`GET`/`HEAD`):
+> ```text
+> src/main/resources/static/
+> ├── index.html                    # App Shell (sidebar 236px + mobile drawer + session dialog RN-08)
+> ├── styles/
+> │   ├── tokens.css                # Neutros + paleta Obsidian (#0F172A)
+> │   ├── layout.css                # Shell, sidebar, responsivo e utilitários
+> │   ├── components.css            # Botões, pills, tabelas, KPIs, modais e drawers
+> │   └── views.css                 # Split-view Assistente, Inbox Aprovações, Suppliers e Audit
+> └── js/
+>     ├── api.js                    # Wrapper fetch, SSE, AbortSignal, storage e Idempotency-Key
+>     ├── domain.js                 # Dicionário PT-BR, decodeJwtSession e segmentos orçamentários
+>     ├── app.js                    # Router hash, shell mobile, banner global e session dialog
+>     ├── ui/
+>     │   ├── dom.js                # Helpers anti-XSS (el/textContent), formatadores e statusBadge
+>     │   ├── feedback.js           # Banner persistente com ruleTriggered
+>     │   └── manual-order-modal.js # Modal compartilhado (#manual-order-dialog) entre #assistant e #orders
+>     └── views/
+>         ├── assistant.js          # #assistant (split-view 3 colunas 100dvh, SSE, prévia, empty state)
+>         ├── orders.js             # #orders (tabela 6 colunas, filtros e #order-drawer)
+>         ├── approvals.js          # #approvals (inbox master-detail, sticky bar, atalhos J/K/A/R)
+>         ├── resources.js          # #resources (KPIs, barras finas 6px, dialog de política e estoque)
+>         ├── suppliers.js          # #suppliers (sub-abas, modais CRUD com erro inline, erro isolado)
+>         └── audit.js              # #audit (KPIs, ledger e #audit-drawer anti-XSS)
+> ```
 
 ### Por que esta opção vence para este MVP
 - Aproveita 100% da API REST já existente sem criar camada extra de controllers HTML.
@@ -78,7 +102,7 @@ src/main/resources/static/
 - Renderização de HTML via DOM/templates JS exige cuidado explícito contra XSS (usar `textContent` / escaping em vez de `innerHTML` com dados não confiáveis).
 
 ### Mitigações
-- Manter funções pequenas e puras em `api.js` e `views.js`.
+- Manter funções pequenas e coesas em `api.js`, `js/ui/*.js` e `js/views/*.js` (sem *barrel files*).
 - Usar `textContent` para qualquer dado vindo da API ou do usuário (inclusive texto livre do agente e justificativas).
 - Garantir cobertura mínima via teste de integração/E2E verificando carregamento de `/` e assets estáticos.
 
