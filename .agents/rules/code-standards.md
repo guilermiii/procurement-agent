@@ -27,6 +27,6 @@
 ## 5. Formatação, Qualidade Estática e Git
 - Formatação Java automática via **Spotless** (`mvn spotless:apply` local; `spotless:check` no `mvn verify`).
 - Regras estruturais (ausência de `System.out`, Lombok, exposição de `@Entity`, DTOs como `record`, mutações diretas em `repository`) são validadas automaticamente por **ArchUnit** (`ArchitectureTest`).
-- Bugs em bytecode e segurança estática são verificados por **SpotBugs + FindSecBugs** no `mvn verify`.
+- Bugs em bytecode, segurança estática e performance são verificados por **SpotBugs + FindSecBugs** (`Medium`/`High`) e **SpotBugs `PERFORMANCE`** (`threshold=Low`, `config/spotbugs/spotbugs-perf-include.xml`) no `mvn verify`.
 - Commits no padrão Conventional Commits (`feat:`, `fix:`, `docs:`, `test:`, `chore:`).
 - Nunca commitar `target/`, `.env*`, segredos ou arquivos de IDE.

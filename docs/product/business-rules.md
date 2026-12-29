@@ -1,6 +1,6 @@
 # Regras de Negócio — IT Procurement Agent
 
-> **Fonte de verdade operacional (`as-built`, schema `V1..V14`):** regras implementadas em `PolicyService`, `OrderService`, `BudgetHoldExpirationJob`, `MasterDataAdminService`, `CatalogInclusionRequestService`, `ConversationService`, `ConversationExpirationJob`, `CatalogEmbeddingIndexService`, `CatalogVectorSearchService`, `AgentStepStreamService`, `ProcurementAgent` e `SecurityConfig`.  
+> **Fonte de verdade operacional (`as-built`, schema `V1..V15`):** regras implementadas em `PolicyService`, `OrderService`, `BudgetHoldExpirationJob`, `MasterDataAdminService`, `CatalogInclusionRequestService`, `ConversationService`, `ConversationExpirationJob`, `CatalogEmbeddingIndexService`, `CatalogVectorSearchService`, `AgentStepStreamService`, `ProcurementAgent` e `SecurityConfig`.  
 > **Referências arquiteturais:** [ADR-0001](../adr/0001-minimalist-frontend-stack.md) · [ADR-0002](../adr/0002-backend-stack-and-architecture.md) · [ADR-0003](../adr/0003-conversational-multi-turn-and-query-mode.md) · [ADR-0004](../adr/0004-deterministic-lexical-catalog-search.md) · [ADR-0005](../adr/0005-department-scope-guard-and-beneficiary-team.md) · [ADR-0006](../adr/0006-guided-chat-ui-and-progressive-feedback.md) · [ADR-0007](../adr/0007-authenticated-step-event-streaming.md) *(spec histórica local: `docs/specs/it-procurement-spec.md`)*
 
 ---
