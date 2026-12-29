@@ -1,4 +1,4 @@
-import { api, getToken, newIdempotencyKey } from "./api.js";
+import { AGENT_CONVERSATION_STORAGE_KEY, api, getToken, newIdempotencyKey } from "./api.js";
 import {
   computeBudgetSegments,
   decodeJwtSession,
@@ -199,8 +199,6 @@ function buildOrderStepper(status, approvedBy = null) {
   ]);
 }
 
-const AGENT_CONVERSATION_STORAGE_KEY = "procurement_agent_conversation_id";
-
 const AGENT_EXAMPLE_CHIPS = [
   {
     label: "Estoque interno",
@@ -365,11 +363,12 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
 
   function conversationStorageKey() {
     const sub = session?.sub ? String(session.sub).trim().toLowerCase() : "";
-    return sub ? `${AGENT_CONVERSATION_STORAGE_KEY}:${sub}` : AGENT_CONVERSATION_STORAGE_KEY;
+    return sub ? `${AGENT_CONVERSATION_STORAGE_KEY}:${sub}` : null;
   }
 
   function readStoredConversationId() {
     const key = conversationStorageKey();
+    if (!key) return null;
     try {
       return localStorage.getItem(key) || sessionStorage.getItem(key) || null;
     } catch {
@@ -379,6 +378,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
 
   function writeStoredConversationId(nextId) {
     const key = conversationStorageKey();
+    if (!key) return;
     if (nextId) {
       sessionStorage.setItem(key, nextId);
       try {
@@ -824,18 +824,25 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     try {
       await api.deleteConversation(targetId);
       if (!isActive()) return;
-      conversationResetGeneration += 1;
-      if (activeStreamController) {
-        activeStreamController.abort();
-      }
       historyItems = historyItems.filter((item) => item.conversationId !== targetId);
       agentDeleteConfirmBox.classList.add("hidden");
-      setActiveConversationId(null, null);
-      agentThread.replaceChildren();
-      resultBox.className = "card result-card hidden";
-      resultBox.replaceChildren();
-      agentTextarea.value = "";
-      agentKey = newIdempotencyKey();
+      if (activeConversationId === targetId) {
+        conversationResetGeneration += 1;
+        if (activeStreamController) {
+          activeStreamController.abort();
+        }
+        setActiveConversationId(null, null);
+        agentThread.replaceChildren();
+        resultBox.className = "card result-card hidden";
+        resultBox.replaceChildren();
+        agentTextarea.value = "";
+        agentKey = newIdempotencyKey();
+      } else {
+        renderHistoryList();
+      }
+      if (historyHasMore && historyItems.length < HISTORY_PAGE_SIZE) {
+        loadConversationsHistory({ reset: true, restoreActive: false });
+      }
       notify("Conversa excluída. Registros fiscais em auditoria foram preservados.", "info");
     } catch (err) {
       if (!isActive()) return;
@@ -1542,7 +1549,8 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       if (!isActive()) return;
 
       if (resp.conversationId) {
-        setActiveConversationId(resp.conversationId, activeConversationMeta);
+        const nextMeta = resp.conversationId === activeConversationId ? activeConversationMeta : null;
+        setActiveConversationId(resp.conversationId, nextMeta);
         loadConversationsHistory({ reset: true, restoreActive: false });
       }
 
@@ -1612,7 +1620,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       activeStreamController = null;
       agentSending = false;
       agentCancelBtn.classList.add("hidden");
-      agentSubmitBtn.disabled = false;
+      agentSubmitBtn.disabled = isConversationExpired(activeConversationMeta);
       agentSubmitBtn.textContent = originalText;
     }
   }

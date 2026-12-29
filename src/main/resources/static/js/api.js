@@ -1,4 +1,17 @@
 const TOKEN_KEY = "procurement_jwt";
+export const AGENT_CONVERSATION_STORAGE_KEY = "procurement_agent_conversation_id";
+
+export function clearConversationStorageForSubject(sub) {
+  const cleanSub = sub ? String(sub).trim().toLowerCase() : "";
+  if (!cleanSub) return;
+  const key = `${AGENT_CONVERSATION_STORAGE_KEY}:${cleanSub}`;
+  sessionStorage.removeItem(key);
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // Ignore storage errors.
+  }
+}
 
 export function getToken() {
   return sessionStorage.getItem(TOKEN_KEY) || "";
