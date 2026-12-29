@@ -3,7 +3,9 @@ package com.portfolio.procurement.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -1013,17 +1015,30 @@ class ProcurementToolsTest {
 
     @Test
     void shouldNotMarkUncatalogedItemNotFoundForGenericUmbrellaQueries() {
+        CatalogLookupService realNormalizer =
+                new CatalogLookupService(
+                        catalogItemRepository,
+                        mock(com.portfolio.procurement.repository.SupplierRepository.class),
+                        quoteRepository,
+                        inventoryRepository,
+                        mock(PolicyService.class),
+                        Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC));
+
         List<String> umbrellaTerms =
                 List.of(
                         "equipamento",
                         "equipamentos",
                         "equipamentos de TI",
+                        "equipamentos de TI?",
                         "equipamento de ti",
                         "equipamento ti",
+                        "equipamento-de-ti",
                         "itens para o time",
+                        "equipamentos para um time",
                         "periféricos pro squad",
                         "material de informatica",
                         "ferramentas da empresa",
+                        "ferramentas da minha empresa",
                         "equipamentos de ti para o squad",
                         "material",
                         "materiais",
@@ -1047,11 +1062,13 @@ class ProcurementToolsTest {
                         "algo",
                         "tudo",
                         "EQUIPAMENTOS",
+                        "\u0301",
                         "",
                         "   ");
 
         for (String term : umbrellaTerms) {
-            when(catalogLookupService.normalizeSearchTerm(term)).thenReturn(term);
+            String realNormalized = realNormalizer.normalizeSearchTerm(term);
+            when(catalogLookupService.normalizeSearchTerm(term)).thenReturn(realNormalized);
             when(catalogLookupService.searchCatalogScored(
                             term, CatalogLookupService.DEFAULT_SEARCH_LIMIT))
                     .thenReturn(List.of());
@@ -1066,10 +1083,31 @@ class ProcurementToolsTest {
                     .as("umbrella term '%s' must NOT return unrelated similar software", term)
                     .isEmpty();
             assertThat(collector.isUncatalogedItemNotFound())
-                    .as("umbrella term '%s' must NOT mark uncatalogedItemNotFound", term)
+                    .as(
+                            "umbrella term '%s' (normalized='%s') must NOT mark uncatalogedItemNotFound",
+                            term, realNormalized)
                     .isFalse();
         }
         assertThat(ProcurementTools.isGenericUmbrellaQuery(null)).isTrue();
+        assertThat(realNormalizer.normalizeSearchTerm("itens")).isEqualTo("item");
+        verify(catalogLookupService, never())
+                .findSanctionedByCategory(eq(ItemCategory.SAAS), anyInt());
+
+        CatalogLookupResponse sampleSaas =
+                new CatalogLookupResponse(
+                        99L,
+                        "jira software",
+                        ItemCategory.SAAS,
+                        "project_mgmt",
+                        BillingCycle.MONTHLY,
+                        DataClassification.CONFIDENTIAL,
+                        true,
+                        null,
+                        ExpenseType.OPEX,
+                        0,
+                        0L);
+        when(catalogLookupService.findSanctionedByCategory(ItemCategory.SAAS, 3))
+                .thenReturn(List.of(sampleSaas));
 
         for (String specificMissing :
                 List.of(
@@ -1081,8 +1119,9 @@ class ProcurementToolsTest {
                         "ferramenta de crm",
                         "notebook ti",
                         "equipamento de rede")) {
+            String realNormalized = realNormalizer.normalizeSearchTerm(specificMissing);
             when(catalogLookupService.normalizeSearchTerm(specificMissing))
-                    .thenReturn(specificMissing.replace("-", " "));
+                    .thenReturn(realNormalized);
             when(catalogLookupService.searchCatalogScored(
                             specificMissing, CatalogLookupService.DEFAULT_SEARCH_LIMIT))
                     .thenReturn(List.of());
@@ -1093,10 +1132,18 @@ class ProcurementToolsTest {
             var result = procurementTools.searchCatalog(specificMissing, null, ctx);
 
             assertThat(result.found()).as("missing term '%s' found", specificMissing).isFalse();
+            assertThat(result.similarSoftwareItems())
+                    .as(
+                            "missing term '%s' should suggest sanctioned SaaS alternatives",
+                            specificMissing)
+                    .containsExactly(sampleSaas);
             assertThat(collector.isUncatalogedItemNotFound())
-                    .as("missing term '%s' MUST mark uncatalogedItemNotFound", specificMissing)
+                    .as(
+                            "missing term '%s' (normalized='%s') MUST mark uncatalogedItemNotFound",
+                            specificMissing, realNormalized)
                     .isTrue();
         }
+        verify(catalogLookupService, times(8)).findSanctionedByCategory(ItemCategory.SAAS, 3);
     }
 
     private static List<String> readRequiredFields(ObjectMapper mapper, ToolCallback callback)

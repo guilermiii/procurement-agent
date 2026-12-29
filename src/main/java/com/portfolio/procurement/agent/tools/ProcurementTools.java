@@ -82,9 +82,11 @@ public class ProcurementTools {
     private static final Pattern CONTROL_CHARS = Pattern.compile("[\\r\\n\\t\\p{Cntrl}]+");
     private static final Pattern COMBINING_MARKS = Pattern.compile("\\p{M}+");
     private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+    private static final Pattern UMBRELLA_SEPARATORS = Pattern.compile("[-_/.,!?;:()]+");
     private static final Set<String> GENERIC_UMBRELLA_QUALIFIERS =
             Set.of("ti", "it", "informatica", "tecnologia", "time", "equipe", "squad", "empresa");
-    private static final Set<String> GENERIC_UMBRELLA_ARTICLES = Set.of("o", "a", "os", "as");
+    private static final Set<String> GENERIC_UMBRELLA_DETERMINERS =
+            Set.of("o", "a", "os", "as", "um", "uma", "meu", "minha", "nosso", "nossa");
     private static final Set<String> GENERIC_UMBRELLA_PREPOSITIONS =
             Set.of("de", "do", "da", "dos", "das", "para", "pro", "pra");
     private static final Set<String> GENERIC_UMBRELLA_TERMS =
@@ -227,7 +229,8 @@ public class ProcurementTools {
         }
 
         if (matches.isEmpty()) {
-            boolean genericUmbrella = isGenericUmbrellaQuery(normalizedQuery);
+            boolean genericUmbrella =
+                    isGenericUmbrellaQuery(query) || isGenericUmbrellaQuery(normalizedQuery);
             if (collector != null && !genericUmbrella) {
                 collector.markUncatalogedItemNotFound();
             }
@@ -253,15 +256,16 @@ public class ProcurementTools {
                 COMBINING_MARKS
                         .matcher(Normalizer.normalize(lower, Normalizer.Form.NFD))
                         .replaceAll("");
-        String collapsed = WHITESPACE.matcher(withoutAccents).replaceAll(" ").trim();
-        if (GENERIC_UMBRELLA_TERMS.contains(collapsed)) {
+        String withSpaces = UMBRELLA_SEPARATORS.matcher(withoutAccents).replaceAll(" ");
+        String collapsed = WHITESPACE.matcher(withSpaces).replaceAll(" ").trim();
+        if (collapsed.isEmpty() || GENERIC_UMBRELLA_TERMS.contains(collapsed)) {
             return true;
         }
         String[] tokens = WHITESPACE.split(collapsed);
         int end = tokens.length;
         while (end > 1 && GENERIC_UMBRELLA_QUALIFIERS.contains(tokens[end - 1])) {
             end--;
-            if (end > 1 && GENERIC_UMBRELLA_ARTICLES.contains(tokens[end - 1])) {
+            if (end > 1 && GENERIC_UMBRELLA_DETERMINERS.contains(tokens[end - 1])) {
                 end--;
             }
             if (end > 1 && GENERIC_UMBRELLA_PREPOSITIONS.contains(tokens[end - 1])) {
