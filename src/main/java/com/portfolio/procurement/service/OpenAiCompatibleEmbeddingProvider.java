@@ -1,12 +1,14 @@
 package com.portfolio.procurement.service;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.portfolio.procurement.config.CatalogEmbeddingProperties;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -32,16 +34,22 @@ public class OpenAiCompatibleEmbeddingProvider implements CatalogEmbeddingProvid
     private final CatalogEmbeddingProperties properties;
     private final RestClient restClient;
 
+    @Autowired
     public OpenAiCompatibleEmbeddingProvider(CatalogEmbeddingProperties properties) {
+        this(properties, RestClient.builder().requestFactory(createRequestFactory()));
+    }
+
+    OpenAiCompatibleEmbeddingProvider(
+            CatalogEmbeddingProperties properties, RestClient.Builder restClientBuilder) {
         this.properties = properties;
+        this.restClient = restClientBuilder.baseUrl(properties.baseUrl()).build();
+    }
+
+    private static SimpleClientHttpRequestFactory createRequestFactory() {
         SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
         requestFactory.setConnectTimeout(CONNECT_TIMEOUT);
         requestFactory.setReadTimeout(READ_TIMEOUT);
-        this.restClient =
-                RestClient.builder()
-                        .baseUrl(properties.baseUrl())
-                        .requestFactory(requestFactory)
-                        .build();
+        return requestFactory;
     }
 
     @Override
@@ -55,8 +63,8 @@ public class OpenAiCompatibleEmbeddingProvider implements CatalogEmbeddingProvid
             return Optional.empty();
         }
 
-        EmbeddingRequest payload =
-                new EmbeddingRequest(properties.model(), text, properties.dimensions());
+        Integer dimensions = properties.shouldSendDimensions() ? properties.dimensions() : null;
+        EmbeddingRequest payload = new EmbeddingRequest(properties.model(), text, dimensions);
         EmbeddingResponse response =
                 restClient
                         .post()
@@ -88,7 +96,8 @@ public class OpenAiCompatibleEmbeddingProvider implements CatalogEmbeddingProvid
         return properties.model();
     }
 
-    private record EmbeddingRequest(String model, String input, int dimensions) {}
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private record EmbeddingRequest(String model, String input, Integer dimensions) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     private record EmbeddingResponse(List<EmbeddingData> data) {}

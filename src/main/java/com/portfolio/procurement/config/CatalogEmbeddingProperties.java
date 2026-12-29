@@ -14,7 +14,8 @@ public record CatalogEmbeddingProperties(
         int batchSize,
         String baseUrl,
         String apiKey,
-        String endpointPath) {
+        String endpointPath,
+        Boolean sendDimensions) {
 
     public static final String DEFAULT_MODEL = "text-embedding-3-small";
     public static final int DEFAULT_DIMENSIONS = 1536;
@@ -41,6 +42,13 @@ public record CatalogEmbeddingProperties(
         if (endpointPath == null || endpointPath.isBlank()) {
             endpointPath = DEFAULT_ENDPOINT_PATH;
         }
+        if (sendDimensions == null) {
+            sendDimensions = Boolean.TRUE;
+        }
+    }
+
+    public boolean shouldSendDimensions() {
+        return Boolean.TRUE.equals(sendDimensions);
     }
 
     public static CatalogEmbeddingProperties disabled() {
@@ -51,7 +59,8 @@ public record CatalogEmbeddingProperties(
                 DEFAULT_BATCH_SIZE,
                 DEFAULT_BASE_URL,
                 "",
-                DEFAULT_ENDPOINT_PATH);
+                DEFAULT_ENDPOINT_PATH,
+                Boolean.TRUE);
     }
 
     @Override
@@ -70,6 +79,8 @@ public record CatalogEmbeddingProperties(
                 + (apiKey.isBlank() ? "<empty>" : "<redacted>")
                 + ", endpointPath="
                 + endpointPath
+                + ", sendDimensions="
+                + sendDimensions
                 + "]";
     }
 }

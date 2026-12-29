@@ -8,9 +8,12 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.InitializingBean;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 /**
@@ -19,7 +22,10 @@ import org.springframework.stereotype.Service;
  * zero cost when {@code procurement.embeddings.enabled=false}.
  */
 @Service
-public class CatalogEmbeddingIndexService {
+public class CatalogEmbeddingIndexService implements InitializingBean {
+
+    public static final int SCHEMA_VECTOR_DIMENSIONS =
+            CatalogEmbeddingProperties.DEFAULT_DIMENSIONS;
 
     private static final Logger log = LoggerFactory.getLogger(CatalogEmbeddingIndexService.class);
 
@@ -28,6 +34,7 @@ public class CatalogEmbeddingIndexService {
     private final CatalogItemRepository catalogItemRepository;
     private final JdbcTemplate jdbcTemplate;
     private final Clock clock;
+    private final AtomicLong reindexCursorId = new AtomicLong(0L);
 
     public CatalogEmbeddingIndexService(
             CatalogEmbeddingProperties properties,
@@ -42,8 +49,24 @@ public class CatalogEmbeddingIndexService {
         this.clock = clock;
     }
 
+    @Override
+    public void afterPropertiesSet() {
+        if (properties.enabled() && properties.dimensions() != SCHEMA_VECTOR_DIMENSIONS) {
+            throw new IllegalStateException(
+                    "procurement.embeddings.dimensions ("
+                            + properties.dimensions()
+                            + ") must match catalog_items.embedding vector("
+                            + SCHEMA_VECTOR_DIMENSIONS
+                            + ") schema");
+        }
+    }
+
     public boolean isEnabled() {
         return properties.enabled();
+    }
+
+    public String currentModel() {
+        return embeddingProvider.model();
     }
 
     /**
@@ -82,17 +105,31 @@ public class CatalogEmbeddingIndexService {
 
     /**
      * Idempotently indexes up to {@code batchSize} catalog items that currently have {@code
-     * embedding IS NULL}. Safe to run repeatedly; returns the count of updated rows.
+     * embedding IS NULL}, advancing an in-memory ID cursor so persistently failing rows cannot
+     * starve newer items. Wraps around to {@code 0} once the tail is reached so transient failures
+     * are retried on subsequent cycles.
      */
+    @Scheduled(fixedDelayString = "${procurement.embeddings.reindex-interval:PT1H}")
     public int reindexMissingEmbeddings() {
         if (!properties.enabled()) {
             return 0;
         }
+        long cursor = reindexCursorId.get();
         List<Long> missingIds =
                 jdbcTemplate.queryForList(
-                        "SELECT id FROM catalog_items WHERE embedding IS NULL ORDER BY id ASC LIMIT ?",
+                        "SELECT id FROM catalog_items WHERE embedding IS NULL AND id > ? ORDER BY id ASC LIMIT ?",
                         Long.class,
+                        cursor,
                         properties.batchSize());
+        if (missingIds.isEmpty() && cursor > 0L) {
+            reindexCursorId.set(0L);
+            missingIds =
+                    jdbcTemplate.queryForList(
+                            "SELECT id FROM catalog_items WHERE embedding IS NULL AND id > ? ORDER BY id ASC LIMIT ?",
+                            Long.class,
+                            0L,
+                            properties.batchSize());
+        }
 
         int indexed = 0;
         for (Long id : missingIds) {
@@ -106,6 +143,9 @@ public class CatalogEmbeddingIndexService {
                         id,
                         ex.getMessage());
             }
+        }
+        if (!missingIds.isEmpty()) {
+            reindexCursorId.set(missingIds.getLast());
         }
         if (indexed > 0) {
             log.info(

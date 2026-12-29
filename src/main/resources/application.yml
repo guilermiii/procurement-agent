@@ -57,6 +57,8 @@ procurement:
     model: ${CATALOG_EMBEDDINGS_MODEL:text-embedding-3-small}
     dimensions: ${CATALOG_EMBEDDINGS_DIMENSIONS:1536}
     batch-size: ${CATALOG_EMBEDDINGS_BATCH_SIZE:50}
+    reindex-interval: ${CATALOG_EMBEDDINGS_REINDEX_INTERVAL:PT1H}
+    send-dimensions: ${CATALOG_EMBEDDINGS_SEND_DIMENSIONS:true}
     base-url: ${CATALOG_EMBEDDINGS_BASE_URL:https://api.openai.com}
     api-key: ${CATALOG_EMBEDDINGS_API_KEY:}
     endpoint-path: ${CATALOG_EMBEDDINGS_ENDPOINT_PATH:/v1/embeddings}
