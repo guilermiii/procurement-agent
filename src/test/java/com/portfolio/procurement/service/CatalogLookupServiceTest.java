@@ -30,6 +30,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
+import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 @ExtendWith(MockitoExtension.class)
@@ -461,6 +462,152 @@ class CatalogLookupServiceTest {
 
         List<SupplierLookupResponse> searched = service.listSuppliers("zebra", null);
         assertThat(searched).extracting(SupplierLookupResponse::name).containsExactly("Zebra Tech");
+    }
+
+    @Test
+    void hybridSearchUsesVectorFallbackBelowStrongMatchThresholdWhenLexicalMisses()
+            throws Exception {
+        CatalogItem monitor =
+                withId(
+                        new CatalogItem(
+                                "monitor 27 polegadas",
+                                ItemCategory.HARDWARE,
+                                "hardware_monitor",
+                                BillingCycle.ONE_TIME,
+                                DataClassification.INTERNAL,
+                                true),
+                        1L);
+        CatalogItem notebook =
+                withId(
+                        new CatalogItem(
+                                "notebook",
+                                ItemCategory.HARDWARE,
+                                "hardware_laptop",
+                                BillingCycle.ONE_TIME,
+                                DataClassification.INTERNAL,
+                                true),
+                        2L);
+
+        CatalogVectorSearchService vectorService = Mockito.mock(CatalogVectorSearchService.class);
+        when(vectorService.isEnabled()).thenReturn(true);
+        when(vectorService.searchSimilar("tela grande para edicao", 10))
+                .thenReturn(List.of(new CatalogVectorSearchService.VectorCatalogMatch(1L, 0.92)));
+
+        Clock fixedClock = Clock.fixed(Instant.parse("2026-12-28T12:00:00Z"), ZoneOffset.UTC);
+        CatalogLookupService hybridService =
+                new CatalogLookupService(
+                        catalogItemRepository,
+                        supplierRepository,
+                        quoteRepository,
+                        inventoryRepository,
+                        new PolicyService(),
+                        fixedClock,
+                        vectorService);
+
+        when(catalogItemRepository.findAll()).thenReturn(List.of(monitor, notebook));
+        when(quoteRepository.findAllBySupplierStatus(SupplierStatus.ACTIVE)).thenReturn(List.of());
+        when(inventoryRepository.findAll()).thenReturn(List.of());
+
+        List<CatalogLookupService.ScoredCatalogMatch> results =
+                hybridService.searchCatalogScored("tela grande para edicao", 5);
+
+        assertThat(results).hasSize(1);
+        assertThat(results.getFirst().item().itemName()).isEqualTo("monitor 27 polegadas");
+        assertThat(results.getFirst().score())
+                .isBetween(1, CatalogLookupService.SCORE_PARTIAL_ITEM_NAME - 1);
+    }
+
+    @Test
+    void hybridSearchReranksLexicalTiesWithoutOverridingExactMatches() throws Exception {
+        CatalogItem alpha =
+                withId(
+                        new CatalogItem(
+                                "adaptador alpha",
+                                ItemCategory.PERIPHERAL,
+                                "peripheral_adapter_a",
+                                BillingCycle.ONE_TIME,
+                                DataClassification.INTERNAL,
+                                true),
+                        1L);
+        CatalogItem beta =
+                withId(
+                        new CatalogItem(
+                                "adaptador beta",
+                                ItemCategory.PERIPHERAL,
+                                "peripheral_adapter_b",
+                                BillingCycle.ONE_TIME,
+                                DataClassification.INTERNAL,
+                                true),
+                        2L);
+        CatalogItem exact =
+                withId(
+                        new CatalogItem(
+                                "adaptador",
+                                ItemCategory.PERIPHERAL,
+                                "peripheral_generic",
+                                BillingCycle.ONE_TIME,
+                                DataClassification.INTERNAL,
+                                true),
+                        3L);
+
+        CatalogVectorSearchService vectorService = Mockito.mock(CatalogVectorSearchService.class);
+        when(vectorService.isEnabled()).thenReturn(true);
+        when(vectorService.searchSimilar("adaptador", 10))
+                .thenReturn(
+                        List.of(
+                                new CatalogVectorSearchService.VectorCatalogMatch(2L, 0.95),
+                                new CatalogVectorSearchService.VectorCatalogMatch(1L, 0.40),
+                                new CatalogVectorSearchService.VectorCatalogMatch(3L, 0.35)));
+
+        Clock fixedClock = Clock.fixed(Instant.parse("2026-12-28T12:00:00Z"), ZoneOffset.UTC);
+        CatalogLookupService hybridService =
+                new CatalogLookupService(
+                        catalogItemRepository,
+                        supplierRepository,
+                        quoteRepository,
+                        inventoryRepository,
+                        new PolicyService(),
+                        fixedClock,
+                        vectorService);
+
+        when(catalogItemRepository.findAll()).thenReturn(List.of(alpha, beta, exact));
+        when(quoteRepository.findAllBySupplierStatus(SupplierStatus.ACTIVE)).thenReturn(List.of());
+        when(inventoryRepository.findAll()).thenReturn(List.of());
+
+        List<CatalogLookupService.ScoredCatalogMatch> results =
+                hybridService.searchCatalogScored("adaptador", 5);
+
+        assertThat(results)
+                .extracting(m -> m.item().itemName())
+                .containsExactly("adaptador", "adaptador beta", "adaptador alpha");
+        assertThat(results.get(0).score()).isEqualTo(CatalogLookupService.SCORE_EXACT_ITEM_NAME);
+        assertThat(results.get(1).score()).isGreaterThan(results.get(2).score());
+        assertThat(results.get(1).score())
+                .isLessThan(CatalogLookupService.SCORE_EXACT_CAPABILITY_KEY);
+    }
+
+    @Test
+    void combineHybridScoreRespectsTierCeilingsAndHandlesNonFiniteValues() {
+        assertThat(
+                        CatalogLookupService.combineHybridScore(
+                                CatalogLookupService.SCORE_PARTIAL_CAPABILITY_KEY, 1.0))
+                .isEqualTo(CatalogLookupService.SCORE_ALL_TOKENS_ITEM_NAME - 1);
+        assertThat(
+                        CatalogLookupService.combineHybridScore(
+                                CatalogLookupService.SCORE_ALL_TOKENS_ITEM_NAME, 1.0))
+                .isEqualTo(CatalogLookupService.SCORE_EXACT_CAPABILITY_KEY - 1);
+        assertThat(
+                        CatalogLookupService.combineHybridScore(
+                                CatalogLookupService.SCORE_EXACT_CAPABILITY_KEY, 1.0))
+                .isEqualTo(CatalogLookupService.SCORE_EXACT_CAPABILITY_KEY);
+        assertThat(CatalogLookupService.combineHybridScore(0, Double.NaN)).isZero();
+        assertThat(CatalogLookupService.combineHybridScore(0, Double.POSITIVE_INFINITY)).isZero();
+        assertThat(
+                        CatalogLookupService.combineHybridScore(
+                                CatalogLookupService.SCORE_PARTIAL_ITEM_NAME, Double.NaN))
+                .isEqualTo(CatalogLookupService.SCORE_PARTIAL_ITEM_NAME);
+        assertThat(CatalogLookupService.combineHybridScore(0, 2.5))
+                .isEqualTo(CatalogLookupService.MAX_VECTOR_ONLY_SCORE);
     }
 
     private static <T> T withId(T entity, Long id) throws Exception {

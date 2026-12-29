@@ -94,3 +94,19 @@ Como preparação incremental e de **custo zero no CI** para a evolução semân
    - Quando `true`, `OpenAiCompatibleEmbeddingProvider` (ou stub/mock em testes de integração) vetoriza o texto canônico do item via `afterCommit` em `MasterDataAdminService.createCatalogItem(...)` e em lote idempotente via `CatalogEmbeddingIndexService.reindexMissingEmbeddings()`.
    - Falhas de vetorização são tratadas de forma resiliente (log `WARN` sem interromper o cadastro do item), mantendo `embedding = NULL` para reprocessamento futuro.
 5. **Fora desta etapa:** busca híbrida lexical+vetorial e suite de evals semânticos permanecem no escopo de `PROCU-42` (`RF-10B`).
+
+---
+
+## 8. Atualização V3 (`PROCU-42` / `RF-10B`) — Ranking Híbrido Lexical+Vetorial e Eval Semântico
+
+Concluindo a trilha `RF-10`, o `PROCU-42` integra a busca vetorial `pgvector` ao `CatalogLookupService.searchCatalogScored(...)` com degradação graciosa e sem comprometer invariantes determinísticas:
+
+1. **`CatalogVectorSearchService`:** consulta similaridade de cosseno (`1 - (embedding <=> ?::vector)`) apenas quando `procurement.embeddings.enabled=true`, aplicando limiar mínimo `DEFAULT_MIN_SIMILARITY = 0.35`. Qualquer falha de provider, vetor inválido ou erro de banco faz fallback automático para lista vazia (busca lexical V1).
+2. **Fórmula determinística de combinação (`combineHybridScore`):**
+   - Matches exatos lexicais (`>= 85`, `SCORE_EXACT_CAPABILITY_KEY` / `SCORE_EXACT_ITEM_NAME`): preservados intactos (nunca rebaixados por vetor).
+   - Matches lexicais parciais (`1..69`): recebem bônus de reranking `round(similarity * 15)`, limitado a `69` (`SCORE_ALL_TOKENS_ITEM_NAME - 1`), garantindo que um match parcial nunca cruze o limiar de auto-seleção (`70`).
+   - Matches lexicais fortes não-exatos (`70..84`): recebem bônus de reranking limitado a `84` (`SCORE_EXACT_CAPABILITY_KEY - 1`).
+   - Entradas não finitas (`NaN`/`Infinity`) ou `<= 0.0` retornam `lexicalScore` sem alteração.
+   - Matches puramente vetoriais (`lexicalScore == 0`): recebem score entre `1` e `49` (`MAX_VECTOR_ONLY_SCORE`), **estritamente abaixo** de `SCORE_ALL_TOKENS_ITEM_NAME = 70`. Assim, `ProcurementTools.checkInternalInventoryAndCatalog` e `listQuotesForItem` nunca auto-selecionam cotação/compra a partir de match conceitual sem confirmação explícita do usuário.
+3. **Fronteira financeira intacta:** `OrderService` permanece utilizando lookup exato (`findByNormalizedItemName`), e `GET /api/catalog` sem query continua retornando todos os itens em ordem alfabética.
+4. **Eval semântico de custo zero no CI:** `src/test/resources/evals/semantic-catalog-dataset.json` + `SemanticCatalogEvalTest` comparam `Recall@3` do baseline lexical V1 vs ranking híbrido V3 usando vetores determinísticos locais (zero custo de API externa), comprovando ganho semântico sem regressão lexical.

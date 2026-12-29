@@ -28,6 +28,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -41,6 +42,8 @@ public class CatalogLookupService {
     public static final int SCORE_ALL_TOKENS_ITEM_NAME = 70;
     public static final int SCORE_PARTIAL_CAPABILITY_KEY = 60;
     public static final int SCORE_PARTIAL_ITEM_NAME = 50;
+    public static final int MAX_VECTOR_ONLY_SCORE = SCORE_PARTIAL_ITEM_NAME - 1;
+    public static final int MAX_VECTOR_RERANK_BONUS = 15;
 
     private static final Pattern COMBINING_MARKS = Pattern.compile("\\p{M}+");
     private static final Pattern SEPARATORS = Pattern.compile("[-_/]+");
@@ -150,6 +153,7 @@ public class CatalogLookupService {
     private final InternalInventoryRepository inventoryRepository;
     private final PolicyService policyService;
     private final Clock clock;
+    private final CatalogVectorSearchService vectorSearchService;
 
     public CatalogLookupService(
             CatalogItemRepository catalogItemRepository,
@@ -158,12 +162,35 @@ public class CatalogLookupService {
             InternalInventoryRepository inventoryRepository,
             PolicyService policyService,
             Clock clock) {
+        this(
+                catalogItemRepository,
+                supplierRepository,
+                quoteRepository,
+                inventoryRepository,
+                policyService,
+                clock,
+                CatalogVectorSearchService.disabled());
+    }
+
+    @Autowired
+    public CatalogLookupService(
+            CatalogItemRepository catalogItemRepository,
+            SupplierRepository supplierRepository,
+            QuoteRepository quoteRepository,
+            InternalInventoryRepository inventoryRepository,
+            PolicyService policyService,
+            Clock clock,
+            CatalogVectorSearchService vectorSearchService) {
         this.catalogItemRepository = catalogItemRepository;
         this.supplierRepository = supplierRepository;
         this.quoteRepository = quoteRepository;
         this.inventoryRepository = inventoryRepository;
         this.policyService = policyService;
         this.clock = clock;
+        this.vectorSearchService =
+                vectorSearchService != null
+                        ? vectorSearchService
+                        : CatalogVectorSearchService.disabled();
     }
 
     @Transactional(readOnly = true)
@@ -224,16 +251,22 @@ public class CatalogLookupService {
         String searchNormalized = normalizeSearchTerm(rawQuery);
         List<String> queryTokens = tokenize(searchNormalized);
 
+        Map<Long, Double> vectorSimilarityByItemId = resolveVectorSimilarities(rawQuery);
+
         return allItems.stream()
                 .map(
-                        item ->
-                                new ScoredEntity(
-                                        item,
-                                        scoreCatalogItem(
-                                                item,
-                                                rawNormalized,
-                                                searchNormalized,
-                                                queryTokens)))
+                        item -> {
+                            int lexicalScore =
+                                    scoreCatalogItem(
+                                            item, rawNormalized, searchNormalized, queryTokens);
+                            double vectorSimilarity =
+                                    item.getId() != null
+                                            ? vectorSimilarityByItemId.getOrDefault(
+                                                    item.getId(), 0.0)
+                                            : 0.0;
+                            int hybridScore = combineHybridScore(lexicalScore, vectorSimilarity);
+                            return new ScoredEntity(item, hybridScore);
+                        })
                 .filter(entry -> entry.score() > 0)
                 .sorted(
                         Comparator.comparingInt(ScoredEntity::score)
@@ -246,6 +279,43 @@ public class CatalogLookupService {
                                         toCatalogResponse(entry.entity(), enrichment),
                                         entry.score()))
                 .toList();
+    }
+
+    private Map<Long, Double> resolveVectorSimilarities(String rawQuery) {
+        if (!vectorSearchService.isEnabled()) {
+            return Map.of();
+        }
+        List<CatalogVectorSearchService.VectorCatalogMatch> matches =
+                vectorSearchService.searchSimilar(rawQuery, MAX_SEARCH_LIMIT);
+        if (matches.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, Double> byId = new HashMap<>();
+        for (CatalogVectorSearchService.VectorCatalogMatch match : matches) {
+            if (match.catalogItemId() != null && match.similarity() > 0.0) {
+                byId.merge(match.catalogItemId(), match.similarity(), Math::max);
+            }
+        }
+        return byId;
+    }
+
+    static int combineHybridScore(int lexicalScore, double vectorSimilarity) {
+        if (!Double.isFinite(vectorSimilarity) || vectorSimilarity <= 0.0) {
+            return lexicalScore;
+        }
+        double clamped = Math.min(1.0, vectorSimilarity);
+        if (lexicalScore >= SCORE_EXACT_CAPABILITY_KEY) {
+            return lexicalScore;
+        }
+        if (lexicalScore > 0) {
+            int bonus = (int) Math.round(clamped * MAX_VECTOR_RERANK_BONUS);
+            int ceiling =
+                    lexicalScore < SCORE_ALL_TOKENS_ITEM_NAME
+                            ? SCORE_ALL_TOKENS_ITEM_NAME - 1
+                            : SCORE_EXACT_CAPABILITY_KEY - 1;
+            return Math.min(ceiling, lexicalScore + bonus);
+        }
+        return Math.max(1, Math.min(MAX_VECTOR_ONLY_SCORE, (int) Math.round(clamped * 49.0)));
     }
 
     @Transactional(readOnly = true)

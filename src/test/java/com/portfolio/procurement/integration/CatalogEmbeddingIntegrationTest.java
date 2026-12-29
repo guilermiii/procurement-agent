@@ -7,6 +7,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.portfolio.procurement.config.CatalogEmbeddingProperties;
 import com.portfolio.procurement.service.CatalogEmbeddingIndexService;
 import com.portfolio.procurement.service.CatalogEmbeddingProvider;
+import com.portfolio.procurement.service.CatalogLookupService;
 import com.portfolio.procurement.service.NoOpCatalogEmbeddingProvider;
 import java.util.List;
 import java.util.Optional;
@@ -104,6 +105,7 @@ class CatalogEmbeddingIntegrationTest {
         @Autowired private MockMvc mockMvc;
         @Autowired private JdbcTemplate jdbcTemplate;
         @Autowired private CatalogEmbeddingIndexService embeddingIndexService;
+        @Autowired private CatalogLookupService catalogLookupService;
 
         @TestConfiguration
         static class StubEmbeddingConfig {
@@ -114,9 +116,18 @@ class CatalogEmbeddingIntegrationTest {
                     @Override
                     public Optional<float[]> embed(String text) {
                         float[] vector = new float[CatalogEmbeddingProperties.DEFAULT_DIMENSIONS];
-                        vector[0] = 0.25f;
-                        vector[1] = 0.5f;
-                        vector[2] = 0.75f;
+                        String lower = text == null ? "" : text.toLowerCase();
+                        if (lower.contains("panoramica") || lower.contains("ultrawide")) {
+                            vector[0] = 0.95f;
+                            vector[1] = 0.15f;
+                        } else if (lower.contains("webcam") || lower.contains("camera")) {
+                            vector[2] = 0.95f;
+                            vector[3] = 0.10f;
+                        } else {
+                            vector[0] = 0.25f;
+                            vector[1] = 0.5f;
+                            vector[2] = 0.75f;
+                        }
                         return Optional.of(vector);
                     }
 
@@ -185,6 +196,60 @@ class CatalogEmbeddingIntegrationTest {
             assertThat(remainingNull).isZero();
 
             assertThat(embeddingIndexService.reindexMissingEmbeddings()).isZero();
+        }
+
+        @Test
+        void hybridSearchFindsConceptualMatchViaPgVectorBelowStrongMatchThreshold()
+                throws Exception {
+            String monitorName = "Monitor UltraWide Test " + UUID.randomUUID();
+            String webcamName = "Webcam Studio Test " + UUID.randomUUID();
+            String token = TestJwtHelper.token("admin-pgvec-hybrid", "TI", List.of("ADMIN"));
+
+            mockMvc.perform(
+                            post("/api/catalog")
+                                    .header("Authorization", "Bearer " + token)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(
+                                            """
+                                            {
+                                              "itemName": "%s",
+                                              "category": "HARDWARE",
+                                              "capabilityKey": "hardware_monitor",
+                                              "billingCycle": "ONE_TIME",
+                                              "dataClassification": "INTERNAL",
+                                              "sanctioned": true
+                                            }
+                                            """
+                                                    .formatted(monitorName)))
+                    .andExpect(status().isCreated());
+
+            mockMvc.perform(
+                            post("/api/catalog")
+                                    .header("Authorization", "Bearer " + token)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(
+                                            """
+                                            {
+                                              "itemName": "%s",
+                                              "category": "PERIPHERAL",
+                                              "capabilityKey": "peripheral_webcam",
+                                              "billingCycle": "ONE_TIME",
+                                              "dataClassification": "INTERNAL",
+                                              "sanctioned": true
+                                            }
+                                            """
+                                                    .formatted(webcamName)))
+                    .andExpect(status().isCreated());
+
+            List<CatalogLookupService.ScoredCatalogMatch> matches =
+                    catalogLookupService.searchCatalogScored(
+                            "tela panoramica para edicao de video", 5);
+
+            assertThat(matches).isNotEmpty();
+            assertThat(matches.getFirst().item().itemName()).isEqualTo(monitorName);
+            assertThat(matches.getFirst().score())
+                    .isBetween(1, CatalogLookupService.SCORE_PARTIAL_ITEM_NAME - 1);
+            assertThat(matches).extracting(m -> m.item().itemName()).doesNotContain(webcamName);
         }
     }
 }
