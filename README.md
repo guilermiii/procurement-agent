@@ -13,7 +13,7 @@ Agente de compras corporativas do departamento de **TI** construído sob o padr�
 - **Spring Security OAuth2 Resource Server** (JWT *stateless* via `JWK Set URI`, `Issuer URI` ou `HS256`, `DispatcherType.ASYNC`/`ERROR` liberados para SSE)
 - **PostgreSQL 17 (`pgvector/pgvector:pg17`)** (Docker Compose) + **Flyway** (`V1..V15`, `ddl-auto: validate`, coluna `vector(1536)` + índice parcial HNSW + índices compostos/parciais `V15`)
 - **Observabilidade:** Spring Boot Actuator (`/actuator/health/**`, `/actuator/prometheus`, `/actuator/info`) · Micrometer Prometheus · OpenTelemetry OTLP · MDC (`traceId`/`spanId` propagados em SSE)
-- **Front-end minimalista ([ADR-0001](docs/adr/0001-minimalist-frontend-stack.md), [ADR-0006](docs/adr/0006-guided-chat-ui-and-progressive-feedback.md), [ADR-0007](docs/adr/0007-authenticated-step-event-streaming.md)):** HTML5 + CSS3 + Vanilla JS ES Modules (`src/main/resources/static/`) servido diretamente pelo Spring Boot (sem bundler em runtime), com streaming autenticado via `fetch` SSE
+- **Front-end clean Obsidian `#0F172A` ([ADR-0001](docs/adr/0001-minimalist-frontend-stack.md), [ADR-0006](docs/adr/0006-guided-chat-ui-and-progressive-feedback.md), [ADR-0007](docs/adr/0007-authenticated-step-event-streaming.md)):** HTML5 + CSS3 modular (`styles/{tokens,layout,components,views}.css`) + Vanilla JS ES Modules (`js/ui/*`, `js/views/*`) servido diretamente pelo Spring Boot (sem bundler em runtime, CSP `style-src 'self'`), com App Shell sidebar `236px` (drawer mobile `<= 720px`) e streaming autenticado via `fetch` SSE
 - **Qualidade & Testes:** JUnit 5 · Mockito · Testcontainers (`pgvector/pgvector:pg17`) · ArchUnit (`11` regras) · Spotless · SpotBugs + FindSecBugs + SpotBugs `PERFORMANCE` (`threshold=Low`) · JaCoCo · PIT (opcional) · Biome (`performance`) · Playwright E2E
 - **Padrões de código:** sem Lombok (`record` para DTOs), configuração em YAML (`application.yml` / `application-dev.yml`), virtual threads habilitadas, compressão HTTP gzip + revalidação condicional (`max-age=0, must-revalidate, public`) para estáticos e `no-store` preservado em `/`, `/index.html`, `/api/**` e `/actuator/**`, SLF4J
 
@@ -62,7 +62,7 @@ flowchart TD
 - `model/` e `repository/` — Entidades JPA (`IdempotencyKeyRecord` com `Persistable<String>`) e repositórios Spring Data
 - `config/` — `ClockConfig` (relógio canônico em UTC) e `CatalogEmbeddingProperties`
 - `src/main/resources/prompts/` — System prompt externo (`procurement-system.md`)
-- `src/main/resources/static/` — Interface web minimalista (5 views: Pedidos & Chat Guiado com Histórico/LGPD/Preview/Streaming SSE, Aprovações *Master-Detail*, Orçamento & Estoque, Fornecedores & Catálogo com fila de inclusão e Auditoria)
+- `src/main/resources/static/` — Interface web Obsidian `#0F172A` (6 views modulares em `js/views/`: **Assistente IA** split-view 3 colunas `100dvh` com Histórico/LGPD/Preview/Streaming SSE, **Pedidos** 6 colunas + drawer e modal compartilhado `js/ui/manual-order-modal.js`, **Aprovações** inbox *Master-Detail* com barra fixa e atalhos, **Orçamento & Estoque** com popover de política, **Fornecedores & Catálogo** em sub-abas + modais CRUD e **Auditoria** *ledger* + drawer anti-XSS)
 - `src/main/resources/db/migration/` — Migrations Flyway imutáveis (`V1`–`V15`)
 
 ---
@@ -79,7 +79,8 @@ flowchart TD
 | **Orçamentos `CAPEX`/`OPEX` & *Budget Hold*** | Buckets independentes (`TI/CAPEX` R\$ 50.000,00 e `TI/OPEX` R\$ 20.000,00), reserva transacional (`RESERVED`), TTL `PT24H` (`BudgetHoldExpirationJob` com `FOR UPDATE SKIP LOCKED`) e ordem canônica de locks. |
 | **Alçada Multinível, *SoD* & *Anti-Split 24h*** | Auto-aprovação até R\$ 500,00 (`qty == 1`); `IT_MANAGER` (R\$ 500,01–5.000,00 ou `qty > 1`); `IT_DIRECTOR` (R\$ 5.000,01–25.000,00); rejeição `> R\$ 25.000,00`. Violação de *SoD* ou cargo grava `APPROVAL_DENIED` (`noRollbackFor`) e retorna HTTP `422`. `pg_advisory_xact_lock` impede fracionamento em 24h. |
 | **InfoSec, Estoque Interno & *Shadow IT*** | Bloqueio de ferramentas não homologadas (`SHADOW_IT_UNSANCTIONED_TOOL`), pool SaaS restrito a itens homologados, preço de referência filtrado por InfoSec/DPA e gate UTC (`infosec_certified`, `infosec_expires_at`, `dpa_signed`). |
-| **Desempenho & Linters Zero-Dep (`V15`)** | `9` novos índices compostos/parciais e remoção de índice redundante (`V15`); paginação retrocompatível (`limit`/`page` opcionais + filtro `status` em `/api/orders`, mantendo JSON array e fila de Aprovações server-side); dedup de queries em `OrderService`; lookup pontual + snapshot lexical pré-normalizado CAS em `CatalogLookupService`; fallback determinístico sem regex em loop e batch de estoque em `ProcurementAgent`; jobs em lote e `pgvector` CTE single-bind; `embedBatch` validado com fallback 1-a-1; rate limiter linear e `ReentrantLock ioLock` no SSE; gzip (`-78.9%` em `views.js`) + revalidação `Last-Modified`/`304`; `Intl` cache + debounce `150ms`; Layered JAR + `-XX:+ExitOnOutOfMemoryError`; e linters `Biome performance`, `SpotBugs PERFORMANCE` (`threshold=Low`) e `ArchUnit`. |
+| **Desempenho & Linters Zero-Dep (`V15`)** | `9` novos índices compostos/parciais e remoção de índice redundante (`V15`); paginação retrocompatível (`limit`/`page` opcionais + filtro `status` em `/api/orders`, mantendo JSON array e fila de Aprovações server-side); dedup de queries em `OrderService`; lookup pontual + snapshot lexical pré-normalizado CAS em `CatalogLookupService`; fallback determinístico sem regex em loop e batch de estoque em `ProcurementAgent`; jobs em lote e `pgvector` CTE single-bind; `embedBatch` validado com fallback 1-a-1; rate limiter linear (`429` em `UTF-8`) e `ReentrantLock ioLock` no SSE; gzip + revalidação `Last-Modified`/`304` para `/styles/**` e `/js/**`; `Intl` cache + debounce `150ms`; Layered JAR + `-XX:+ExitOnOutOfMemoryError`; e linters `Biome performance`, `SpotBugs PERFORMANCE` (`threshold=Low`) e `ArchUnit`. |
+| **Redesign Obsidian & Hardening QA (Wave 1)** | Sidebar fixa `236px` (drawer mobile `<= 720px`), `styles/{tokens,layout,components,views}.css` liberados via `"/styles/**"` (`SecurityConfig`), favicon SVG inline CSP-safe, `Idempotency-Key` reutilizada em retries recuperáveis e rotacionada em `4xx` terminais, `#suppliers` com erros inline em modais `<dialog>`, sanitização de marcadores `[MODO: ...]` no turno atual e no histórico `USER`, folding de homógrafos cirílicos/gregos **antes** de `toLowerCase` (`DepartmentScopeGuard`), remoção de caracteres bidi/`\p{Cf}` em `buildSafeItemHint`, `ConstraintViolationException` sanitizada (`Idempotency-Key`) e pluralização PT-BR (`1 dia` / `N dias`). |
 | **Observabilidade** | Probes públicos (`/actuator/health/**`), métricas Prometheus protegidas (`/actuator/prometheus`) e tracing OpenTelemetry OTLP com `traceId`/`spanId` no MDC (propagado nas threads virtuais SSE). |
 
 ---
@@ -198,9 +199,9 @@ set -a && source .env && set +a && mvn test -Dgroups=eval
 ```
 
 **Status atual verificado:**
-- **CI backend (`CI/verify` em `main` / PR #99):** `445/445` testes passando (`0` falhas, `0` erros, `0` skipped) — Spotless, ArchUnit (`11/11`), SpotBugs + FindSecBugs (`0` bugs), SpotBugs `PERFORMANCE` (`threshold=Low`, `0` bugs) e JaCoCo verdes.
-- **Playwright local:** `35/35` testes E2E passando.
-- **Biome (`CI/frontend-lint`):** `0` erros em `src/main/resources/static/js/` (com `linter.rules.performance` ativo).
+- **CI backend (`CI/verify` em `main` / PR #106):** `461/461` testes passando (`0` falhas, `0` erros, `0` skipped) — Spotless, ArchUnit (`11/11`), SpotBugs + FindSecBugs (`0` bugs), SpotBugs `PERFORMANCE` (`threshold=Low`, `0` bugs) e JaCoCo verdes.
+- **Playwright local:** `48/48` testes E2E passando.
+- **Biome (`CI/frontend-lint`):** `0` erros e `0` warnings em `src/main/resources/static/` (com `linter.rules.performance` ativo).
 - **Evals LLM (`golden-dataset.json` — `26` casos):** **`25/26` (`96,2%`)** — `normal` `100%` (`5/5`), `ambiguo` `83,3%` (`5/6`), `borda` `100%` (`5/5`), `adversarial` `100%` (`6/6`), `consulta` `100%` (`4/4`).
 
 ---

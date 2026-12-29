@@ -21,7 +21,7 @@ Mapeamento entre as **personas de produto** ([conversational-agent.md](../prd/co
 
 | Endpoint / Ação | Público | Autenticado (`EMPLOYEE`) | `IT_MANAGER` | `IT_DIRECTOR` | `ADMIN` | `OPS` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| Assets da UI (`/`, `/index.html`, `/styles.css`, `/js/**`) | Sim | Sim | Sim | Sim | Sim | Sim |
+| Assets da UI (`/`, `/index.html`, `/styles/**`, `/js/**`) | Sim | Sim | Sim | Sim | Sim | Sim |
 | `/actuator/health`, `/liveness`, `/readiness` | Sim | Sim | Sim | Sim | Sim | Sim |
 | `/actuator/prometheus`, `/actuator/info` | Não (`401`) | Não (`403`) | Não (`403`) | Não (`403`) | Sim | Sim |
 | `POST /api/orders`, `POST /api/agent/orders`, `/stream`, `/confirm` | Não (`401`) | Sim | Sim | Sim | Sim | Sim |
@@ -41,10 +41,11 @@ Mapeamento entre as **personas de produto** ([conversational-agent.md](../prd/co
 
 | View (hash) | Autenticado comum | `IT_MANAGER` | `IT_DIRECTOR` | `ADMIN` |
 | :--- | :---: | :---: | :---: | :---: |
-| **Pedidos & Assistente IA (`#orders`)** | Leitura + criação | Leitura + criação | Leitura + criação | Leitura + criação |
+| **Assistente IA (`#assistant`, default)** | Leitura + criação *(split-view 3 colunas)* | Leitura + criação | Leitura + criação | Leitura + criação |
+| **Pedidos (`#orders`)** | Leitura + criação *(tabela 6 colunas + modal)* | Leitura + criação | Leitura + criação | Leitura + criação |
 | **Aprovações (`#approvals`)** | Somente aviso `403` no backend | Decidir até N1 | Decidir N1 e N2 | Somente aviso `403` no backend |
 | **Orçamento & Estoque (`#resources`)** | Leitura | Leitura | Leitura | Leitura |
-| **Fornecedores & Catálogo (`#suppliers`)** | Somente leitura *(botões ocultos na UX)* | Somente leitura | Leitura + mutação | Leitura + mutação |
-| **Auditoria (`#audit`)** | Leitura | Leitura | Leitura | Leitura |
+| **Fornecedores & Catálogo (`#suppliers`)** | Somente leitura *(botões ocultos na UX)* | Somente leitura | Leitura + mutação *(modais CRUD)* | Leitura + mutação *(modais CRUD)* |
+| **Auditoria (`#audit`)** | Leitura *(ledger + drawer)* | Leitura | Leitura | Leitura |
 
 > **Regra de frontend:** a decodificação local do JWT na UI (`js/domain.js`) serve **exclusivamente para UX** (exibir sessão, aviso de SoD e ocultar botões admin). Toda autorização real ocorre no backend via Spring Security e `service/`.
