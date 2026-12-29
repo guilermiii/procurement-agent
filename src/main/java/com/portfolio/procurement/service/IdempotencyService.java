@@ -1,5 +1,6 @@
 package com.portfolio.procurement.service;
 
+import com.portfolio.procurement.dto.AgentOrderConfirmRequest;
 import com.portfolio.procurement.dto.CreateOrderRequest;
 import com.portfolio.procurement.model.IdempotencyKeyRecord;
 import com.portfolio.procurement.repository.IdempotencyKeyRepository;
@@ -76,6 +77,15 @@ public class IdempotencyService {
 
     public String computeAgentHash(
             String requester, String department, String message, UUID conversationId) {
+        return computeAgentHash(requester, department, message, conversationId, false);
+    }
+
+    public String computeAgentHash(
+            String requester,
+            String department,
+            String message,
+            UUID conversationId,
+            boolean requireConfirmationPreview) {
         String normalizedDept =
                 department != null && !department.isBlank()
                         ? department.trim().toUpperCase()
@@ -99,6 +109,31 @@ public class IdempotencyService {
                             conversationId.toString(),
                             message.trim());
         }
+        if (requireConfirmationPreview) {
+            canonical = canonical + "|PREVIEW";
+        }
+        return sha256(canonical);
+    }
+
+    public String computeAgentConfirmHash(
+            String requester, String department, AgentOrderConfirmRequest request) {
+        String normalizedDept =
+                department != null && !department.isBlank()
+                        ? department.trim().toUpperCase()
+                        : PolicyService.ALLOWED_DEPARTMENT;
+        String canonical =
+                String.join(
+                        "|",
+                        "AGENT_CONFIRM",
+                        requester.trim().toLowerCase(),
+                        normalizedDept,
+                        Objects.toString(request.conversationId(), "NEW"),
+                        request.itemName().trim().toLowerCase(),
+                        String.valueOf(request.quantity()),
+                        Objects.toString(request.supplierId(), "AUTO"),
+                        Objects.toString(request.maxDeliveryDays(), "NONE"),
+                        request.expectedUnitPrice().stripTrailingZeros().toPlainString(),
+                        request.expectedTotalAmount().stripTrailingZeros().toPlainString());
         return sha256(canonical);
     }
 

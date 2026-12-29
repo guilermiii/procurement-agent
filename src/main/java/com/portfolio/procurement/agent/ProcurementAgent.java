@@ -4,9 +4,11 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.portfolio.procurement.agent.tools.ProcurementTools;
 import com.portfolio.procurement.agent.tools.TurnContextCollector;
+import com.portfolio.procurement.dto.AgentOrderConfirmRequest;
 import com.portfolio.procurement.dto.AgentOrderResponse;
 import com.portfolio.procurement.dto.CatalogLookupResponse;
 import com.portfolio.procurement.dto.CreateOrderRequest;
+import com.portfolio.procurement.dto.OrderConfirmationPreview;
 import com.portfolio.procurement.dto.QuickReplyOption;
 import com.portfolio.procurement.model.AgentMessage;
 import com.portfolio.procurement.model.AgentMessageRole;
@@ -60,6 +62,7 @@ public final class ProcurementAgent {
     private static final String SYSTEM_PROMPT_PATH = "prompts/procurement-system.md";
     private static final String READ_ONLY_QUERY_RULE = "READ_ONLY_QUERY";
     private static final String DEPARTMENT_NOT_ALLOWED_RULE = "DEPARTMENT_NOT_ALLOWED";
+    private static final String CONFIRMATION_REQUIRED_RULE = "CONFIRMATION_REQUIRED";
     private static final int MAX_ITEM_HINT_LENGTH = 120;
     private static final Pattern EXPLICIT_QUANTITY_PATTERN =
             Pattern.compile(
@@ -260,14 +263,28 @@ public final class ProcurementAgent {
             String department,
             String message,
             UUID conversationId) {
+        return handleRequest(idempotencyKey, requester, department, message, conversationId, false);
+    }
+
+    public AgentOrderResponse handleRequest(
+            String idempotencyKey,
+            String requester,
+            String department,
+            String message,
+            UUID conversationId,
+            boolean requireConfirmationPreview) {
         String effectiveDepartment =
                 department != null && !department.isBlank() ? department.trim() : "TI";
         String requestHash =
-                conversationId == null
+                conversationId == null && !requireConfirmationPreview
                         ? idempotencyService.computeAgentHash(
                                 requester, effectiveDepartment, message)
                         : idempotencyService.computeAgentHash(
-                                requester, effectiveDepartment, message, conversationId);
+                                requester,
+                                effectiveDepartment,
+                                message,
+                                conversationId,
+                                requireConfirmationPreview);
 
         // Idempotencia na entrada (fora de @Transactional): evita gasto duplicado de tokens
         Optional<IdempotencyKeyRecord> existing =
@@ -306,7 +323,123 @@ public final class ProcurementAgent {
                     requestHash,
                     intentMode,
                     conversationId,
-                    history);
+                    history,
+                    requireConfirmationPreview);
+        } finally {
+            if (lockAcquired) {
+                conversationService.releaseTurnLock(conversationId, idempotencyKey);
+            }
+        }
+    }
+
+    public AgentOrderResponse confirmOrder(
+            String idempotencyKey,
+            String requester,
+            String department,
+            AgentOrderConfirmRequest request) {
+        String effectiveDepartment =
+                department != null && !department.isBlank() ? department.trim() : "TI";
+        String requestHash =
+                idempotencyService.computeAgentConfirmHash(requester, effectiveDepartment, request);
+
+        Optional<IdempotencyKeyRecord> existing =
+                idempotencyService.findAndValidate(idempotencyKey, requestHash);
+        if (existing.isPresent()) {
+            return replayExistingResponse(idempotencyKey, existing.get());
+        }
+
+        UUID conversationId = request.conversationId();
+        boolean lockAcquired = false;
+        if (conversationId != null && conversationService != null) {
+            lockAcquired = conversationService.tryAcquireTurnLock(conversationId, idempotencyKey);
+        }
+        try {
+            if (conversationId != null && conversationService != null) {
+                conversationService.loadRecentHistory(conversationId, requester);
+            }
+            String trimmedRequester = requester.trim();
+            CreateOrderRequest createReq =
+                    new CreateOrderRequest(
+                            trimmedRequester,
+                            effectiveDepartment,
+                            request.itemName().trim(),
+                            request.quantity(),
+                            request.supplierId(),
+                            request.maxDeliveryDays(),
+                            request.justification(),
+                            0,
+                            0,
+                            BigDecimal.ZERO,
+                            request.beneficiaryTeam());
+
+            OrderService.ExpectedPreview expectedPreview =
+                    new OrderService.ExpectedPreview(
+                            request.expectedUnitPrice(),
+                            request.expectedTotalAmount(),
+                            request.supplierId());
+            PurchaseOrder po =
+                    orderService
+                            .confirmOrderForAgent(
+                                    idempotencyKey, createReq, requestHash, expectedPreview)
+                            .order();
+            String resolvedBeneficiary =
+                    po.getBeneficiaryTeam() != null
+                            ? po.getBeneficiaryTeam()
+                            : request.beneficiaryTeam();
+            String summaryMessage =
+                    po.getRejectionReason() != null
+                            ? po.getRejectionReason()
+                            : "Pedido #"
+                                    + po.getId()
+                                    + " confirmado e registrado com status "
+                                    + po.getStatus().name()
+                                    + ".";
+
+            AgentOrderResponse confirmedResponse =
+                    new AgentOrderResponse(
+                            idempotencyKey,
+                            conversationId,
+                            AgentResponseMode.TRANSACTION,
+                            po.getId(),
+                            po.getStatus(),
+                            po.getExpenseType(),
+                            po.getTotalAmount(),
+                            po.getRequiredApproverRole(),
+                            po.getRuleTriggered(),
+                            resolvedBeneficiary,
+                            summaryMessage,
+                            buildDeterministicQuickReplies(
+                                    AgentResponseMode.TRANSACTION,
+                                    po.getStatus(),
+                                    new TurnContextCollector()),
+                            List.of(),
+                            List.of(),
+                            List.of(),
+                            null,
+                            0,
+                            0,
+                            BigDecimal.ZERO);
+
+            confirmedResponse =
+                    persistConversationTurnIfEnabled(
+                            conversationId,
+                            trimmedRequester,
+                            effectiveDepartment,
+                            "Confirmar envio: "
+                                    + request.quantity()
+                                    + "x "
+                                    + request.itemName().trim(),
+                            confirmedResponse);
+
+            persistIdempotencyPayloadOrReplay(
+                    idempotencyKey, requestHash, po.getId(), confirmedResponse);
+
+            log.info(
+                    "Agent confirmed order idempotencyKey={} poId={} status={}",
+                    sanitizeForLog(idempotencyKey),
+                    po.getId(),
+                    po.getStatus().name());
+            return confirmedResponse;
         } finally {
             if (lockAcquired) {
                 conversationService.releaseTurnLock(conversationId, idempotencyKey);
@@ -416,7 +549,8 @@ public final class ProcurementAgent {
             String requestHash,
             AgentResponseMode intentMode,
             UUID conversationId,
-            List<AgentMessage> history) {
+            List<AgentMessage> history,
+            boolean requireConfirmationPreview) {
         DepartmentScopeGuard.ScopeEvaluation scopeEvaluation =
                 departmentScopeGuard.evaluate(effectiveDepartment, message);
         if (!scopeEvaluation.allowed()) {
@@ -440,6 +574,9 @@ public final class ProcurementAgent {
         toolContext.put(ProcurementTools.CTX_REQUEST_HASH, requestHash);
         toolContext.put(ProcurementTools.CTX_SUBMITTED_GUARD, new AtomicBoolean(false));
         toolContext.put(ProcurementTools.CTX_TURN_COLLECTOR, turnCollector);
+        toolContext.put(
+                ProcurementTools.CTX_REQUIRE_CONFIRMATION_PREVIEW, requireConfirmationPreview);
+        toolContext.put(ProcurementTools.CTX_IS_MULTI_TURN, history != null && !history.isEmpty());
         if (beneficiaryTeam != null && !beneficiaryTeam.isBlank()) {
             toolContext.put(ProcurementTools.CTX_BENEFICIARY_TEAM, beneficiaryTeam);
         }
@@ -464,6 +601,69 @@ public final class ProcurementAgent {
         // Fonte unica de verdade: deriva status/valores exclusivamente da entidade PurchaseOrder
         // persistida
         Optional<PurchaseOrder> createdOrder = orderRepository.findByIdempotencyKey(idempotencyKey);
+        OrderConfirmationPreview pendingPreview = turnCollector.confirmationPreview();
+        if (createdOrder.isEmpty() && pendingPreview != null) {
+            String previewSummary = buildConfirmationSummaryText(pendingPreview);
+            AgentOrderResponse previewResponse =
+                    new AgentOrderResponse(
+                            idempotencyKey,
+                            conversationId,
+                            AgentResponseMode.CLARIFICATION,
+                            null,
+                            OrderStatus.NEEDS_CLARIFICATION,
+                            pendingPreview.expenseType(),
+                            pendingPreview.totalAmount(),
+                            pendingPreview.expectedApproverRole(),
+                            CONFIRMATION_REQUIRED_RULE,
+                            pendingPreview.beneficiaryTeam() != null
+                                    ? pendingPreview.beneficiaryTeam()
+                                    : beneficiaryTeam,
+                            previewSummary,
+                            List.of(),
+                            turnCollector.catalogOptions(),
+                            turnCollector.orderSummaries(),
+                            turnCollector.budgetSummaries(),
+                            pendingPreview,
+                            promptTokens,
+                            completionTokens,
+                            cost);
+
+            previewResponse =
+                    persistConversationTurnIfEnabled(
+                            conversationId,
+                            requester,
+                            effectiveDepartment,
+                            message,
+                            previewResponse);
+
+            Optional<AgentOrderResponse> raceWinner =
+                    persistIdempotencyPayloadOrReplay(idempotencyKey, requestHash, previewResponse);
+            if (raceWinner.isPresent()) {
+                return raceWinner.get();
+            }
+
+            auditService.record(
+                    null,
+                    requester.trim(),
+                    pendingPreview.supplierId(),
+                    CONFIRMATION_REQUIRED_RULE,
+                    CONFIRMATION_REQUIRED_RULE,
+                    previewSummary,
+                    promptTokens,
+                    completionTokens,
+                    cost);
+
+            log.info(
+                    "Agent generated confirmation preview idempotencyKey={} item={} qty={} total={} tokens={}/{} cost={}",
+                    sanitizeForLog(idempotencyKey),
+                    sanitizeForLog(pendingPreview.itemName()),
+                    pendingPreview.quantity(),
+                    pendingPreview.totalAmount(),
+                    promptTokens,
+                    completionTokens,
+                    cost);
+            return previewResponse;
+        }
         if (createdOrder.isEmpty()
                 && intentMode == AgentResponseMode.TRANSACTION
                 && !intentClassifier.hasInterrogativeOrConditionalMarker(message)
@@ -1041,12 +1241,31 @@ public final class ProcurementAgent {
         return response.withConversationId(savedConversationId);
     }
 
+    private static String buildConfirmationSummaryText(OrderConfirmationPreview preview) {
+        String approverLabel =
+                preview.expectedApproverRole() != null
+                        ? "Aprovação esperada: " + preview.expectedApproverRole().name()
+                        : "Aprovação automática esperada";
+        return "Revise e confirme os dados do pedido antes do envio: "
+                + preview.quantity()
+                + "x "
+                + preview.itemName()
+                + (preview.supplierName() != null ? " via " + preview.supplierName() : "")
+                + " — Total R$ "
+                + preview.totalAmount()
+                + (preview.expenseType() != null ? " (" + preview.expenseType().name() + ")" : "")
+                + ". "
+                + approverLabel
+                + ".";
+    }
+
     private String buildStructuredPayloadJson(AgentOrderResponse response) {
         boolean hasCards =
                 !response.quickReplies().isEmpty()
                         || !response.catalogOptions().isEmpty()
                         || !response.orderSummaries().isEmpty()
                         || !response.budgetSummaries().isEmpty()
+                        || response.confirmationPreview() != null
                         || response.beneficiaryTeam() != null;
         if (!hasCards) {
             return null;
@@ -1055,6 +1274,9 @@ public final class ProcurementAgent {
             Map<String, Object> payload = new LinkedHashMap<>();
             if (response.beneficiaryTeam() != null) {
                 payload.put("beneficiaryTeam", response.beneficiaryTeam());
+            }
+            if (response.confirmationPreview() != null) {
+                payload.put("confirmationPreview", response.confirmationPreview());
             }
             if (!response.quickReplies().isEmpty()) {
                 payload.put("quickReplies", response.quickReplies());
@@ -1159,6 +1381,7 @@ public final class ProcurementAgent {
                     saved.catalogOptions(),
                     saved.orderSummaries(),
                     saved.budgetSummaries(),
+                    saved.confirmationPreview(),
                     0,
                     0,
                     BigDecimal.ZERO);

@@ -29,6 +29,7 @@ public record AgentOrderResponse(
         List<CatalogLookupResponse> catalogOptions,
         List<ProcurementTools.OrderSummary> orderSummaries,
         List<ProcurementTools.BudgetSummary> budgetSummaries,
+        OrderConfirmationPreview confirmationPreview,
         int promptTokens,
         int completionTokens,
         BigDecimal estimatedCostUsd) {
@@ -50,6 +51,7 @@ public record AgentOrderResponse(
             @JsonProperty("catalogOptions") List<CatalogLookupResponse> catalogOptions,
             @JsonProperty("orderSummaries") List<ProcurementTools.OrderSummary> orderSummaries,
             @JsonProperty("budgetSummaries") List<ProcurementTools.BudgetSummary> budgetSummaries,
+            @JsonProperty("confirmationPreview") OrderConfirmationPreview confirmationPreview,
             @JsonProperty("promptTokens") int promptTokens,
             @JsonProperty("completionTokens") int completionTokens,
             @JsonProperty("estimatedCostUsd") BigDecimal estimatedCostUsd) {
@@ -71,9 +73,51 @@ public record AgentOrderResponse(
         this.catalogOptions = catalogOptions != null ? List.copyOf(catalogOptions) : List.of();
         this.orderSummaries = orderSummaries != null ? List.copyOf(orderSummaries) : List.of();
         this.budgetSummaries = budgetSummaries != null ? List.copyOf(budgetSummaries) : List.of();
+        this.confirmationPreview = confirmationPreview;
         this.promptTokens = promptTokens;
         this.completionTokens = completionTokens;
         this.estimatedCostUsd = estimatedCostUsd;
+    }
+
+    public AgentOrderResponse(
+            String idempotencyKey,
+            UUID conversationId,
+            AgentResponseMode responseMode,
+            Long purchaseOrderId,
+            OrderStatus status,
+            ExpenseType expenseType,
+            BigDecimal totalAmount,
+            ApproverRole requiredApproverRole,
+            String ruleTriggered,
+            String beneficiaryTeam,
+            String justification,
+            List<QuickReplyOption> quickReplies,
+            List<CatalogLookupResponse> catalogOptions,
+            List<ProcurementTools.OrderSummary> orderSummaries,
+            List<ProcurementTools.BudgetSummary> budgetSummaries,
+            int promptTokens,
+            int completionTokens,
+            BigDecimal estimatedCostUsd) {
+        this(
+                idempotencyKey,
+                conversationId,
+                responseMode,
+                purchaseOrderId,
+                status,
+                expenseType,
+                totalAmount,
+                requiredApproverRole,
+                ruleTriggered,
+                beneficiaryTeam,
+                justification,
+                quickReplies,
+                catalogOptions,
+                orderSummaries,
+                budgetSummaries,
+                null,
+                promptTokens,
+                completionTokens,
+                estimatedCostUsd);
     }
 
     public AgentOrderResponse(
@@ -203,6 +247,7 @@ public record AgentOrderResponse(
                 catalogOptions,
                 orderSummaries,
                 budgetSummaries,
+                confirmationPreview,
                 promptTokens,
                 completionTokens,
                 estimatedCostUsd);

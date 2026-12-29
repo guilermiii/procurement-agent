@@ -1623,3 +1623,30 @@ kbd {
   padding-top: 0.5rem;
   border-top: 1px solid var(--border);
 }
+
+/* Order Confirmation Preview Card (PROCU-35 / RF-08) */
+.confirmation-preview-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  border-left: 3px solid var(--warn, #d97706);
+}
+
+.confirmation-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 0.5rem 0.75rem;
+}
+
+.confirmation-preview-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.confirmation-preview-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding-top: 0.25rem;
+}

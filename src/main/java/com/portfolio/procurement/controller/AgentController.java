@@ -1,6 +1,7 @@
 package com.portfolio.procurement.controller;
 
 import com.portfolio.procurement.agent.ProcurementAgent;
+import com.portfolio.procurement.dto.AgentOrderConfirmRequest;
 import com.portfolio.procurement.dto.AgentOrderRequest;
 import com.portfolio.procurement.dto.AgentOrderResponse;
 import com.portfolio.procurement.security.JwtClaimExtractor;
@@ -35,6 +36,21 @@ public class AgentController {
         String requester = jwtClaimExtractor.extractSubject(authentication.getToken());
         String department = jwtClaimExtractor.extractDepartment(authentication.getToken());
         return procurementAgent.handleRequest(
-                idempotencyKey, requester, department, request.message(), request.conversationId());
+                idempotencyKey,
+                requester,
+                department,
+                request.message(),
+                request.conversationId(),
+                request.requireConfirmationPreview());
+    }
+
+    @PostMapping("/confirm")
+    public AgentOrderResponse confirmOrder(
+            @RequestHeader("Idempotency-Key") @NotBlank String idempotencyKey,
+            @Valid @RequestBody AgentOrderConfirmRequest request,
+            JwtAuthenticationToken authentication) {
+        String requester = jwtClaimExtractor.extractSubject(authentication.getToken());
+        String department = jwtClaimExtractor.extractDepartment(authentication.getToken());
+        return procurementAgent.confirmOrder(idempotencyKey, requester, department, request);
     }
 }
