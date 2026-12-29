@@ -732,6 +732,163 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     return el("div", { class: "chat-cards-section" }, [form]);
   }
 
+  function renderConfirmationPreviewCard(resp) {
+    const preview = resp?.confirmationPreview;
+    if (resp?.ruleTriggered !== "CONFIRMATION_REQUIRED" || !preview) {
+      return null;
+    }
+
+    const pendingConfirmKey = newIdempotencyKey();
+    const feedbackHost = el("div", { class: "confirmation-preview-feedback" });
+    const confirmBtn = el("button", {
+      type: "button",
+      class: "btn btn-primary btn-sm",
+      text: "Confirmar envio",
+    });
+    const adjustBtn = el("button", {
+      type: "button",
+      class: "btn btn-secondary btn-sm",
+      text: "Ajustar",
+    });
+
+    const approverText = preview.expectedApproverRole
+      ? `${preview.expectedApproverRole} (aprovação humana)`
+      : "Aprovação automática";
+    const statusLabel = preview.predictedStatus === "PENDING_APPROVAL" ? "Aguardará aprovação" : "Envio direto";
+
+    const card = el("div", { class: "chat-struct-card confirmation-preview-card" }, [
+      el("div", { class: "chat-struct-card-header" }, [
+        el("strong", { text: "Confirmação de pedido" }),
+        el("span", { class: "badge badge-warn", text: statusLabel }),
+      ]),
+      el("p", {
+        class: "muted",
+        text: "Revise os valores determinísticos calculados pelo backend antes de reservar ou criar o pedido.",
+      }),
+      el("div", { class: "confirmation-preview-grid" }, [
+        el("div", { class: "confirmation-preview-item" }, [
+          el("span", { class: "muted", text: "Item" }),
+          el("strong", { text: String(preview.itemName || "") }),
+        ]),
+        el("div", { class: "confirmation-preview-item" }, [
+          el("span", { class: "muted", text: "Quantidade" }),
+          el("strong", { class: "tabular", text: String(preview.quantity ?? "") }),
+        ]),
+        el("div", { class: "confirmation-preview-item" }, [
+          el("span", { class: "muted", text: "Fornecedor elegível" }),
+          el("strong", { text: preview.supplierName || `ID ${preview.supplierId ?? "-"}` }),
+        ]),
+        el("div", { class: "confirmation-preview-item" }, [
+          el("span", { class: "muted", text: "Tipo / Alçada" }),
+          el("strong", {
+            text: `${preview.expenseType || "-"} • ${approverText}`,
+          }),
+        ]),
+        el("div", { class: "confirmation-preview-item" }, [
+          el("span", { class: "muted", text: "Preço unitário" }),
+          el("strong", { class: "tabular", text: formatMoney(preview.unitPrice) }),
+        ]),
+        el("div", { class: "confirmation-preview-item" }, [
+          el("span", { class: "muted", text: "Valor total" }),
+          el("strong", { class: "tabular", text: formatMoney(preview.totalAmount) }),
+        ]),
+      ]),
+      feedbackHost,
+      el("div", { class: "confirmation-preview-actions" }, [confirmBtn, adjustBtn]),
+    ]);
+
+    confirmBtn.addEventListener("click", async () => {
+      if (confirmBtn.disabled) return;
+      confirmBtn.disabled = true;
+      adjustBtn.disabled = true;
+      confirmBtn.textContent = "Confirmando...";
+      feedbackHost.replaceChildren();
+      try {
+        const confirmed = await api.confirmAgentOrder(
+          {
+            conversationId: resp.conversationId || activeConversationId || null,
+            itemName: preview.itemName,
+            quantity: preview.quantity,
+            supplierId: preview.supplierId ?? null,
+            maxDeliveryDays: preview.maxDeliveryDays ?? null,
+            expectedUnitPrice: preview.unitPrice,
+            expectedTotalAmount: preview.totalAmount,
+            beneficiaryTeam: preview.beneficiaryTeam || resp.beneficiaryTeam || null,
+            justification: preview.justification || null,
+          },
+          pendingConfirmKey,
+        );
+        if (!isActive()) return;
+        if (confirmed.conversationId) {
+          setActiveConversationId(confirmed.conversationId);
+        }
+        card.replaceChildren(
+          el("div", { class: "chat-struct-card-header" }, [
+            el("strong", { text: `Pedido #${confirmed.purchaseOrderId} confirmado` }),
+            statusBadge(confirmed.status),
+          ]),
+          el("p", {
+            class: "muted",
+            text: `${preview.quantity}x ${preview.itemName} • Total ${formatMoney(confirmed.totalAmount)}`,
+          }),
+        );
+        appendAssistantBubble(confirmed);
+        const statusDesc = describeOrderStatus(confirmed.status);
+        notify(
+          `Pedido #${confirmed.purchaseOrderId} confirmado: ${statusDesc.label}.`,
+          notificationTypeForStatus(confirmed.status),
+        );
+        renderUnifiedResult({
+          orderId: confirmed.purchaseOrderId ?? null,
+          title: `Resposta do agente (Pedido #${confirmed.purchaseOrderId})`,
+          status: confirmed.status,
+          expenseType: confirmed.expenseType,
+          budgetState: confirmed.budgetState ?? null,
+          requiredApproverRole: confirmed.requiredApproverRole,
+          totalAmount: confirmed.totalAmount,
+          ruleTriggered: confirmed.ruleTriggered,
+          beneficiaryTeam: confirmed.beneficiaryTeam || null,
+          reason: confirmed.justification || "",
+          tokens: 0,
+          estimatedCostUsd: 0,
+        });
+        await loadOrdersTable({ isPostSubmitReload: true });
+      } catch (err) {
+        if (!isActive()) return;
+        confirmBtn.disabled = false;
+        adjustBtn.disabled = false;
+        confirmBtn.textContent = "Confirmar envio";
+        const errText = err?.ruleTriggered
+          ? `[${err.ruleTriggered}] ${err.message || "Falha na revalidação do pedido."}`
+          : err?.message || "Erro ao confirmar pedido.";
+        feedbackHost.replaceChildren(el("div", { class: "callout callout--danger", text: errText }));
+        notify(err?.message || "Erro ao confirmar pedido.", "error", {
+          ruleTriggered: err?.ruleTriggered,
+        });
+      }
+    });
+
+    adjustBtn.addEventListener("click", () => {
+      confirmBtn.disabled = true;
+      adjustBtn.disabled = true;
+      card.replaceChildren(
+        el("div", { class: "chat-struct-card-header" }, [
+          el("strong", { text: "Preview cancelado para ajuste" }),
+          el("span", { class: "badge badge-neutral", text: "Cancelado" }),
+        ]),
+        el("p", {
+          class: "muted",
+          text: "Nenhum pedido foi criado ou reservado. Edite a mensagem abaixo e envie novamente.",
+        }),
+      );
+      agentTextarea.value = `Quero ajustar o pedido de ${preview.quantity} ${preview.itemName}`;
+      agentTextarea.focus();
+      notify("Preview cancelado. Ajuste os detalhes e envie novamente.", "info");
+    });
+
+    return el("div", { class: "chat-cards-section" }, [card]);
+  }
+
   function appendAssistantBubble(resp) {
     const modeDesc = describeAgentResponseMode(resp.responseMode);
     const modeBadgeClass =
@@ -773,6 +930,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       renderBudgetCards(resp.budgetSummaries),
       renderOrderCards(resp.orderSummaries),
       renderCatalogInclusionCard(resp),
+      renderConfirmationPreviewCard(resp),
       quickRepliesRow,
     ]);
 
@@ -795,6 +953,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       const payload = {
         requester: derivedRequester,
         message: cleanMessage,
+        requireConfirmationPreview: true,
       };
       if (activeConversationId) {
         payload.conversationId = activeConversationId;

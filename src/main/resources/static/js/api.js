@@ -91,6 +91,13 @@ export const api = {
       body: JSON.stringify(body),
       timeoutMs: 60_000,
     }),
+  confirmAgentOrder: (body, idempotencyKey = newIdempotencyKey()) =>
+    request("/api/agent/orders/confirm", {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify(body),
+      timeoutMs: 30_000,
+    }),
   decideApproval: (orderId, body) =>
     request(`/api/approvals/${encodeURIComponent(orderId)}/decision`, {
       method: "POST",
