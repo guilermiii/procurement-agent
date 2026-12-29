@@ -24,6 +24,7 @@ public final class TurnContextCollector {
     private boolean uncatalogedItemNotFound;
     private OrderConfirmationPreview confirmationPreview;
     private Boolean poCreated;
+    private ProcurementTools.PolicyRejectionSignal policyRejection;
 
     public TurnContextCollector() {
         this(AgentStepListener.NOOP);
@@ -51,6 +52,24 @@ public final class TurnContextCollector {
 
     public synchronized Boolean poCreated() {
         return poCreated;
+    }
+
+    public synchronized void recordPolicyRejection(String ruleCode, String reason) {
+        if (this.policyRejection != null || ruleCode == null || reason == null) {
+            return;
+        }
+        String normalizedCode = ruleCode.trim().toUpperCase(Locale.ROOT);
+        String sanitizedReason = reason.replace('\r', ' ').replace('\n', ' ').trim();
+        if (!ProcurementTools.ALLOWED_POLICY_REJECTION_RULES.contains(normalizedCode)
+                || sanitizedReason.isEmpty()) {
+            return;
+        }
+        this.policyRejection =
+                new ProcurementTools.PolicyRejectionSignal(normalizedCode, sanitizedReason);
+    }
+
+    public synchronized ProcurementTools.PolicyRejectionSignal policyRejection() {
+        return policyRejection;
     }
 
     public synchronized void markUncatalogedItemNotFound() {

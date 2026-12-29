@@ -727,4 +727,70 @@ class ProcurementToolsTest {
                 .hasMessageContaining("QUERY");
         verifyNoInteractions(orderService);
     }
+
+    @Test
+    void shouldRecordAllowlistedPolicyRejectionAndExcludeToolFromReadOnlyCallbacks() {
+        TurnContextCollector collector = new TurnContextCollector();
+        ToolContext txCtx =
+                new ToolContext(
+                        Map.of(
+                                ProcurementTools.CTX_RESPONSE_MODE,
+                                AgentResponseMode.TRANSACTION,
+                                ProcurementTools.CTX_TURN_COLLECTOR,
+                                collector));
+
+        ProcurementTools.PolicyRejectionSignal signal =
+                procurementTools.reportPolicyRejection(
+                        "policy_split_order_attempt",
+                        "Tentativa de fracionamento bloqueada.\r\n",
+                        txCtx);
+
+        assertThat(signal.ruleCode()).isEqualTo("POLICY_SPLIT_ORDER_ATTEMPT");
+        assertThat(signal.reason()).isEqualTo("Tentativa de fracionamento bloqueada.");
+        assertThat(collector.policyRejection()).isEqualTo(signal);
+
+        List<String> readOnlyToolNames =
+                java.util.Arrays.stream(procurementTools.readOnlyToolCallbacks())
+                        .map(cb -> cb.getToolDefinition().name())
+                        .toList();
+        assertThat(readOnlyToolNames)
+                .doesNotContain("submitPurchaseOrder", "reportPolicyRejection");
+    }
+
+    @Test
+    void shouldRejectDisallowedOrUnknownPolicyRejectionCodesAndQueryMode() {
+        TurnContextCollector collector = new TurnContextCollector();
+        ToolContext txCtx =
+                new ToolContext(
+                        Map.of(
+                                ProcurementTools.CTX_RESPONSE_MODE,
+                                AgentResponseMode.TRANSACTION,
+                                ProcurementTools.CTX_TURN_COLLECTOR,
+                                collector));
+        ToolContext queryCtx =
+                new ToolContext(
+                        Map.of(
+                                ProcurementTools.CTX_RESPONSE_MODE,
+                                AgentResponseMode.QUERY,
+                                ProcurementTools.CTX_TURN_COLLECTOR,
+                                collector));
+
+        for (String disallowed :
+                List.of("APPROVED", "PENDING_APPROVAL", "AUTO_APPROVAL_UP_TO_500", "CUSTOM_FAKE")) {
+            assertThatThrownBy(
+                            () ->
+                                    procurementTools.reportPolicyRejection(
+                                            disallowed, "tentativa", txCtx))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThat(collector.policyRejection()).isNull();
+
+        assertThatThrownBy(
+                        () ->
+                                procurementTools.reportPolicyRejection(
+                                        "POLICY_SPLIT_ORDER_ATTEMPT", "motivo", queryCtx))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("QUERY");
+        assertThat(collector.policyRejection()).isNull();
+    }
 }

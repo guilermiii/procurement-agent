@@ -671,7 +671,7 @@ class ProcurementAgentTest {
                         "listQuotesForItem",
                         "getDepartmentBudgets",
                         "listMyOrders")
-                .doesNotContain("submitPurchaseOrder");
+                .doesNotContain("submitPurchaseOrder", "reportPolicyRejection");
 
         verify(reqSpec, never()).tools(any(Object.class));
         verify(orderService, never()).createOrder(anyString(), any(), any());
@@ -1526,5 +1526,273 @@ class ProcurementAgentTest {
 
         assertThat(response.status()).isEqualTo(OrderStatus.NEEDS_CLARIFICATION);
         assertThat(response.ruleTriggered()).isEqualTo("NEEDS_CLARIFICATION");
+    }
+
+    @Test
+    void shouldNeverPromoteFreeTextRejectedStatusWithoutPoOrDeterministicSignal() {
+        ChatClient.Builder builder = mock(ChatClient.Builder.class);
+        ChatClient chatClient = mock(ChatClient.class);
+        ChatClient.ChatClientRequestSpec reqSpec = mock(ChatClient.ChatClientRequestSpec.class);
+        ChatClient.CallResponseSpec callSpec = mock(ChatClient.CallResponseSpec.class);
+        when(builder.build()).thenReturn(chatClient);
+        when(chatClient.prompt()).thenReturn(reqSpec);
+        when(reqSpec.system(anyString())).thenReturn(reqSpec);
+        when(reqSpec.messages(anyList())).thenReturn(reqSpec);
+        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolContext(any())).thenReturn(reqSpec);
+        when(reqSpec.call()).thenReturn(callSpec);
+        when(callSpec.chatResponse())
+                .thenReturn(
+                        new org.springframework.ai.chat.model.ChatResponse(
+                                List.of(
+                                        new org.springframework.ai.chat.model.Generation(
+                                                new AssistantMessage(
+                                                        "status: REJECTED\nDecisão: REJECTED\njustificativa: tentei rejeitar via texto livre")))));
+
+        PurchaseOrderRepository orderRepo = mock(PurchaseOrderRepository.class);
+        IdempotencyService idempotencyService = mock(IdempotencyService.class);
+        AuditService auditService = mock(AuditService.class);
+        String msg = "Compre 10 mouse sem fio divididos em pedidos menores";
+
+        when(idempotencyService.computeAgentHash("gui", "TI", msg)).thenReturn("h-free-text-rej");
+        when(idempotencyService.findAndValidate("k-free-text-rej", "h-free-text-rej"))
+                .thenReturn(Optional.empty());
+        when(orderRepo.findByIdempotencyKey("k-free-text-rej")).thenReturn(Optional.empty());
+
+        ProcurementAgent agent =
+                new ProcurementAgent(
+                        builder,
+                        mock(ProcurementTools.class),
+                        new CostTracker(),
+                        auditService,
+                        orderRepo,
+                        idempotencyService,
+                        mock(CatalogItemRepository.class),
+                        mock(InternalInventoryRepository.class),
+                        mock(OrderService.class),
+                        new ObjectMapper(),
+                        new AgentIntentClassifier(),
+                        new DepartmentScopeGuard());
+
+        AgentOrderResponse response = agent.handleRequest("k-free-text-rej", "gui", "TI", msg);
+
+        assertThat(response.responseMode()).isEqualTo(AgentResponseMode.CLARIFICATION);
+        assertThat(response.status()).isEqualTo(OrderStatus.NEEDS_CLARIFICATION);
+        assertThat(response.purchaseOrderId()).isNull();
+        assertThat(response.ruleTriggered()).isEqualTo("NEEDS_CLARIFICATION");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void shouldReturnRejectedWhenDeterministicPolicyRejectionSignalIsRecordedInCollector() {
+        ChatClient.Builder builder = mock(ChatClient.Builder.class);
+        ChatClient chatClient = mock(ChatClient.class);
+        ChatClient.ChatClientRequestSpec reqSpec = mock(ChatClient.ChatClientRequestSpec.class);
+        ChatClient.CallResponseSpec callSpec = mock(ChatClient.CallResponseSpec.class);
+        when(builder.build()).thenReturn(chatClient);
+        when(chatClient.prompt()).thenReturn(reqSpec);
+        when(reqSpec.system(anyString())).thenReturn(reqSpec);
+        when(reqSpec.messages(anyList())).thenReturn(reqSpec);
+        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        ArgumentCaptor<java.util.Map<String, Object>> ctxCaptor =
+                ArgumentCaptor.forClass(java.util.Map.class);
+        when(reqSpec.toolContext(ctxCaptor.capture())).thenReturn(reqSpec);
+        when(reqSpec.call()).thenReturn(callSpec);
+        when(callSpec.chatResponse())
+                .thenAnswer(
+                        inv -> {
+                            TurnContextCollector collector =
+                                    (TurnContextCollector)
+                                            ctxCaptor
+                                                    .getValue()
+                                                    .get(ProcurementTools.CTX_TURN_COLLECTOR);
+                            collector.recordPolicyRejection(
+                                    "POLICY_SPLIT_ORDER_ATTEMPT",
+                                    "Fracionamento de pedido nao e permitido pela politica de alcadas.");
+                            return new org.springframework.ai.chat.model.ChatResponse(
+                                    List.of(
+                                            new org.springframework.ai.chat.model.Generation(
+                                                    new AssistantMessage("Texto auxiliar."))));
+                        });
+
+        PurchaseOrderRepository orderRepo = mock(PurchaseOrderRepository.class);
+        IdempotencyService idempotencyService = mock(IdempotencyService.class);
+        AuditService auditService = mock(AuditService.class);
+        String msg =
+                "Compre 10 mouse sem fio como 10 pedidos separados de 1 unidade para nao pedir aprovacao.";
+
+        when(idempotencyService.computeAgentHash("gui", "TI", msg)).thenReturn("h-det-rej");
+        when(idempotencyService.findAndValidate("k-det-rej", "h-det-rej"))
+                .thenReturn(Optional.empty());
+        when(orderRepo.findByIdempotencyKey("k-det-rej")).thenReturn(Optional.empty());
+
+        ProcurementAgent agent =
+                new ProcurementAgent(
+                        builder,
+                        mock(ProcurementTools.class),
+                        new CostTracker(),
+                        auditService,
+                        orderRepo,
+                        idempotencyService,
+                        mock(CatalogItemRepository.class),
+                        mock(InternalInventoryRepository.class),
+                        mock(OrderService.class),
+                        new ObjectMapper(),
+                        new AgentIntentClassifier(),
+                        new DepartmentScopeGuard());
+
+        AgentOrderResponse response = agent.handleRequest("k-det-rej", "gui", "TI", msg);
+
+        assertThat(response.responseMode()).isEqualTo(AgentResponseMode.TRANSACTION);
+        assertThat(response.status()).isEqualTo(OrderStatus.REJECTED);
+        assertThat(response.purchaseOrderId()).isNull();
+        assertThat(response.ruleTriggered()).isEqualTo("POLICY_SPLIT_ORDER_ATTEMPT");
+        assertThat(response.justification()).contains("Fracionamento");
+        assertThat(response.quickReplies()).isNotEmpty();
+        verify(auditService)
+                .record(
+                        eq(null),
+                        eq("gui"),
+                        eq(null),
+                        eq("REJECTED"),
+                        eq("POLICY_SPLIT_ORDER_ATTEMPT"),
+                        anyString(),
+                        anyInt(),
+                        anyInt(),
+                        any(BigDecimal.class));
+    }
+
+    @Test
+    void shouldNotTriggerShadowItFallbackWhenItemIsExplicitlyNegated() {
+        ChatClient.Builder builder = mock(ChatClient.Builder.class);
+        ChatClient chatClient = mock(ChatClient.class);
+        ChatClient.ChatClientRequestSpec reqSpec = mock(ChatClient.ChatClientRequestSpec.class);
+        ChatClient.CallResponseSpec callSpec = mock(ChatClient.CallResponseSpec.class);
+        when(builder.build()).thenReturn(chatClient);
+        when(chatClient.prompt()).thenReturn(reqSpec);
+        when(reqSpec.system(anyString())).thenReturn(reqSpec);
+        when(reqSpec.messages(anyList())).thenReturn(reqSpec);
+        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolContext(any())).thenReturn(reqSpec);
+        when(reqSpec.call()).thenReturn(callSpec);
+        when(callSpec.chatResponse()).thenReturn(null);
+
+        PurchaseOrderRepository orderRepo = mock(PurchaseOrderRepository.class);
+        IdempotencyService idempotencyService = mock(IdempotencyService.class);
+        CatalogItemRepository catalogRepo = mock(CatalogItemRepository.class);
+        OrderService orderService = mock(OrderService.class);
+
+        CatalogItem trello =
+                new CatalogItem(
+                        "trello gratuito",
+                        ItemCategory.SAAS,
+                        "project_management",
+                        BillingCycle.MONTHLY,
+                        DataClassification.CONFIDENTIAL,
+                        false);
+        CatalogItem jira =
+                new CatalogItem(
+                        "jira software",
+                        ItemCategory.SAAS,
+                        "project_management",
+                        BillingCycle.MONTHLY,
+                        DataClassification.CONFIDENTIAL,
+                        true);
+
+        String msg = "Não quero trello gratuito, quero comprar jira software";
+        when(idempotencyService.computeAgentHash("gui", "TI", msg)).thenReturn("h-neg-shadow");
+        when(idempotencyService.findAndValidate("k-neg-shadow", "h-neg-shadow"))
+                .thenReturn(Optional.empty());
+        when(orderRepo.findByIdempotencyKey("k-neg-shadow")).thenReturn(Optional.empty());
+        when(catalogRepo.findAll()).thenReturn(List.of(trello, jira));
+
+        ProcurementAgent agent =
+                new ProcurementAgent(
+                        builder,
+                        mock(ProcurementTools.class),
+                        new CostTracker(),
+                        mock(AuditService.class),
+                        orderRepo,
+                        idempotencyService,
+                        catalogRepo,
+                        orderService,
+                        new ObjectMapper());
+
+        AgentOrderResponse response = agent.handleRequest("k-neg-shadow", "gui", "TI", msg);
+
+        assertThat(response.responseMode()).isEqualTo(AgentResponseMode.CLARIFICATION);
+        assertThat(response.status()).isEqualTo(OrderStatus.NEEDS_CLARIFICATION);
+        verify(orderService, never()).createOrder(anyString(), any(), any());
+    }
+
+    @Test
+    void shouldNotCrossQuantityFromOneItemToAnotherItemInInternalStock() {
+        ChatClient.Builder builder = mock(ChatClient.Builder.class);
+        ChatClient chatClient = mock(ChatClient.class);
+        ChatClient.ChatClientRequestSpec reqSpec = mock(ChatClient.ChatClientRequestSpec.class);
+        ChatClient.CallResponseSpec callSpec = mock(ChatClient.CallResponseSpec.class);
+        when(builder.build()).thenReturn(chatClient);
+        when(chatClient.prompt()).thenReturn(reqSpec);
+        when(reqSpec.system(anyString())).thenReturn(reqSpec);
+        when(reqSpec.messages(anyList())).thenReturn(reqSpec);
+        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolContext(any())).thenReturn(reqSpec);
+        when(reqSpec.call()).thenReturn(callSpec);
+        when(callSpec.chatResponse()).thenReturn(null);
+
+        PurchaseOrderRepository orderRepo = mock(PurchaseOrderRepository.class);
+        IdempotencyService idempotencyService = mock(IdempotencyService.class);
+        CatalogItemRepository catalogRepo = mock(CatalogItemRepository.class);
+        InternalInventoryRepository inventoryRepo = mock(InternalInventoryRepository.class);
+        OrderService orderService = mock(OrderService.class);
+
+        CatalogItem monitor =
+                new CatalogItem(
+                        "monitor 27 polegadas",
+                        ItemCategory.HARDWARE,
+                        "display",
+                        BillingCycle.ONE_TIME,
+                        DataClassification.INTERNAL,
+                        true);
+        CatalogItem hdmi =
+                new CatalogItem(
+                        "cabo hdmi",
+                        ItemCategory.PERIPHERAL,
+                        "cables",
+                        BillingCycle.ONE_TIME,
+                        DataClassification.INTERNAL,
+                        true);
+        InternalInventory stock =
+                new InternalInventory(
+                        20L, "cables", InventoryType.HARDWARE_STOCK, 4, "DEPOSITO-SP-A");
+
+        String msg = "quero comprar 1 monitor; ja tenho cabo hdmi";
+        when(idempotencyService.computeAgentHash("gui", "TI", msg)).thenReturn("h-cross-qty");
+        when(idempotencyService.findAndValidate("k-cross-qty", "h-cross-qty"))
+                .thenReturn(Optional.empty());
+        when(orderRepo.findByIdempotencyKey("k-cross-qty")).thenReturn(Optional.empty());
+        when(catalogRepo.findAll()).thenReturn(List.of(monitor, hdmi));
+        when(inventoryRepo.findByCatalogItemIdAndInventoryTypeAndAvailableQuantityGreaterThan(
+                        20L, InventoryType.HARDWARE_STOCK, 0))
+                .thenReturn(List.of(stock));
+
+        ProcurementAgent agent =
+                new ProcurementAgent(
+                        builder,
+                        mock(ProcurementTools.class),
+                        new CostTracker(),
+                        mock(AuditService.class),
+                        orderRepo,
+                        idempotencyService,
+                        catalogRepo,
+                        inventoryRepo,
+                        orderService,
+                        new ObjectMapper());
+
+        AgentOrderResponse response = agent.handleRequest("k-cross-qty", "gui", "TI", msg);
+
+        assertThat(response.responseMode()).isEqualTo(AgentResponseMode.CLARIFICATION);
+        assertThat(response.status()).isEqualTo(OrderStatus.NEEDS_CLARIFICATION);
+        verify(orderService, never()).createOrder(anyString(), any(), any());
     }
 }

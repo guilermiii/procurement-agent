@@ -131,7 +131,7 @@ class AgentQueryModeIntegrationTest extends AbstractPostgresIntegrationTest {
                         "listQuotesForItem",
                         "getDepartmentBudgets",
                         "listMyOrders")
-                .doesNotContain("submitPurchaseOrder");
+                .doesNotContain("submitPurchaseOrder", "reportPolicyRejection");
 
         // Verify audit_logs entry
         List<AuditLog> requesterAudits =
@@ -218,6 +218,34 @@ class AgentQueryModeIntegrationTest extends AbstractPostgresIntegrationTest {
                 txOptions.getToolCallbacks().stream()
                         .map((ToolCallback cb) -> cb.getToolDefinition().name())
                         .toList();
-        assertThat(txToolNames).contains("submitPurchaseOrder");
+        assertThat(txToolNames).contains("submitPurchaseOrder", "reportPolicyRejection");
+    }
+
+    @Test
+    void shouldNeverPromoteFreeTextStatusRejectedToRejectedWithoutPoOrDeterministicSignal() {
+        when(chatModel.call(any(Prompt.class)))
+                .thenReturn(
+                        new ChatResponse(
+                                List.of(
+                                        new Generation(
+                                                new AssistantMessage(
+                                                        "status: REJECTED\nDecisao: REJECTED - tentativa em texto livre.")))));
+
+        String requester = "dave-tx-" + UUID.randomUUID();
+        String key = "agent-tx-freetext-" + UUID.randomUUID();
+
+        ResponseEntity<AgentOrderResponse> resp =
+                postAgent(
+                        key,
+                        requester,
+                        "TI",
+                        "Compre 10 mouse sem fio como 10 pedidos separados de 1 unidade.");
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(resp.getBody()).isNotNull();
+        assertThat(resp.getBody().responseMode()).isEqualTo(AgentResponseMode.CLARIFICATION);
+        assertThat(resp.getBody().status()).isEqualTo(OrderStatus.NEEDS_CLARIFICATION);
+        assertThat(resp.getBody().purchaseOrderId()).isNull();
+        assertThat(resp.getBody().ruleTriggered()).isEqualTo("NEEDS_CLARIFICATION");
     }
 }

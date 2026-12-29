@@ -34,11 +34,13 @@ import com.portfolio.procurement.service.UnprocessableEntityException;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -69,9 +71,20 @@ public final class ProcurementAgent {
     private static final String DEPARTMENT_NOT_ALLOWED_RULE = "DEPARTMENT_NOT_ALLOWED";
     private static final String CONFIRMATION_REQUIRED_RULE = "CONFIRMATION_REQUIRED";
     private static final int MAX_ITEM_HINT_LENGTH = 120;
+    private static final Pattern COMBINING_MARKS = Pattern.compile("\\p{M}+");
     private static final Pattern EXPLICIT_QUANTITY_PATTERN =
             Pattern.compile(
                     "\\b(?:comprar|compre|adquirir|assinar|pedir|solicitar)\\s+(\\d+)\\b",
+                    Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern CLAUSE_SPLIT_PATTERN = Pattern.compile("[;,.!?\\r\\n]+");
+    private static final Pattern NEGATION_BEFORE_ITEM_PATTERN =
+            Pattern.compile(
+                    "(?:^|(?<!\\p{L}))(?:nao|sem|nem|nada\\s+de|evit(?:ar|e)|em\\s+vez\\s+de|ao\\s+inves\\s+de|substituir|trocar)"
+                            + "(?:\\s+(?:quero|queremos|preciso|precisamos|desejo|desejamos|vou|vamos|pode|podemos|assinar|usar|utilizar|comprar|pedir|solicitar|contratar|adquirir|mais|nenhum[a]?|um[a]?|o|a|os|as|de|do|da|dos|das|conta|contas|licenca|licencas|\\d+)){0,5}\\s*$",
+                    Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern BOUNDARY_AFTER_QUANTITY_PATTERN =
+            Pattern.compile(
+                    "(?<!\\p{L})(?:ja\\s+(?:tenho|temos|possuo|possuimos)|nao\\s+(?:quero|preciso|desejo)|em\\s+vez\\s+de|ao\\s+inves\\s+de|mas|porem|contudo|comprar|compre|adquirir|assinar|pedir|solicitar)(?!\\p{L})",
                     Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
 
     private final ChatClient chatClient;
@@ -849,21 +862,26 @@ public final class ProcurementAgent {
             return agentResponse;
         }
 
-        // Sem PO persistido: agente nunca pode retornar APPROVED ou PENDING_APPROVAL (permite
-        // REJECTED ou NEEDS_CLARIFICATION)
-        boolean explicitReject =
-                content != null
-                        && content.toUpperCase()
-                                .matches("(?s).*\\b(STATUS|DECIS[AÃ]O)\\b\\W*REJECTED\\b.*");
+        // Sem PO persistido: status nunca e derivado de texto livre do LLM; REJECTED exige sinal
+        // deterministico validado via allowlist no TurnContextCollector
+        ProcurementTools.PolicyRejectionSignal policyRejection = turnCollector.policyRejection();
+        boolean deterministicReject =
+                policyRejection != null
+                        && ProcurementTools.ALLOWED_POLICY_REJECTION_RULES.contains(
+                                policyRejection.ruleCode());
         OrderStatus fallbackStatus =
-                explicitReject ? OrderStatus.REJECTED : OrderStatus.NEEDS_CLARIFICATION;
-        boolean uncatalogedNotFound = !explicitReject && turnCollector.isUncatalogedItemNotFound();
+                deterministicReject ? OrderStatus.REJECTED : OrderStatus.NEEDS_CLARIFICATION;
+        boolean uncatalogedNotFound =
+                !deterministicReject && turnCollector.isUncatalogedItemNotFound();
         String fallbackRule =
-                explicitReject
-                        ? "AGENT_REJECTED"
+                deterministicReject
+                        ? policyRejection.ruleCode()
                         : (uncatalogedNotFound ? "CATALOG_ITEM_NOT_FOUND" : "NEEDS_CLARIFICATION");
         AgentResponseMode resolvedMode =
-                explicitReject ? AgentResponseMode.TRANSACTION : AgentResponseMode.CLARIFICATION;
+                deterministicReject
+                        ? AgentResponseMode.TRANSACTION
+                        : AgentResponseMode.CLARIFICATION;
+        String resolvedContent = deterministicReject ? policyRejection.reason() : content;
         List<QuickReplyOption> quickReplies =
                 buildDeterministicQuickReplies(resolvedMode, fallbackStatus, turnCollector);
 
@@ -879,7 +897,7 @@ public final class ProcurementAgent {
                         null,
                         fallbackRule,
                         beneficiaryTeam,
-                        content,
+                        resolvedContent,
                         quickReplies,
                         turnCollector.catalogOptions(),
                         turnCollector.orderSummaries(),
@@ -904,7 +922,7 @@ public final class ProcurementAgent {
                 null,
                 fallbackStatus.name(),
                 fallbackRule,
-                content,
+                resolvedContent,
                 promptTokens,
                 completionTokens,
                 cost);
@@ -1071,7 +1089,7 @@ public final class ProcurementAgent {
                         .filter(
                                 item ->
                                         item.getItemName() != null
-                                                && containsWholeItemName(
+                                                && containsNonNegatedWholeItemName(
                                                         message, item.getItemName()))
                         .findFirst();
         if (unsanctionedItem.isPresent()) {
@@ -1102,49 +1120,95 @@ public final class ProcurementAgent {
         }
 
         if (inventoryRepository != null && "TI".equalsIgnoreCase(effectiveDepartment)) {
-            Optional<Integer> explicitQty = extractExplicitQuantity(message);
-            if (explicitQty.isPresent()) {
-                int requestedQty = explicitQty.get();
+            Optional<StockFallbackCandidate> candidate =
+                    findInStockFallbackCandidate(message, allCatalogItems);
+            if (candidate.isPresent()) {
+                CatalogItem stockItem = candidate.get().item();
+                int requestedQty = candidate.get().quantity();
+                CreateOrderRequest fallbackOrder =
+                        new CreateOrderRequest(
+                                requester.trim(),
+                                effectiveDepartment,
+                                stockItem.getItemName(),
+                                requestedQty,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                beneficiaryTeam);
+                OrderService.CreateOrderResult result =
+                        orderService.createOrder(idempotencyKey, fallbackOrder, requestHash);
+                PurchaseOrder po = result.order();
+                log.info(
+                        "Deterministic internal inventory fallback triggered idempotencyKey={} item={} qty={} poId={} created={}",
+                        sanitizeForLog(idempotencyKey),
+                        sanitizeForLog(stockItem.getItemName()),
+                        requestedQty,
+                        po.getId(),
+                        result.created());
+                return Optional.of(result);
+            }
+        }
+        return Optional.empty();
+    }
+
+    private record StockFallbackCandidate(CatalogItem item, int quantity) {}
+
+    private Optional<StockFallbackCandidate> findInStockFallbackCandidate(
+            String message, List<CatalogItem> allCatalogItems) {
+        for (String clause : CLAUSE_SPLIT_PATTERN.split(message)) {
+            String trimmedClause = clause.trim();
+            if (trimmedClause.isEmpty()) {
+                continue;
+            }
+            Matcher matcher = EXPLICIT_QUANTITY_PATTERN.matcher(trimmedClause);
+            while (matcher.find()) {
+                int requestedQty;
+                try {
+                    requestedQty = Integer.parseInt(matcher.group(1));
+                } catch (NumberFormatException e) {
+                    continue;
+                }
+                if (requestedQty <= 0) {
+                    continue;
+                }
+                String prefixBeforeVerb = trimmedClause.substring(0, matcher.start());
+                if (isNegatedImmediatelyBefore(prefixBeforeVerb)) {
+                    continue;
+                }
+                String trailingSegment =
+                        extractSegmentBoundToQuantity(trimmedClause, matcher.end());
+                if (trailingSegment.isBlank()) {
+                    continue;
+                }
                 Optional<CatalogItem> inStockItem =
                         allCatalogItems.stream()
                                 .filter(CatalogItem::isSanctioned)
                                 .filter(
                                         item ->
                                                 item.getItemName() != null
-                                                        && containsWholeItemName(
-                                                                message, item.getItemName()))
+                                                        && containsNonNegatedWholeItemName(
+                                                                trailingSegment,
+                                                                item.getItemName()))
                                 .filter(item -> availableInternalQuantity(item) >= requestedQty)
                                 .findFirst();
                 if (inStockItem.isPresent()) {
-                    CatalogItem stockItem = inStockItem.get();
-                    CreateOrderRequest fallbackOrder =
-                            new CreateOrderRequest(
-                                    requester.trim(),
-                                    effectiveDepartment,
-                                    stockItem.getItemName(),
-                                    requestedQty,
-                                    null,
-                                    null,
-                                    null,
-                                    null,
-                                    null,
-                                    null,
-                                    beneficiaryTeam);
-                    OrderService.CreateOrderResult result =
-                            orderService.createOrder(idempotencyKey, fallbackOrder, requestHash);
-                    PurchaseOrder po = result.order();
-                    log.info(
-                            "Deterministic internal inventory fallback triggered idempotencyKey={} item={} qty={} poId={} created={}",
-                            sanitizeForLog(idempotencyKey),
-                            sanitizeForLog(stockItem.getItemName()),
-                            requestedQty,
-                            po.getId(),
-                            result.created());
-                    return Optional.of(result);
+                    return Optional.of(new StockFallbackCandidate(inStockItem.get(), requestedQty));
                 }
             }
         }
         return Optional.empty();
+    }
+
+    private static String extractSegmentBoundToQuantity(String clause, int afterQuantityIndex) {
+        String remainder = clause.substring(afterQuantityIndex);
+        Matcher boundary = BOUNDARY_AFTER_QUANTITY_PATTERN.matcher(normalizeForMatching(remainder));
+        if (boundary.find()) {
+            return remainder.substring(0, boundary.start()).trim();
+        }
+        return remainder.trim();
     }
 
     private ToolCallback[] resolveReadOnlyToolCallbacks() {
@@ -1154,9 +1218,12 @@ public final class ProcurementAgent {
         }
         return Arrays.stream(ToolCallbacks.from(procurementTools))
                 .filter(
-                        cb ->
-                                !ProcurementTools.SUBMIT_TOOL_NAME.equals(
-                                        cb.getToolDefinition().name()))
+                        cb -> {
+                            String name = cb.getToolDefinition().name();
+                            return !ProcurementTools.SUBMIT_TOOL_NAME.equals(name)
+                                    && !ProcurementTools.REPORT_POLICY_REJECTION_TOOL_NAME.equals(
+                                            name);
+                        })
                 .toArray(ToolCallback[]::new);
     }
 
@@ -1344,16 +1411,42 @@ public final class ProcurementAgent {
         }
     }
 
-    private static boolean containsWholeItemName(String message, String itemName) {
-        String cleanItem = itemName.trim();
-        if (cleanItem.isEmpty()) {
+    private static boolean containsNonNegatedWholeItemName(String message, String itemName) {
+        String cleanItem = normalizeForMatching(itemName);
+        if (cleanItem.isEmpty() || message == null || message.isBlank()) {
             return false;
         }
         Pattern pattern =
                 Pattern.compile(
                         "(?<!\\p{L})" + Pattern.quote(cleanItem) + "(?!\\p{L})",
                         Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
-        return pattern.matcher(message).find();
+        for (String clause : CLAUSE_SPLIT_PATTERN.split(message)) {
+            String normalizedClause = normalizeForMatching(clause);
+            Matcher matcher = pattern.matcher(normalizedClause);
+            while (matcher.find()) {
+                String beforeMatch = normalizedClause.substring(0, matcher.start());
+                if (!isNegatedImmediatelyBefore(beforeMatch)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isNegatedImmediatelyBefore(String prefix) {
+        if (prefix == null || prefix.isBlank()) {
+            return false;
+        }
+        return NEGATION_BEFORE_ITEM_PATTERN.matcher(normalizeForMatching(prefix)).find();
+    }
+
+    private static String normalizeForMatching(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String lower = raw.trim().toLowerCase(Locale.ROOT);
+        String nfd = Normalizer.normalize(lower, Normalizer.Form.NFD);
+        return COMBINING_MARKS.matcher(nfd).replaceAll("");
     }
 
     private AgentOrderResponse persistConversationTurnAfterCommittedOrder(
