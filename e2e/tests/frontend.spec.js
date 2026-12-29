@@ -29,7 +29,11 @@ const SINGULAR_ROLE_JWT = makeJwt({
 
 async function connectSession(page, token) {
   await page.click("#session-chip");
-  await page.fill("#session-token-input", token);
+  const tokenInput = page.locator("#session-token-input");
+  if (!(await tokenInput.isVisible())) {
+    await page.click("#session-advanced-details > summary");
+  }
+  await tokenInput.fill(token);
   await page.click("#session-save-btn");
 }
 
@@ -52,6 +56,10 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
 
     await page.click("#session-chip");
     await expect(page.locator("#session-preview")).toContainText("Expira em:");
+    await expect(page.locator("#session-advanced-details")).not.toHaveAttribute("open", "");
+    await expect(page.locator("#session-token-input")).toBeHidden();
+    await page.click("#session-advanced-details > summary");
+    await expect(page.locator("#session-token-input")).toBeVisible();
     await page.click("#session-close-btn");
 
     for (const badToken of [
@@ -64,10 +72,17 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       await connectSession(page, badToken);
       await expect(page.locator("#session-chip")).toContainText("Token inválido");
       await expect(page.locator("#session-chip")).toHaveClass(/session-chip--expired/);
+      await page.click("#session-chip");
+      await expect(page.locator("#session-advanced-details")).toHaveAttribute("open", "");
+      await expect(page.locator("#session-token-input")).toBeVisible();
+      await page.click("#session-close-btn");
     }
 
     await connectSession(page, EXPIRED_JWT);
     await expect(page.locator("#session-chip")).toContainText("Expirada");
+    await page.click("#session-chip");
+    await expect(page.locator("#session-advanced-details")).toHaveAttribute("open", "");
+    await page.click("#session-close-btn");
 
     // Singular "role" and "department" claims are ignored to stay aligned with backend JwtClaimExtractor
     await connectSession(page, SINGULAR_ROLE_JWT);
@@ -104,11 +119,57 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator('.nav-btn[data-view="resources"]')).toHaveAttribute("aria-current", "page");
   });
 
-  test("3. Intake tabs default to Assistant IA with example chips; Structured tab auto-fills JWT read-only, uses progressive disclosure, sends Idempotency-Key, and renders unified result card", async ({
+  test("2b. Mobile sidebar drawer toggles via Menu button and closes on route selection (390x844)", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.route("**/api/**", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+
+    await page.goto("/");
+    const sidebar = page.locator("#sidebar");
+    const menuBtn = page.locator("#mobile-menu-btn");
+    await expect(menuBtn).toBeVisible();
+    await expect(sidebar).not.toHaveClass(/is-open/);
+
+    await menuBtn.click();
+    await expect(sidebar).toHaveClass(/is-open/);
+    await page.click('.nav-btn[data-view="audit"]');
+    await expect(page).toHaveURL(/#audit$/);
+    await expect(page.locator('.nav-btn[data-view="audit"]')).toHaveAttribute("aria-current", "page");
+    await expect(sidebar).not.toHaveClass(/is-open/);
+
+    // Verify Obsidian design token is active
+    const accent = await page.evaluate(() =>
+      getComputedStyle(document.documentElement).getPropertyValue("--accent").trim().toLowerCase(),
+    );
+    expect(accent).toBe("#0f172a");
+  });
+
+  test("2c. Session dialog opens advanced JWT section automatically when disconnected (RN-08)", async ({ page }) => {
+    await page.route("**/api/**", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+
+    await page.goto("/");
+    await page.click("#session-chip");
+    await expect(page.locator("#session-advanced-details")).toHaveAttribute("open", "");
+    await expect(page.locator("#session-token-input")).toBeVisible();
+    await page.click("#session-close-btn");
+  });
+
+  test("3. Orders view opens shared manual order modal with JWT read-only fields, progressive disclosure, Idempotency-Key, and unified result card", async ({
     page,
   }) => {
     let capturedIdempotencyKey = null;
 
+    await page.route("**/api/catalog*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
     await page.route("**/api/orders", async (route) => {
       if (route.request().method() === "POST") {
         capturedIdempotencyKey = route.request().headers()["idempotency-key"];
@@ -136,33 +197,16 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       return route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
     });
 
-    await page.goto("/");
+    await page.goto("/#orders");
     await connectSession(page, SAMPLE_JWT);
 
-    // Assistant IA tab is active by default with 4 clickable example chips
-    const agentTab = page.getByRole("tab", { name: "Assistente IA" });
-    const structuredTab = page.getByRole("tab", { name: "Pedido Estruturado" });
-    await expect(agentTab).toHaveAttribute("aria-selected", "true");
-    await expect(structuredTab).toHaveAttribute("aria-selected", "false");
-    await expect(page.locator("#panel-agent")).toBeVisible();
-    await expect(page.locator("#panel-structured")).toBeHidden();
+    await expect(page.locator("#orders-manual-btn")).toBeVisible();
+    await expect(page.locator("#orders-new-assistant-btn")).toBeVisible();
+    await expect(page.locator("#agent-chat-thread")).toHaveCount(0);
 
-    for (const chipName of ["Estoque interno", "Shadow IT", "3 cotações", "InfoSec"]) {
-      await expect(page.locator(".example-chips").getByRole("button", { name: chipName })).toBeVisible();
-    }
-    await page.locator(".example-chips").getByRole("button", { name: "Shadow IT" }).click();
-    await expect(page.locator("#agent-message")).toHaveValue(/Trello/i);
-
-    // Read-only JWT-derived identity fields
-    await expect(page.locator("#agent-requester")).toHaveValue("joao");
-    await expect(page.locator("#agent-requester")).toHaveAttribute("readonly", "");
-    await expect(page.locator("#agent-department")).toHaveValue("TI");
-    await expect(page.locator("#agent-department")).toHaveAttribute("readonly", "");
-
-    // Switch to Structured Order tab and verify progressive disclosure
-    await structuredTab.click();
-    await expect(structuredTab).toHaveAttribute("aria-selected", "true");
-    await expect(page.locator("#panel-structured")).toBeVisible();
+    await page.click("#orders-manual-btn");
+    const modal = page.locator("#manual-order-dialog");
+    await expect(modal).toBeVisible();
     await expect(page.locator("#direct-requester")).toHaveValue("joao");
     await expect(page.locator("#direct-requester")).toHaveAttribute("readonly", "");
     await expect(page.locator("#direct-department")).toHaveValue("TI");
@@ -170,11 +214,11 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator("#direct-supplier")).toBeHidden();
     await expect(page.locator("#direct-sla")).toBeHidden();
 
-    await page.locator("#panel-structured summary").click();
+    await page.locator("#manual-order-advanced summary").click();
     await expect(page.locator("#direct-supplier")).toBeVisible();
     await expect(page.locator("#direct-sla")).toBeVisible();
 
-    const directForm = page.locator("#structured-order-form");
+    const directForm = page.locator("#order-form");
     await directForm.locator('input[name="itemName"]').fill("Mouse Ergonomico");
     await directForm.locator('input[name="quantity"]').fill("1");
     const submitBtn = directForm.locator('button[type="submit"]');
@@ -182,6 +226,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(submitBtn).toBeDisabled();
 
     expect(capturedIdempotencyKey).toBeTruthy();
+    await expect(modal).toBeHidden();
     const resultCard = page.locator(".result-card");
     await expect(resultCard).toBeVisible();
     await expect(resultCard).toContainText("Aprovado");
@@ -195,12 +240,19 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     );
   });
 
-  test("3b. Orders table filters by search/status/expenseType, preserves rejected form, and opens lateral detail drawer closeable by Esc", async ({
+  test("3b. Orders table shows 6 columns, filters by search/status tabs/expenseType, preserves rejected modal, and opens detail drawer closeable by Esc", async ({
     page,
   }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
     let detailCalled = false;
     let drawerAuditCalled = false;
     const xssReason = '<img src=x onerror="window.__xssDrawer=1">Use Jira Software.';
+    await page.route("**/api/catalog*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
     await page.route("**/api/orders/55", (route) => {
       detailCalled = true;
       return route.fulfill({
@@ -293,6 +345,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
           {
             id: 56,
             requester: "maria",
+            beneficiaryTeam: "Plataforma",
             itemName: "MacBook Pro",
             quantity: 1,
             unitPrice: 12000,
@@ -310,22 +363,23 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       });
     });
 
-    await page.goto("/");
+    await page.goto("/#orders");
     await connectSession(page, SAMPLE_JWT);
 
-    // Search and filter enriched orders table
+    // Exactly 6 table columns on desktop
+    await expect(page.locator("table thead th")).toHaveCount(6);
     await expect(page.locator("table")).toContainText("maria");
+    await expect(page.locator("table")).toContainText("Plataforma");
     await expect(page.locator("table")).toContainText("CAPEX");
     await expect(page.locator("table")).toContainText("Reservado");
     await expect(page.locator("table")).toContainText("12.000,00");
-    await expect(page.locator("table")).toContainText("Diretor de TI");
-    await expect(page.locator("table")).toContainText("diretor");
     await expect(page.locator("table")).toContainText("2026");
+
     await page.selectOption("#orders-expense-filter", "CAPEX");
     await expect(page.locator("table tbody tr")).toHaveCount(1);
     await expect(page.locator("table")).toContainText("MacBook Pro");
 
-    await page.selectOption("#orders-status-filter", "REJECTED");
+    await page.locator('#orders-status-tabs button[data-status="REJECTED"]').click();
     await expect(page.locator("table")).toContainText("Nenhum pedido encontrado");
     await page.getByRole("button", { name: "Limpar filtros" }).click();
     await expect(page.locator("table tbody tr")).toHaveCount(2);
@@ -334,21 +388,23 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator("table tbody tr")).toHaveCount(1);
     await expect(page.locator("table")).toContainText("Trello");
 
-    // Submit rejected structured order and confirm form values are preserved
-    await page.getByRole("tab", { name: "Pedido Estruturado" }).click();
-    const directForm = page.locator("#structured-order-form");
+    // Submit rejected structured order in modal and confirm modal stays open preserving fields
+    await page.click("#orders-manual-btn");
+    const directForm = page.locator("#order-form");
     await directForm.locator('input[name="itemName"]').fill("Trello");
     await directForm.locator('button[type="submit"]').click();
 
     const banner = page.locator("#banner");
     await expect(banner).toHaveClass(/error/);
     await expect(banner).toContainText("Use Jira Software.");
-    await expect(page.locator(".result-card")).toContainText("Use Jira Software.");
+    await expect(page.locator("#manual-order-dialog")).toBeVisible();
     await expect(directForm.locator('input[name="itemName"]')).toHaveValue("Trello");
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#manual-order-dialog")).toBeHidden();
 
-    // Clicking the table row opens the native modal lateral detail drawer with inline audit trail
-    const rowTriggerBtn = page.locator("table tbody tr").first().getByRole("button", { name: "Ver detalhe" });
-    await page.locator("table tbody tr").first().click();
+    // Clicking the table row opens the native modal lateral detail drawer with collapsible technical details
+    const firstRow = page.locator("table tbody tr").first();
+    await firstRow.click();
     expect(detailCalled).toBe(true);
     expect(drawerAuditCalled).toBe(true);
     const drawer = page.locator("#order-drawer");
@@ -357,18 +413,21 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(drawer).toContainText("2. Análise de política");
     await expect(drawer).toContainText("Sem reserva");
     await expect(drawer).toContainText("Use Jira Software.");
+    await expect(drawer.getByRole("button", { name: "Fechar detalhe do pedido" })).toBeFocused();
+    await expect(page.locator("#order-tech-details")).not.toHaveAttribute("open", "");
+    await page.locator("#order-tech-details > summary").click();
+    await expect(drawer).toContainText("SHADOW_IT_UNSANCTIONED_TOOL");
     await expect(drawer).toContainText("Alternativa homologada disponível: Jira Software.");
     await expect(drawer.getByRole("link", { name: "Ver trilha de auditoria" })).toHaveAttribute(
       "href",
       "#audit?orderId=55",
     );
     expect(await page.evaluate(() => Boolean(window.__xssDrawer))).toBe(false);
-    await expect(drawer.getByRole("button", { name: "Fechar detalhe do pedido" })).toBeFocused();
 
-    // Pressing Esc closes the drawer and restores focus to the row trigger button
+    // Pressing Esc closes the drawer and restores focus to the row
     await page.keyboard.press("Escape");
     await expect(drawer).toBeHidden();
-    await expect(rowTriggerBtn).toBeFocused();
+    await expect(firstRow).toBeFocused();
   });
 
   test("3c. Guided intake uses catalog autocomplete with stock/price hints and supplier dropdown with InfoSec badges", async ({
@@ -462,9 +521,9 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       return route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
     });
 
-    await page.goto("/");
+    await page.goto("/#orders");
     await connectSession(page, SAMPLE_JWT);
-    await page.getByRole("tab", { name: "Pedido Estruturado" }).click();
+    await page.click("#orders-manual-btn");
 
     await expect(page.locator("#direct-item-list option")).toHaveCount(2);
     const itemHint = page.locator("#direct-item-hint");
@@ -481,7 +540,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(itemHint).toHaveClass(/lookup-hint--danger/);
     await page.fill("#direct-item", "Notebook Dell");
 
-    await page.locator("#panel-structured summary").click();
+    await page.locator("#manual-order-advanced summary").click();
     const supplierSelect = page.locator("#direct-supplier");
     const supplierHint = page.locator("#direct-supplier-hint");
     await expect(supplierHint).toBeHidden();
@@ -499,19 +558,21 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(supplierHint).toContainText("InfoSec válido");
     await expect(supplierHint).toContainText("DPA assinado");
 
-    await page.locator('#structured-order-form button[type="submit"]').click();
+    await page.locator('#order-form button[type="submit"]').click();
     await expect.poll(() => submittedPayload?.supplierId).toBe(7);
     expect(submittedPayload.itemName).toBe("Notebook Dell");
-    await expect(itemHint).toBeHidden();
-    await expect(supplierHint).toBeHidden();
+    await expect(page.locator("#manual-order-dialog")).toBeHidden();
   });
 
-  test("4. Agent order form sends Idempotency-Key to /api/agent/orders and shows unified result card with cost/audit link", async ({
+  test("4. Agent order form sends Idempotency-Key to /api/agent/orders from #assistant and shows status with audit link", async ({
     page,
   }) => {
     let capturedKey = null;
-    await page.route("**/api/orders", (route) =>
+    await page.route("**/api/agent/conversations*", (route) =>
       route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/agent/orders/stream", (route) =>
+      route.fulfill({ status: 501, contentType: "application/json", body: "{}" }),
     );
     await page.route("**/api/agent/orders", (route) => {
       capturedKey = route.request().headers()["idempotency-key"];
@@ -533,7 +594,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       });
     });
 
-    await page.goto("/");
+    await page.goto("/#assistant");
     await connectSession(page, SAMPLE_JWT);
 
     const agentForm = page.locator("#agent-order-form");
@@ -541,22 +602,15 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await agentForm.locator('button[type="submit"]').click();
 
     await expect(page.locator("#banner")).toHaveClass(/error/);
+    await expect(page.locator("#banner")).toContainText("SHADOW_IT_UNSANCTIONED_TOOL");
     expect(capturedKey).toBeTruthy();
-    const resultCard = page.locator(".result-card");
-    await expect(resultCard).toBeVisible();
-    await expect(resultCard).toContainText("Shadow IT");
-    await expect(resultCard).toContainText("Rejeitado");
-    await expect(resultCard).toContainText("Custeio (OPEX)");
-    await expect(resultCard).toContainText("99");
-    await expect(resultCard).toContainText("120");
-    await expect(resultCard).toContainText("$0.000066");
-    await expect(resultCard.getByRole("link", { name: "Ver trilha de auditoria" })).toHaveAttribute(
-      "href",
-      "#audit?orderId=99",
-    );
+    const thread = page.locator("#agent-chat-thread");
+    await expect(thread).toContainText("Shadow IT detectado: use Jira Software.");
+    await expect(thread).toContainText("Rejeitado");
+    await expect(thread.getByRole("link", { name: "Pedido #99" })).toHaveAttribute("href", "#audit?orderId=99");
   });
 
-  test("5. Unauthorized UX shows guided 401 empty state across all 5 views without JWT", async ({ page }) => {
+  test("5. Unauthorized UX shows guided 401 empty state across all 6 views without JWT", async ({ page }) => {
     await page.route("**/api/**", (route) =>
       route.fulfill({
         status: 401,
@@ -565,7 +619,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       }),
     );
 
-    for (const view of ["orders", "approvals", "resources", "suppliers", "audit"]) {
+    for (const view of ["assistant", "orders", "approvals", "resources", "suppliers", "audit"]) {
       await page.goto(`/#${view}`);
       await expect(page.locator("body")).toContainText("Sessão necessária (401)");
       await expect(page.getByRole("button", { name: "Conectar sessão" }).first()).toBeVisible();
@@ -589,15 +643,24 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       return route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
     });
 
-    await page.goto("/");
+    await page.route("**/api/catalog*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.goto("/#orders");
     await connectSession(page, SAMPLE_JWT);
 
-    await page.getByRole("tab", { name: "Pedido Estruturado" }).click();
-    const directForm = page.locator("#structured-order-form");
+    await page.click("#orders-manual-btn");
+    const directForm = page.locator("#order-form");
     await directForm.locator('input[name="itemName"]').fill("Trello");
     await directForm.locator('input[name="quantity"]').fill("1");
     await directForm.locator('button[type="submit"]').click();
 
+    await expect(page.locator("#manual-order-dialog")).toBeVisible();
+    await expect(directForm.locator('input[name="itemName"]')).toHaveValue("Trello");
+    await expect(page.locator("#manual-order-feedback")).toContainText("SHADOW_IT_UNSANCTIONED_TOOL");
     const banner = page.locator("#banner");
     await expect(banner).toBeVisible();
     await expect(banner).toHaveAttribute("role", "alert");
@@ -606,6 +669,9 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(banner).toContainText("Shadow IT: ferramenta não homologada");
     await expect(banner).toContainText("SHADOW_IT_UNSANCTIONED_TOOL");
 
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#manual-order-dialog")).toBeHidden();
+    await expect(banner).toContainText("SHADOW_IT_UNSANCTIONED_TOOL");
     await page.click("#banner-dismiss");
     await expect(banner).toHaveClass(/hidden/);
   });
@@ -727,6 +793,16 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator(".detail-title")).toContainText("Notebook");
     await page.keyboard.press("Escape");
     await expect(page.locator("#inline-reject-reason")).toBeHidden();
+
+    // Shortcuts must be ignored while any <dialog[open]> (#session-dialog) is open
+    await expect(page.locator(".inbox-sticky-bar")).toBeVisible();
+    await page.click("#session-chip");
+    await expect(page.locator("#session-dialog")).toBeVisible();
+    await page.keyboard.press("j");
+    await page.keyboard.press("a");
+    await expect(page.locator(".detail-title")).toContainText("Notebook");
+    await expect(page.locator("#inline-approve-reason")).toHaveCount(0);
+    await page.click("#session-close-btn");
   });
 
   test("6c. Approvals inline rejection validates reason, submits quick chip, updates badge, and reaches empty state", async ({
@@ -938,9 +1014,21 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(capexCard).toContainText("Crítico");
     await expect(capexCard.locator(".seg-spent")).toHaveClass(/util--danger/);
 
-    // RN-03 explanatory note and partial inventory failure
-    await expect(page.locator("body")).toContainText("RN-03");
-    await expect(page.locator("body")).toContainText("INTERNAL_STOCK_OR_LICENSE_AVAILABLE");
+    // RN-03 technical jargon is hidden by default and revealed on demand via policy dialog
+    await expect(page.locator("#resources-policy-btn")).toBeVisible();
+    const policyDialog = page.locator("#resources-policy-dialog");
+    await expect(policyDialog).toBeHidden();
+    const visibleText = await page.locator("main").innerText();
+    expect(visibleText).not.toContain("RN-03");
+    expect(visibleText).not.toContain("INTERNAL_STOCK_OR_LICENSE_AVAILABLE");
+    await page.click("#resources-policy-btn");
+    await expect(policyDialog).toBeVisible();
+    await expect(policyDialog).toContainText("RN-03");
+    await expect(policyDialog).toContainText("HARDWARE_STOCK");
+    await expect(policyDialog).toContainText("SAAS_LICENSE_POOL");
+    await expect(policyDialog).toContainText("INTERNAL_STOCK_OR_LICENSE_AVAILABLE");
+    await page.keyboard.press("Escape");
+    await expect(policyDialog).toBeHidden();
     await expect(page.locator("body")).toContainText("DB error");
 
     // Refresh button reloads budgets
@@ -1047,6 +1135,19 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await page.locator("details.justification-details summary").first().click();
     await expect(page.locator("details.justification-details").first()).toContainText("Dentro da alçada automática.");
     expect(await page.evaluate(() => Boolean(window.__xssAudit))).toBe(false);
+
+    // Clicking a ledger row opens #audit-drawer with XSS-safe justification and technical metadata
+    const firstLedgerRow = page.locator("table tbody tr.ledger-row").first();
+    await firstLedgerRow.locator("td").nth(2).click();
+    const auditDrawer = page.locator("#audit-drawer");
+    await expect(auditDrawer).toBeVisible();
+    await expect(auditDrawer).toContainText("Dentro da alçada automática.");
+    await expect(auditDrawer).toContainText("AUTO_APPROVAL_UP_TO_500");
+    await expect(auditDrawer).toContainText("$0.000123");
+    await expect(auditDrawer.locator("img")).toHaveCount(0);
+    expect(await page.evaluate(() => Boolean(window.__xssAudit))).toBe(false);
+    await page.keyboard.press("Escape");
+    await expect(auditDrawer).toBeHidden();
 
     // Combined decision + rule filters active simultaneously update aggregated KPIs
     await page.selectOption("#audit-decision-filter", "HUMAN");
@@ -1360,27 +1461,35 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator("#suppliers-view")).toContainText("Inelegível InfoSec");
     expect(await page.evaluate(() => Boolean(window.__xssSup))).toBe(false);
 
-    // Update compliance DPA -> signed
+    // Update compliance DPA -> signed (via modal)
+    await page.getByRole("button", { name: "Editar conformidade" }).click();
+    await expect(page.locator("#supplier-compliance-dialog")).toBeVisible();
     await page.locator("#edit-supplier-dpa").check();
     await page.getByRole("button", { name: "Atualizar conformidade" }).click();
+    await expect(page.locator("#supplier-compliance-dialog")).toBeHidden();
     await expect(page.locator("#suppliers-view")).toContainText("Elegível");
 
-    // Link a new quote
+    // Link a new quote (via modal)
+    await page.getByRole("button", { name: "+ Vincular cotação" }).click();
+    await expect(page.locator("#quote-create-dialog")).toBeVisible();
     await page.selectOption("#new-quote-item", "11");
     await page.fill("#new-quote-price", "1200");
     await page.fill("#new-quote-days", "3");
-    await page.getByRole("button", { name: "Vincular cotação" }).click();
+    await page.locator('#new-quote-form button[type="submit"]').click();
+    await expect(page.locator("#quote-create-dialog")).toBeHidden();
     await expect(page.locator("#suppliers-view")).toContainText("Monitor 27");
 
-    // Create new catalog item
-    await page.getByRole("button", { name: "Novo item de catálogo" }).click();
+    // Create new catalog item (via modal)
+    await page.getByRole("button", { name: "+ Novo item de catálogo" }).click();
+    await expect(page.locator("#catalog-create-dialog")).toBeVisible();
     await page.fill("#new-catalog-name", "Figma Pro");
     await page.fill("#new-catalog-capability", "ui-design");
     await page.getByRole("button", { name: "Salvar item de catálogo" }).click();
+    await expect(page.locator("#catalog-create-dialog")).toBeHidden();
     await expect(page.locator("#banner")).toContainText("Figma Pro");
 
     // Inline quote edit validates blank values and persists valid update
-    await page.getByRole("button", { name: "Editar" }).first().click();
+    await page.getByRole("button", { name: "Editar", exact: true }).first().click();
     const editDaysInput = page.getByLabel("Prazo em dias de CRM PII");
     await editDaysInput.fill("");
     await page.getByRole("button", { name: "Salvar" }).click();
@@ -1395,16 +1504,25 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator("#suppliers-view")).toContainText("2 dia(s)");
 
     // Create new supplier -> test 409 persistent error banner first, then succeed
-    await page.getByRole("button", { name: "Novo fornecedor" }).click();
+    await page.getByRole("button", { name: "+ Novo fornecedor" }).click();
+    await expect(page.locator("#supplier-create-dialog")).toBeVisible();
     await page.fill("#new-supplier-name", "Duplicado");
     await page.getByRole("button", { name: "Salvar fornecedor" }).click();
+    await expect(page.locator("#supplier-create-dialog .modal-inline-feedback")).toBeVisible();
+    await expect(page.locator("#supplier-create-dialog .modal-inline-feedback")).toHaveAttribute("role", "alert");
+    await expect(page.locator("#supplier-create-dialog .modal-inline-feedback")).toContainText(
+      "Ja existe fornecedor cadastrado",
+    );
     await expect(page.locator("#banner")).toHaveAttribute("role", "alert");
     await expect(page.locator("#banner")).toContainText("Ja existe fornecedor cadastrado");
+    await page.keyboard.press("Escape");
     await page.click("#banner-dismiss");
 
+    await page.getByRole("button", { name: "+ Novo fornecedor" }).click();
     await page.fill("#new-supplier-name", "Dell Brasil");
     await page.fill("#new-supplier-expires", "2028-12-31");
     await page.getByRole("button", { name: "Salvar fornecedor" }).click();
+    await expect(page.locator("#supplier-create-dialog")).toBeHidden();
     await expect(page.locator(".detail-title")).toContainText("Dell Brasil");
     await expect(page.locator("#suppliers-view")).toContainText("Nenhuma cotação vinculada");
 
@@ -1552,7 +1670,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       });
     });
 
-    await page.goto("/");
+    await page.goto("/#assistant");
     await connectSession(page, SAMPLE_JWT);
 
     await page.fill("#agent-message", "Quero comprar monitor 27");
@@ -1562,7 +1680,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(thread).toHaveAttribute("aria-live", "polite");
     await expect(thread).toContainText("Quero comprar monitor 27");
     await expect(thread).toContainText("Quantas unidades de Monitor 27 você precisa?");
-    await expect(page.locator(".result-card")).toBeHidden();
+    await expect(page.locator("#agent-artifact-pane")).toBeHidden();
 
     const chip = thread.getByRole("button", { name: "2 unidades" });
     await expect(chip).toBeVisible();
@@ -1570,9 +1688,8 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
 
     await expect(thread).toContainText("2 unidades");
     await expect(thread).toContainText("Pedido criado para 2 monitores.");
-    await expect(page.locator(".result-card")).toBeVisible();
-    await expect(page.locator(".result-card")).toContainText("101");
-    await expect(page.locator(".result-card")).toContainText("Engenharia");
+    await expect(thread).toContainText("Pedido #101");
+    await expect(thread).toContainText("Engenharia");
 
     expect(captured).toHaveLength(2);
     expect(captured[0].body.conversationId ?? null).toBeNull();
@@ -1675,7 +1792,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       });
     });
 
-    await page.goto("/");
+    await page.goto("/#assistant");
     await connectSession(page, SAMPLE_JWT);
 
     await page.fill("#agent-message", "windows-server");
@@ -1687,7 +1804,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(thread).toContainText("4.500,50");
     await expect(thread).toContainText("Homologado");
     await expect(page.locator("#banner")).not.toHaveClass(/error/);
-    await expect(page.locator(".result-card")).toBeHidden();
+    await expect(page.locator("#agent-artifact-pane")).toBeHidden();
 
     await page.fill("#agent-message", "Qual meu saldo e pedidos?");
     await page.click('#agent-order-form button[type="submit"]');
@@ -1696,7 +1813,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(thread).toContainText("Notebook Dell");
     await expect(thread.getByRole("link", { name: "#88" })).toHaveAttribute("href", "#audit?orderId=88");
     await expect(page.locator("#banner")).not.toHaveClass(/error/);
-    await expect(page.locator(".result-card")).toBeHidden();
+    await expect(page.locator("#agent-artifact-pane")).toBeHidden();
   });
 
   test("23. PROCU-33: New conversation button resets conversationId and thread", async ({ page }) => {
@@ -1854,6 +1971,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator("#agent-chat-thread")).toContainText(xss);
     await expect(page.locator("#agent-chat-thread img")).toHaveCount(0);
 
+    await page.click('.nav-btn[data-view="orders"]');
     await page.locator("table tbody tr").first().click();
     await expect(page.locator("#order-drawer")).toContainText("Time beneficiário");
     await expect(page.locator("#order-drawer")).toContainText(xss);
@@ -1978,9 +2096,9 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await card.locator(".inclusion-just-input").fill("Ambiente de homologacao");
     await card.locator('button[type="submit"]').click();
 
-    await expect(page.locator("#agent-chat-thread")).toContainText("Solicitação #77 registrada");
-    await expect(page.locator("#agent-chat-thread")).toContainText("Em triagem");
-    await expect(page.locator("#agent-chat-thread")).toContainText(xssItem);
+    await expect(page.locator("#agent-artifact-pane")).toContainText("Solicitação #77 registrada");
+    await expect(page.locator("#agent-artifact-pane")).toContainText("Em triagem");
+    await expect(page.locator("#agent-artifact-pane")).toContainText(xssItem);
     const xssFired = await page.evaluate(() => Boolean(window.__xss34));
     expect(xssFired).toBe(false);
     expect(createdPayload.estimatedQuantity).toBe(4);
@@ -2032,6 +2150,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     // Regular manager does NOT see triage buttons
     await page.goto("/#suppliers");
     await connectSession(page, SAMPLE_JWT);
+    await page.click('[data-suppliers-tab="inclusion"]');
     await expect(page.locator("#catalog-inclusion-queue-host")).toContainText("windows-server");
     await expect(page.locator(".inclusion-triage-actions button")).toHaveCount(0);
 
@@ -2039,6 +2158,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await connectSession(page, DIRECTOR_JWT);
     await page.goto("/#audit");
     await page.goto("/#suppliers");
+    await page.click('[data-suppliers-tab="inclusion"]');
     await expect(page.locator("#catalog-inclusion-queue-host")).toContainText("Homologar item");
     await page.click('#catalog-inclusion-queue-host button:has-text("Homologar item")');
     await expect(page.locator("#catalog-inclusion-queue-host")).toContainText("Homologado");
@@ -2142,11 +2262,10 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       });
     });
 
-    await page.goto("/#new-order");
+    await page.goto("/#assistant");
     await connectSession(page, SAMPLE_JWT);
-    await page.click('button:has-text("Assistente IA")');
     await page.fill("#agent-message", "Quero 1 notebook para engenharia");
-    await page.click('#panel-agent button[type="submit"]');
+    await page.click('#agent-order-form button[type="submit"]');
 
     await expect(page.locator(".confirmation-preview-card")).toContainText("TechCorp Brasil");
     await expect(page.locator(".confirmation-preview-card")).toContainText("Diretor de TI");
@@ -2168,7 +2287,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     // Second preview: confirms successfully with Idempotency-Key
     forceConflict = false;
     await page.fill("#agent-message", "Mais 1 notebook");
-    await page.click('#panel-agent button[type="submit"]');
+    await page.click('#agent-order-form button[type="submit"]');
     await page.click('.confirmation-preview-card button:has-text("Confirmar envio")');
     await expect(page.locator(".confirmation-preview-card").last()).toContainText("Pedido #901 confirmado");
     expect(confirmCalls).toBe(2);
@@ -2246,11 +2365,10 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       };
     });
 
-    await page.goto("/#new-order");
+    await page.goto("/#assistant");
     await connectSession(page, SAMPLE_JWT);
-    await page.click('button:has-text("Assistente IA")');
     await page.fill("#agent-message", "Quais monitores temos?");
-    await page.click('#panel-agent button[type="submit"]');
+    await page.click('#agent-order-form button[type="submit"]');
 
     const progress = page.locator(".chat-bubble--progress");
     await expect(progress).toHaveAttribute("aria-live", "polite");
@@ -2310,11 +2428,10 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       });
     });
 
-    await page.goto("/#new-order");
+    await page.goto("/#assistant");
     await connectSession(page, SAMPLE_JWT);
-    await page.click('button:has-text("Assistente IA")');
     await page.fill("#agent-message", "Consultar saldo");
-    await page.click('#panel-agent button[type="submit"]');
+    await page.click('#agent-order-form button[type="submit"]');
 
     await expect(page.locator(".chat-bubble--assistant").last()).toContainText("Resposta via fallback síncrono.");
     await expect(page.locator(".chat-bubble--progress")).toHaveCount(0);
@@ -2391,13 +2508,12 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       };
     });
 
-    await page.goto("/#new-order");
+    await page.goto("/#assistant");
     await connectSession(page, SAMPLE_JWT);
-    await page.click('button:has-text("Assistente IA")');
 
     // Case 1: XSS step label + SSE error event
     await page.fill("#agent-message", "Teste erro stream");
-    await page.click('#panel-agent button[type="submit"]');
+    await page.click('#agent-order-form button[type="submit"]');
     await expect(page.locator(".chat-bubble--error").last()).toContainText("Conversa ocupada por outro turno.");
     await expect(page.locator(".chat-bubble--progress")).toHaveCount(0);
     const xssTriggered = await page.evaluate(() => window.__xssStream);
@@ -2408,13 +2524,13 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       window.__streamMode = "slow";
     });
     await page.fill("#agent-message", "Teste cancelar stream");
-    await page.click('#panel-agent button[type="submit"]');
+    await page.click('#agent-order-form button[type="submit"]');
     await expect(page.locator(".chat-bubble--progress")).toContainText("Executando agente...");
     await expect(page.locator("#agent-cancel-stream-btn")).toBeVisible();
     await page.click("#agent-cancel-stream-btn");
     await expect(page.locator(".chat-bubble--info").last()).toContainText("cancelada pelo usuário");
     await expect(page.locator(".chat-bubble--progress")).toHaveCount(0);
-    await expect(page.locator('#panel-agent button[type="submit"]')).toBeEnabled();
+    await expect(page.locator('#agent-order-form button[type="submit"]')).toBeEnabled();
     await expect(page.locator("#agent-cancel-stream-btn")).toBeHidden();
   });
 
@@ -2525,9 +2641,8 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       });
     });
 
-    await page.goto("/#new-order");
+    await page.goto("/#assistant");
     await connectSession(page, SAMPLE_JWT);
-    await page.click('button:has-text("Assistente IA")');
 
     // LGPD retention policy and history sidebar render
     await expect(page.locator("#agent-lgpd-retention-text")).toContainText("LGPD");
@@ -2546,7 +2661,6 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
 
     // Reload resumes active conversation from cross-session storage
     await page.reload();
-    await page.click('button:has-text("Assistente IA")');
     await expect(page.locator("#agent-chat-thread")).toContainText("Preciso de um mouse sem fio.");
 
     // Switch to expired conversation -> read-only hint & disabled composer
@@ -2554,7 +2668,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator("#agent-chat-thread")).toContainText("Conversa antiga arquivada.");
     await expect(page.locator("#agent-expired-hint")).toBeVisible();
     await expect(page.locator("#agent-message")).toBeDisabled();
-    await expect(page.locator('#panel-agent button[type="submit"]')).toBeDisabled();
+    await expect(page.locator('#agent-order-form button[type="submit"]')).toBeDisabled();
 
     // Switch back to active conversation and delete with inline confirmation
     await page.click(`#agent-history-list button[data-conversation-id="${activeId}"]`);
@@ -2672,9 +2786,8 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       });
     });
 
-    await page.goto("/#new-order");
+    await page.goto("/#assistant");
     await connectSession(page, SAMPLE_JWT);
-    await page.click('button:has-text("Assistente IA")');
 
     // Race 1: start deleting A, switch to B before DELETE resolves -> B stays open
     await page.click(`#agent-history-list button[data-conversation-id="${convA}"]`);
@@ -2689,13 +2802,13 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
 
     // Race 2: start streaming on B, switch to expired conversation -> submit stays disabled
     await page.fill("#agent-message", "Verificar estoque de monitores");
-    await page.click('#panel-agent button[type="submit"]');
+    await page.click('#agent-order-form button[type="submit"]');
     await page.click(`#agent-history-list button[data-conversation-id="${expiredId}"]`);
     await expect(page.locator("#agent-expired-hint")).toBeVisible();
     await expect(page.locator("#agent-message")).toBeDisabled();
-    await expect(page.locator('#panel-agent button[type="submit"]')).toBeDisabled();
+    await expect(page.locator('#agent-order-form button[type="submit"]')).toBeDisabled();
     await page.waitForTimeout(150);
-    await expect(page.locator('#panel-agent button[type="submit"]')).toBeDisabled();
+    await expect(page.locator('#agent-order-form button[type="submit"]')).toBeDisabled();
 
     // Disconnect clears scoped conversation key from localStorage/sessionStorage
     await page.click("#session-chip");
@@ -2787,9 +2900,8 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       });
     });
 
-    await page.goto("/#new-order");
+    await page.goto("/#assistant");
     await connectSession(page, SAMPLE_JWT);
-    await page.click('button:has-text("Assistente IA")');
 
     // Open saved conversation and verify historical inclusion card restoration
     await page.click(`#agent-history-list button[data-conversation-id="${convId}"]`);
@@ -2988,9 +3100,8 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       });
     });
 
-    await page.goto("/#new-order");
+    await page.goto("/#assistant");
     await connectSession(page, SAMPLE_JWT);
-    await page.click('button:has-text("Assistente IA")');
 
     // Expired conversation disables quick replies and preview buttons
     await page.click(`#agent-history-list button[data-conversation-id="${expiredId}"]`);
@@ -3115,13 +3226,12 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       };
     });
 
-    await page.goto("/#new-order");
+    await page.goto("/#assistant");
     await connectSession(page, SAMPLE_JWT);
-    await page.click('button:has-text("Assistente IA")');
 
     // Case 1: split CRLF chunks parsed cleanly
     await page.fill("#agent-message", "Teste CRLF");
-    await page.click('#panel-agent button[type="submit"]');
+    await page.click('#agent-order-form button[type="submit"]');
     await expect(page.locator(".chat-bubble--assistant").last()).toContainText("CRLF partido parseado com sucesso.");
 
     // Case 2: 200 text/html must NOT fall back to POST /api/agent/orders
@@ -3129,7 +3239,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       window.__sseMode = "html-proxy";
     });
     await page.fill("#agent-message", "Teste HTML proxy");
-    await page.click('#panel-agent button[type="submit"]');
+    await page.click('#agent-order-form button[type="submit"]');
     await expect(page.locator(".chat-bubble--error").last()).toContainText("text/event-stream");
     expect(await page.evaluate(() => window.__fallbackCalled)).toBe(0);
 
@@ -3169,7 +3279,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       window.__sseMode = "hang-for-route-abort";
     });
     await page.fill("#agent-message", "Teste abort na troca de rota");
-    await page.click('#panel-agent button[type="submit"]');
+    await page.click('#agent-order-form button[type="submit"]');
     await expect.poll(() => page.evaluate(() => window.__hangStreamStarted)).toBe(true);
     await page.click('.nav-btn[data-view="audit"]');
     await expect.poll(() => page.evaluate(() => window.__routeAbortFired)).toBe(true);
@@ -3213,6 +3323,8 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await connectSession(page, SAMPLE_JWT);
 
     await expect(page.locator("#suppliers-view")).toContainText("Acme Corp");
+    await expect(page.locator('[data-suppliers-tab="inclusion"] .tab-error-dot')).toBeVisible();
+    await page.click('[data-suppliers-tab="inclusion"]');
     await expect(page.locator("#catalog-inclusion-queue-host")).toContainText("Falha temporária na fila de inclusão.");
 
     const ruleLabels = await page.evaluate(async () => {
@@ -3315,13 +3427,12 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       }),
     );
 
-    await page.goto("/#new-order");
+    await page.goto("/#assistant");
     await connectSession(page, SAMPLE_JWT);
-    await page.click('button:has-text("Assistente IA")');
 
     // Turn 1: preview card 1 is active
     await page.fill("#agent-message", "Quero 1 monitor 27 polegadas para engenharia");
-    await page.click('#panel-agent button[type="submit"]');
+    await page.click('#agent-order-form button[type="submit"]');
 
     const cards = page.locator(".confirmation-preview-card");
     await expect(cards).toHaveCount(1);
@@ -3330,7 +3441,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
 
     // Turn 2: newer preview supersedes Turn 1 card
     await page.fill("#agent-message", "Na verdade quero 2 monitores 27 polegadas");
-    await page.click('#panel-agent button[type="submit"]');
+    await page.click('#agent-order-form button[type="submit"]');
 
     await expect(cards).toHaveCount(2);
     await expect(cards.first()).toHaveClass(/confirmation-preview-card--superseded/);
@@ -3460,12 +3571,11 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       }),
     );
 
-    await page.goto("/#new-order");
+    await page.goto("/#assistant");
     await connectSession(page, SAMPLE_JWT);
-    await page.click('button:has-text("Assistente IA")');
 
     await page.fill("#agent-message", "Quero 1 monitor 27 polegadas para plataforma");
-    await page.click('#panel-agent button[type="submit"]');
+    await page.click('#agent-order-form button[type="submit"]');
 
     const card = page.locator(".confirmation-preview-card").first();
     await expect(card).toBeVisible();
@@ -3480,7 +3590,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       window.__streamMode = "slow";
     });
     await page.fill("#agent-message", "Quero ajustar para 2 monitores");
-    await page.click('#panel-agent button[type="submit"]');
+    await page.click('#agent-order-form button[type="submit"]');
 
     await expect(card).toHaveClass(/confirmation-preview-card--superseded/);
     await expect(adjustBtn).toBeDisabled();
@@ -3490,5 +3600,658 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(card).not.toHaveClass(/confirmation-preview-card--superseded/);
     await expect(staleBtn).toBeDisabled();
     await expect(adjustBtn).toBeEnabled();
+  });
+
+  test("Slice 2: confirmation preview retries with same pendingConfirmKey on 500 error", async ({ page }) => {
+    const keys = [];
+    let attempt = 0;
+    await page.route("**/api/agent/conversations*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/budgets*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/agent/orders/stream", (route) =>
+      route.fulfill({ status: 501, contentType: "application/json", body: "{}" }),
+    );
+    await page.route("**/api/agent/orders", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          conversationId: "conv-retry-1",
+          responseMode: "CLARIFICATION",
+          ruleTriggered: "CONFIRMATION_REQUIRED",
+          justification: "Confirme o pedido.",
+          confirmationPreview: {
+            itemName: "Monitor 27",
+            quantity: 1,
+            supplierId: 10,
+            supplierName: "TechCorp",
+            deliveryDays: 5,
+            unitPrice: 1200,
+            totalAmount: 1200,
+            expenseType: "CAPEX",
+            expectedApproverRole: "IT_MANAGER",
+            predictedStatus: "PENDING_APPROVAL",
+          },
+          quickReplies: [],
+          catalogOptions: [],
+          orderSummaries: [],
+          budgetSummaries: [],
+        }),
+      }),
+    );
+    await page.route("**/api/agent/orders/confirm", (route) => {
+      attempt += 1;
+      keys.push(route.request().headers()["idempotency-key"]);
+      if (attempt === 1) {
+        return route.fulfill({
+          status: 500,
+          contentType: "application/problem+json",
+          body: JSON.stringify({ detail: "Erro transitório no backend." }),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          conversationId: "conv-retry-1",
+          responseMode: "TRANSACTION",
+          purchaseOrderId: 777,
+          status: "PENDING_APPROVAL",
+          totalAmount: 1200,
+          justification: "Pedido #777 criado após retry.",
+          quickReplies: [],
+          catalogOptions: [],
+          orderSummaries: [],
+          budgetSummaries: [],
+        }),
+      });
+    });
+
+    await page.goto("/#assistant");
+    await connectSession(page, SAMPLE_JWT);
+    await page.fill("#agent-message", "1 monitor 27");
+    await page.click('#agent-order-form button[type="submit"]');
+
+    const confirmBtn = page.locator('#agent-artifact-pane button:has-text("Confirmar envio")');
+    await expect(confirmBtn).toBeVisible();
+    await confirmBtn.click();
+    await expect(page.locator(".confirmation-preview-feedback")).toContainText("Erro transitório");
+    await expect(confirmBtn).toBeEnabled();
+
+    await confirmBtn.click();
+    await expect(page.locator("#agent-artifact-pane")).toContainText("Pedido #777 confirmado");
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+  });
+
+  test("Slice 2: artifact pane renders optional budget progress and silently hides on 403/500", async ({ page }) => {
+    let budgetStatus = 200;
+    await page.route("**/api/agent/conversations*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/budgets*", (route) => {
+      if (budgetStatus !== 200) {
+        return route.fulfill({ status: budgetStatus, contentType: "application/json", body: "{}" });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([
+          {
+            department: "TI",
+            expenseType: "CAPEX",
+            totalBudget: 100000,
+            spentBudget: 40000,
+            reservedBudget: 10000,
+            availableBudget: 50000,
+          },
+        ]),
+      });
+    });
+    await page.route("**/api/agent/orders/stream", (route) =>
+      route.fulfill({ status: 501, contentType: "application/json", body: "{}" }),
+    );
+    await page.route("**/api/agent/orders", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          conversationId: "conv-budget-1",
+          responseMode: "CLARIFICATION",
+          ruleTriggered: "CONFIRMATION_REQUIRED",
+          justification: "Revise.",
+          confirmationPreview: {
+            itemName: "Notebook",
+            quantity: 1,
+            supplierId: 10,
+            supplierName: "TechCorp",
+            unitPrice: 5000,
+            totalAmount: 5000,
+            expenseType: "CAPEX",
+            expectedApproverRole: "IT_DIRECTOR",
+            predictedStatus: "PENDING_APPROVAL",
+          },
+          quickReplies: [],
+          catalogOptions: [],
+          orderSummaries: [],
+          budgetSummaries: [],
+        }),
+      }),
+    );
+
+    await page.goto("/#assistant");
+    await connectSession(page, SAMPLE_JWT);
+    await page.fill("#agent-message", "1 notebook");
+    await page.click('#agent-order-form button[type="submit"]');
+    await expect(page.locator("#agent-artifact-pane progress.artifact-budget-progress")).toBeVisible();
+    await expect(page.locator("#agent-artifact-pane")).toContainText("50% comprometido");
+
+    budgetStatus = 403;
+    await page.click("#agent-new-conversation-btn");
+    await page.fill("#agent-message", "1 notebook novamente");
+    await page.click('#agent-order-form button[type="submit"]');
+    await expect(page.locator('#agent-artifact-pane button:has-text("Confirmar envio")')).toBeEnabled();
+    await expect(page.locator("#agent-artifact-pane progress.artifact-budget-progress")).toHaveCount(0);
+    await expect(page.locator("#banner")).not.toHaveClass(/error/);
+  });
+
+  test("Slice 2: assistant displays explicit 401 state when disconnected and on 401 conversations API", async ({
+    page,
+  }) => {
+    await page.goto("/#assistant");
+    await expect(page.locator("#assistant-auth-host")).toBeVisible();
+    await expect(page.locator("#assistant-auth-host")).toContainText("Sessão necessária (401)");
+    await expect(page.locator("#assistant-workspace")).toBeHidden();
+
+    await page.route("**/api/agent/conversations*", (route) =>
+      route.fulfill({ status: 401, contentType: "application/problem+json", body: "{}" }),
+    );
+    await connectSession(page, SAMPLE_JWT);
+    await expect(page.locator("#assistant-auth-host")).toBeVisible();
+    await expect(page.locator("#assistant-auth-host")).toContainText("Sessão necessária (401)");
+  });
+
+  test("Slice 2: switching conversation during in-flight /confirm prevents cross-conversation leak", async ({
+    page,
+  }) => {
+    const convA = "aaaa1111-1111-1111-1111-111111111111";
+    const convB = "bbbb2222-2222-2222-2222-222222222222";
+    await page.route("**/api/agent/conversations?*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([
+          { conversationId: convA, department: "TI", status: "ACTIVE", updatedAt: "2026-12-28T10:00:00Z" },
+          { conversationId: convB, department: "TI", status: "ACTIVE", updatedAt: "2026-12-28T11:00:00Z" },
+        ]),
+      }),
+    );
+    await page.route(`**/api/agent/conversations/${convA}`, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          conversationId: convA,
+          department: "TI",
+          status: "ACTIVE",
+          messages: [
+            {
+              role: "ASSISTANT",
+              responseMode: "CLARIFICATION",
+              content: "Prévia A",
+              structuredPayload: {
+                ruleTriggered: "CONFIRMATION_REQUIRED",
+                confirmationPreview: {
+                  itemName: "Item A",
+                  quantity: 1,
+                  supplierId: 1,
+                  supplierName: "Forn A",
+                  unitPrice: 1000,
+                  totalAmount: 1000,
+                  expenseType: "OPEX",
+                  predictedStatus: "PENDING_APPROVAL",
+                },
+              },
+            },
+          ],
+        }),
+      }),
+    );
+    await page.route(`**/api/agent/conversations/${convB}`, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          conversationId: convB,
+          department: "TI",
+          status: "ACTIVE",
+          messages: [{ role: "ASSISTANT", responseMode: "QUERY", content: "Conversa B limpa." }],
+        }),
+      }),
+    );
+    await page.route("**/api/budgets*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/agent/orders/confirm", async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      try {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            conversationId: convA,
+            responseMode: "TRANSACTION",
+            purchaseOrderId: 999,
+            status: "APPROVED",
+            justification: "VAZOU_CONVERSA_A",
+            quickReplies: [],
+            catalogOptions: [],
+            orderSummaries: [],
+            budgetSummaries: [],
+          }),
+        });
+      } catch {
+        // Request aborted by client on conversation switch.
+      }
+    });
+
+    await page.goto("/#assistant");
+    await connectSession(page, SAMPLE_JWT);
+    await page.click(`#agent-history-list button[data-conversation-id="${convA}"]`);
+    await page.click('#agent-artifact-pane button:has-text("Confirmar envio")');
+    await page.click(`#agent-history-list button[data-conversation-id="${convB}"]`);
+    await expect(page.locator("#agent-chat-thread")).toContainText("Conversa B limpa.");
+    await page.waitForTimeout(600);
+    await expect(page.locator("#agent-chat-thread")).not.toContainText("VAZOU_CONVERSA_A");
+    await expect(page.locator("#agent-chat-thread")).not.toContainText("999");
+  });
+
+  test("Slice 2: history panel toggles cleanly on viewport <= 1140px", async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.route("**/api/agent/conversations*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+
+    await page.goto("/#assistant");
+    await connectSession(page, SAMPLE_JWT);
+    const toggle = page.locator("#agent-history-toggle-btn");
+    const panel = page.locator("#agent-history-panel");
+    await expect(toggle).toBeVisible();
+    await expect(panel).not.toHaveClass(/is-open/);
+    await toggle.click();
+    await expect(panel).toHaveClass(/is-open/);
+    await page.locator(".agent-history-close-btn").click();
+    await expect(panel).not.toHaveClass(/is-open/);
+  });
+
+  test("Slice 3: Editar no formulário in #assistant opens #manual-order-dialog prefilled with lookups loaded on demand", async ({
+    page,
+  }) => {
+    let catalogCalls = 0;
+    let supplierCalls = 0;
+    await page.route("**/api/agent/conversations*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/budgets*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog*", (route) => {
+      catalogCalls += 1;
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([
+          {
+            id: 1,
+            itemName: "Notebook Dell",
+            sanctioned: true,
+            referenceUnitPrice: 6000,
+            expenseType: "CAPEX",
+            availableInternalQuantity: 1,
+          },
+        ]),
+      });
+    });
+    await page.route("**/api/suppliers*", (route) => {
+      supplierCalls += 1;
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([
+          {
+            id: 10,
+            name: "TechCorp Brasil",
+            status: "ACTIVE",
+            infosecCertified: true,
+            infosecValid: true,
+            dpaSigned: true,
+          },
+        ]),
+      });
+    });
+    await page.route("**/api/agent/orders/stream", (route) =>
+      route.fulfill({ status: 501, contentType: "application/json", body: "{}" }),
+    );
+    await page.route("**/api/agent/orders", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          conversationId: "conv-prefill-1",
+          responseMode: "CLARIFICATION",
+          ruleTriggered: "CONFIRMATION_REQUIRED",
+          justification: "Revise os dados.",
+          confirmationPreview: {
+            itemName: "Notebook Dell",
+            quantity: 2,
+            supplierId: 10,
+            supplierName: "TechCorp Brasil",
+            maxDeliveryDays: 7,
+            unitPrice: 6000,
+            totalAmount: 12000,
+            expenseType: "CAPEX",
+            expectedApproverRole: "IT_DIRECTOR",
+            predictedStatus: "PENDING_APPROVAL",
+          },
+          quickReplies: [],
+          catalogOptions: [],
+          orderSummaries: [],
+          budgetSummaries: [],
+        }),
+      }),
+    );
+
+    await page.goto("/#assistant");
+    await connectSession(page, SAMPLE_JWT);
+    expect(catalogCalls).toBe(0);
+    await page.fill("#agent-message", "2 notebooks");
+    await page.click('#agent-order-form button[type="submit"]');
+    await page.click('#agent-artifact-pane button:has-text("Editar no formulário")');
+
+    await expect(page.locator("#manual-order-dialog")).toBeVisible();
+    await expect(page.locator("#direct-item")).toHaveValue("Notebook Dell");
+    await expect(page.locator("#direct-quantity")).toHaveValue("2");
+    await expect(page.locator("#direct-sla")).toHaveValue("7");
+    await expect.poll(() => catalogCalls).toBeGreaterThan(0);
+    await expect.poll(() => supplierCalls).toBeGreaterThan(0);
+    await expect(page.locator("#direct-supplier")).toHaveValue("10");
+  });
+
+  test("Slice 3: manual order modal reuses Idempotency-Key on recoverable 500 retry", async ({ page }) => {
+    const keys = [];
+    let attempt = 0;
+    await page.route("**/api/catalog*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/orders", (route) => {
+      if (route.request().method() === "POST") {
+        attempt += 1;
+        keys.push(route.request().headers()["idempotency-key"]);
+        if (attempt === 1) {
+          return route.fulfill({
+            status: 500,
+            contentType: "application/problem+json",
+            body: JSON.stringify({ detail: "Falha temporária no servidor." }),
+          });
+        }
+        return route.fulfill({
+          status: 201,
+          contentType: "application/json",
+          body: JSON.stringify({
+            id: 505,
+            itemName: "Monitor 27",
+            quantity: 1,
+            totalAmount: 1400,
+            expenseType: "CAPEX",
+            budgetState: "RESERVED",
+            status: "PENDING_APPROVAL",
+          }),
+        });
+      }
+      return route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+    });
+
+    await page.goto("/#orders");
+    await connectSession(page, SAMPLE_JWT);
+    await page.click("#orders-manual-btn");
+    await page.fill("#direct-item", "Monitor 27");
+    await page.click('#order-form button[type="submit"]');
+    await expect(page.locator("#manual-order-feedback")).toContainText("Falha temporária");
+    await expect(page.locator("#manual-order-dialog")).toBeVisible();
+
+    await page.click('#order-form button[type="submit"]');
+    await expect(page.locator("#manual-order-dialog")).toBeHidden();
+    await expect(page.locator(".result-card")).toContainText("#505");
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+  });
+
+  test("Audit fix 1: sending a new turn while /confirm is in flight warns and does not corrupt confirmation state", async ({
+    page,
+  }) => {
+    let agentTurnCalls = 0;
+    let releaseConfirm = null;
+    await page.route("**/api/agent/conversations*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/budgets*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/agent/orders/stream", (route) =>
+      route.fulfill({ status: 501, contentType: "application/json", body: "{}" }),
+    );
+    await page.route("**/api/agent/orders", (route) => {
+      agentTurnCalls += 1;
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          conversationId: "conv-race-1",
+          responseMode: "CLARIFICATION",
+          ruleTriggered: "CONFIRMATION_REQUIRED",
+          justification: "Revise o pedido.",
+          confirmationPreview: {
+            itemName: "Monitor 27",
+            quantity: 1,
+            supplierId: 10,
+            supplierName: "TechCorp",
+            unitPrice: 1200,
+            totalAmount: 1200,
+            expenseType: "CAPEX",
+            expectedApproverRole: "IT_MANAGER",
+            predictedStatus: "PENDING_APPROVAL",
+          },
+          quickReplies: [],
+          catalogOptions: [],
+          orderSummaries: [],
+          budgetSummaries: [],
+        }),
+      });
+    });
+    await page.route("**/api/agent/orders/confirm", async (route) => {
+      await new Promise((resolve) => {
+        releaseConfirm = resolve;
+      });
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          conversationId: "conv-race-1",
+          responseMode: "TRANSACTION",
+          purchaseOrderId: 808,
+          status: "PENDING_APPROVAL",
+          totalAmount: 1200,
+          justification: "Pedido #808 confirmado.",
+          quickReplies: [],
+          catalogOptions: [],
+          orderSummaries: [],
+          budgetSummaries: [],
+        }),
+      });
+    });
+
+    await page.goto("/#assistant");
+    await connectSession(page, SAMPLE_JWT);
+    await page.fill("#agent-message", "1 monitor");
+    await page.click('#agent-order-form button[type="submit"]');
+    await page.click('#agent-artifact-pane button:has-text("Confirmar envio")');
+
+    await page.fill("#agent-message", "Nova mensagem paralela");
+    await page.click('#agent-order-form button[type="submit"]');
+    await expect(page.locator("#banner")).toContainText("Aguarde a confirmação do pedido em andamento");
+    expect(agentTurnCalls).toBe(1);
+
+    releaseConfirm();
+    await expect(page.locator("#agent-artifact-pane")).toContainText("Pedido #808 confirmado");
+  });
+
+  test("Audit fix 2: #suppliers CRUD modal displays inline role=alert with ruleTriggered without closing dialog", async ({
+    page,
+  }) => {
+    const DIRECTOR_JWT = makeJwt({
+      sub: "diretor",
+      roles: ["ROLE_IT_DIRECTOR"],
+      department_id: "TI",
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    });
+    await page.route("**/api/suppliers", (route) => {
+      if (route.request().method() === "POST") {
+        return route.fulfill({
+          status: 422,
+          contentType: "application/problem+json",
+          body: JSON.stringify({
+            detail: "Fornecedor sem certificação obrigatória.",
+            ruleTriggered: "SUPPLIER_INFOSEC_REQUIRED",
+          }),
+        });
+      }
+      return route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+    });
+    await page.route("**/api/catalog", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog/inclusion-requests", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+
+    await page.goto("/#suppliers");
+    await connectSession(page, DIRECTOR_JWT);
+    await page.getByRole("button", { name: "+ Novo fornecedor" }).click();
+    await page.fill("#new-supplier-name", "Inseguro Corp");
+    await page.getByRole("button", { name: "Salvar fornecedor" }).click();
+
+    const modalAlert = page.locator("#supplier-create-dialog .modal-inline-feedback");
+    await expect(modalAlert).toBeVisible();
+    await expect(modalAlert).toHaveAttribute("role", "alert");
+    await expect(modalAlert).toContainText("Fornecedor sem certificação obrigatória.");
+    await expect(modalAlert).toContainText("SUPPLIER_INFOSEC_REQUIRED");
+  });
+
+  test("Audit fix 3: terminal 422 rotates Idempotency-Key in /confirm and submitAgentTurn", async ({ page }) => {
+    const turnKeys = [];
+    const confirmKeys = [];
+    let turnAttempt = 0;
+    let confirmAttempt = 0;
+
+    await page.route("**/api/agent/conversations*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/budgets*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/agent/orders/stream", (route) =>
+      route.fulfill({ status: 501, contentType: "application/json", body: "{}" }),
+    );
+    await page.route("**/api/agent/orders", (route) => {
+      turnAttempt += 1;
+      turnKeys.push(route.request().headers()["idempotency-key"]);
+      if (turnAttempt === 1) {
+        return route.fulfill({
+          status: 422,
+          contentType: "application/problem+json",
+          body: JSON.stringify({ detail: "Item fora de política.", ruleTriggered: "SHADOW_IT_UNSANCTIONED_TOOL" }),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          conversationId: "conv-rotate-1",
+          responseMode: "CLARIFICATION",
+          ruleTriggered: "CONFIRMATION_REQUIRED",
+          justification: "Confirme.",
+          confirmationPreview: {
+            itemName: "Monitor 27",
+            quantity: 1,
+            supplierId: 10,
+            supplierName: "TechCorp",
+            unitPrice: 1200,
+            totalAmount: 1200,
+            expenseType: "CAPEX",
+            expectedApproverRole: "IT_MANAGER",
+            predictedStatus: "PENDING_APPROVAL",
+          },
+          quickReplies: [],
+          catalogOptions: [],
+          orderSummaries: [],
+          budgetSummaries: [],
+        }),
+      });
+    });
+    await page.route("**/api/agent/orders/confirm", (route) => {
+      confirmAttempt += 1;
+      confirmKeys.push(route.request().headers()["idempotency-key"]);
+      if (confirmAttempt === 1) {
+        return route.fulfill({
+          status: 422,
+          contentType: "application/problem+json",
+          body: JSON.stringify({ detail: "Orçamento insuficiente.", ruleTriggered: "INSUFFICIENT_BUDGET" }),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          conversationId: "conv-rotate-1",
+          responseMode: "TRANSACTION",
+          purchaseOrderId: 912,
+          status: "PENDING_APPROVAL",
+          totalAmount: 1200,
+          justification: "Pedido #912 criado.",
+          quickReplies: [],
+          catalogOptions: [],
+          orderSummaries: [],
+          budgetSummaries: [],
+        }),
+      });
+    });
+
+    await page.goto("/#assistant");
+    await connectSession(page, SAMPLE_JWT);
+    await page.fill("#agent-message", "Quero Trello");
+    await page.click('#agent-order-form button[type="submit"]');
+    await expect(page.locator("#banner")).toContainText("SHADOW_IT_UNSANCTIONED_TOOL");
+
+    // Re-submit same message without touching input: key MUST have rotated after terminal 422
+    await page.click('#agent-order-form button[type="submit"]');
+    await expect(page.locator('#agent-artifact-pane button:has-text("Confirmar envio")')).toBeVisible();
+    expect(turnKeys).toHaveLength(2);
+    expect(turnKeys[1]).not.toBe(turnKeys[0]);
+
+    // Confirm fails with terminal 422 -> second click MUST use a rotated key
+    await page.click('#agent-artifact-pane button:has-text("Confirmar envio")');
+    await expect(page.locator(".confirmation-preview-feedback")).toContainText("INSUFFICIENT_BUDGET");
+    await page.click('#agent-artifact-pane button:has-text("Confirmar envio")');
+    await expect(page.locator("#agent-artifact-pane")).toContainText("Pedido #912 confirmado");
+    expect(confirmKeys).toHaveLength(2);
+    expect(confirmKeys[1]).not.toBe(confirmKeys[0]);
   });
 });
