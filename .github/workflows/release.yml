@@ -71,7 +71,7 @@ jobs:
       - name: Cache Trivy vulnerability database
         uses: actions/cache@v4
         with:
-          path: ~/.cache/trivy
+          path: ${{ github.workspace }}/.cache/trivy
           key: trivy-db-${{ runner.os }}-${{ steps.cache-date.outputs.date }}
           restore-keys: |
             trivy-db-${{ runner.os }}-
@@ -89,7 +89,7 @@ jobs:
           vuln-type: os,library
           severity: CRITICAL,HIGH
           cache: 'false'
-          cache-dir: ~/.cache/trivy
+          cache-dir: ${{ github.workspace }}/.cache/trivy
 
       - name: Log in to GitHub Container Registry
         if: startsWith(github.ref, 'refs/tags/v')
