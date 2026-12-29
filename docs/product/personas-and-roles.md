@@ -8,7 +8,7 @@ Mapeamento entre as **personas de produto** ([conversational-agent.md](../prd/co
 
 | Persona | Papel JWT (`ROLE_*`) | Objetivos principais | Limites e invariantes |
 | :--- | :--- | :--- | :--- |
-| **Colaborador de TI (Solicitante)** | *Qualquer JWT válido* *(ilustrativamente `ROLE_EMPLOYEE`, não exigido em `SecurityConfig`)* | Pedir equipamentos/licenças em linguagem natural ou formulário estruturado; consultar orçamento, estoque, catálogo e (no V1) **próprios** pedidos via `listMyOrders`. | Não aprova/rejeita pedidos (`403`); não altera fornecedores/catálogo/cotações (`403`); não acessa conversas ou `listMyOrders` de terceiros (`404`/vazio no V1). |
+| **Colaborador de TI (Solicitante)** | *Qualquer JWT válido* *(ilustrativamente `ROLE_EMPLOYEE`, não exigido em `SecurityConfig`)* | Pedir equipamentos/licenças em linguagem natural ou formulário estruturado; consultar orçamento do próprio `department_id`, estoque, catálogo e **próprios** pedidos/auditoria. | Não aprova/rejeita pedidos (`403`); não altera fornecedores/catálogo/cotações (`403`); não acessa pedidos/auditoria/conversas de terceiros (`404`/vazio); não consulta orçamento de outro departamento (`403`). |
 | **Gestor de TI (Aprovador N1)** | `ROLE_IT_MANAGER` | Decidir pedidos `PENDING_APPROVAL` na faixa de alçada `IT_MANAGER` (`R$ 500,01..5.000,00`, `qty > 1` ou anti-split 24h). | Não pode decidir o próprio pedido (`422 SOD_VIOLATION`); não pode decidir pedido de `IT_DIRECTOR` (`422 INSUFFICIENT_APPROVER_ROLE`). |
 | **Diretor de TI (Aprovador N2 / Admin)** | `ROLE_IT_DIRECTOR` | Decidir pedidos até `R$ 25.000,00` (e herda capacidade de decidir N1); homologar/bloquear fornecedores, cadastrar itens no catálogo e atualizar cotações. | Não pode decidir o próprio pedido (`422 SOD_VIOLATION`); não pode aprovar acima de `R$ 25.000,00` nem sem saldo. |
 | **Administrador de Plataforma / Compras** | `ROLE_ADMIN` | Gerir cadastros mestres (fornecedores, catálogo, cotações) e consultar telemetria operacional (`/actuator/prometheus`, `/actuator/info`). | Sem permissão de aprovação humana salvo se também possuir `ROLE_IT_MANAGER`/`ROLE_IT_DIRECTOR`. |
@@ -25,12 +25,14 @@ Mapeamento entre as **personas de produto** ([conversational-agent.md](../prd/co
 | `/actuator/health`, `/liveness`, `/readiness` | Sim | Sim | Sim | Sim | Sim | Sim |
 | `/actuator/prometheus`, `/actuator/info` | Não (`401`) | Não (`403`) | Não (`403`) | Não (`403`) | Sim | Sim |
 | `POST /api/orders`, `POST /api/agent/orders`, `/stream`, `/confirm` | Não (`401`) | Sim | Sim | Sim | Sim | Sim |
-| `GET /api/orders`, `GET /api/orders/{id}` *(escopo global, não filtrado por `jwt.sub`)* | Não (`401`) | Sim | Sim | Sim | Sim | Sim |
+| `GET /api/orders`, `GET /api/orders/{id}` *(escopo por `jwt.sub`; `404` anti-IDOR)* | Não (`401`) | Próprios | Global | Global | Global | Global |
 | `GET` / `DELETE /api/agent/conversations/**` *(filtrado por `jwt.sub`)* | Não (`401`) | Próprias | Próprias | Próprias | Próprias | Próprias |
 | `POST /api/catalog/inclusion-requests`, `GET /api/catalog/inclusion-requests` | Não (`401`) | Próprias | Próprias | Global | Global | Próprias |
 | `POST /api/catalog/inclusion-requests/{id}/triage` | Não (`401`) | Não (`403`) | Não (`403`) | Sim | Sim | Não (`403`) |
 | `POST /api/catalog/embeddings/reindex` | Não (`401`) | Não (`403`) | Não (`403`) | Sim | Sim | Não (`403`) |
-| `GET /api/budgets`, `/api/inventory`, `/api/audit/**` | Não (`401`) | Sim | Sim | Sim | Sim | Sim |
+| `GET /api/budgets?department=` *(escopo por `department_id`; `403` para outro dept)* | Não (`401`) | Próprio dept | Global | Global | Global | Global |
+| `GET /api/audit`, `GET /api/audit/orders/{orderId}` *(escopo por `jwt.sub`; `404` anti-IDOR)* | Não (`401`) | Próprios | Global | Global | Global | Global |
+| `GET /api/inventory` | Não (`401`) | Sim | Sim | Sim | Sim | Sim |
 | `GET /api/catalog`, `/api/suppliers`, `/api/suppliers/{id}/quotes` | Não (`401`) | Sim | Sim | Sim | Sim | Sim |
 | `POST /api/approvals/{orderId}/decision` | Não (`401`) | Não (`403`) | Sim *(até N1)* | Sim *(N1 e N2)* | Não (`403`) | Não (`403`) |
 | `POST`/`PATCH` em `/api/suppliers/**` e `/api/catalog/**` | Não (`401`) | Não (`403`) | Não (`403`) | Sim | Sim | Não (`403`) |

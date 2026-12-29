@@ -111,7 +111,9 @@ public class CatalogEmbeddingIndexService implements InitializingBean {
      * starve newer items. Wraps around to {@code 0} once the tail is reached so transient failures
      * are retried on subsequent cycles.
      */
-    @Scheduled(fixedDelayString = "${procurement.embeddings.reindex-interval:PT1H}")
+    @Scheduled(
+            initialDelayString = "${procurement.embeddings.reindex-initial-delay:PT1H}",
+            fixedDelayString = "${procurement.embeddings.reindex-interval:PT1H}")
     public int reindexMissingEmbeddings() {
         if (!properties.enabled()) {
             return 0;

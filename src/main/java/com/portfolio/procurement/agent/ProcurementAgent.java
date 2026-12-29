@@ -1586,6 +1586,9 @@ public final class ProcurementAgent {
             }
             try {
                 JsonNode root = objectMapper.readTree(payload);
+                if (!root.isObject()) {
+                    continue;
+                }
                 String direct = extractTextOrNull(root.get("beneficiaryTeam"));
                 String sanitized = DepartmentScopeGuard.sanitizeBeneficiaryTeam(direct);
                 if (sanitized != null) {

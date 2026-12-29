@@ -67,12 +67,22 @@ public class OrderController {
     }
 
     @GetMapping("/{id}")
-    public OrderResponse getById(@PathVariable Long id) {
-        return OrderResponse.from(orderService.findById(id));
+    public OrderResponse getById(@PathVariable Long id, JwtAuthenticationToken authentication) {
+        if (jwtClaimExtractor.hasPrivilegedReadAccess(authentication)) {
+            return OrderResponse.from(orderService.findById(id));
+        }
+        String requester = jwtClaimExtractor.extractSubject(authentication.getToken());
+        return OrderResponse.from(orderService.findByIdForRequester(id, requester));
     }
 
     @GetMapping
-    public List<OrderResponse> listAll() {
-        return orderService.findAll().stream().map(OrderResponse::from).toList();
+    public List<OrderResponse> listAll(JwtAuthenticationToken authentication) {
+        if (jwtClaimExtractor.hasPrivilegedReadAccess(authentication)) {
+            return orderService.findAll().stream().map(OrderResponse::from).toList();
+        }
+        String requester = jwtClaimExtractor.extractSubject(authentication.getToken());
+        return orderService.findAllByRequester(requester).stream()
+                .map(OrderResponse::from)
+                .toList();
     }
 }

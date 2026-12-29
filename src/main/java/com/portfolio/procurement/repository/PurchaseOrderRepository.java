@@ -22,6 +22,13 @@ public interface PurchaseOrderRepository extends JpaRepository<PurchaseOrder, Lo
 
     @Query(
             "SELECT p FROM PurchaseOrder p "
+                    + "WHERE LOWER(TRIM(p.requester)) = LOWER(TRIM(:requester)) "
+                    + "ORDER BY p.createdAt DESC, p.id DESC")
+    List<PurchaseOrder> findByRequesterNormalizedOrderByCreatedAtDescIdDesc(
+            @Param("requester") String requester);
+
+    @Query(
+            "SELECT p FROM PurchaseOrder p "
                     + "WHERE p.id = :id AND LOWER(TRIM(p.requester)) = LOWER(TRIM(:requester))")
     Optional<PurchaseOrder> findByIdAndRequesterNormalized(
             @Param("id") Long id, @Param("requester") String requester);
