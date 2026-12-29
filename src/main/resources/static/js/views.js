@@ -363,6 +363,8 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
   // Tab 1: AI Assistant (Guided Chat UI - PROCU-33)
   let activeConversationId = sessionStorage.getItem(AGENT_CONVERSATION_STORAGE_KEY) || null;
   let agentSending = false;
+  let activeStreamController = null;
+  let conversationResetGeneration = 0;
   let agentKey = newIdempotencyKey();
 
   function setActiveConversationId(nextId) {
@@ -400,6 +402,10 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     class: "btn btn-secondary",
     text: "Nova conversa",
     onclick: () => {
+      conversationResetGeneration += 1;
+      if (activeStreamController) {
+        activeStreamController.abort();
+      }
       setActiveConversationId(null);
       agentThread.replaceChildren();
       resultBox.className = "card result-card hidden";
@@ -445,6 +451,18 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     text: "Enviar ao agente IA",
   });
 
+  const agentCancelBtn = el("button", {
+    id: "agent-cancel-stream-btn",
+    type: "button",
+    class: "btn btn-secondary hidden",
+    text: "Cancelar",
+    onclick: () => {
+      if (activeStreamController) {
+        activeStreamController.abort();
+      }
+    },
+  });
+
   const agentForm = el("form", { id: "agent-order-form" }, [
     sessionIdentityNote(session),
     buildReadOnlyIdentityRow("agent"),
@@ -455,7 +473,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       el("label", { for: "agent-message", text: "Descreva sua solicitação em linguagem natural" }),
       agentTextarea,
     ]),
-    agentSubmitBtn,
+    el("div", { class: "agent-form-actions" }, [agentSubmitBtn, agentCancelBtn]),
   ]);
 
   function scrollThreadToBottom() {
@@ -949,16 +967,82 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     scrollThreadToBottom();
   }
 
+  function createProgressBubble() {
+    const currentLabel = el("p", { class: "chat-bubble-text", text: "Iniciando processamento..." });
+    const stepList = el("ul", { class: "agent-step-list", "aria-label": "Etapas executadas" });
+    const stepRows = new Map();
+    const bubble = el(
+      "div",
+      {
+        class: "chat-bubble chat-bubble--progress",
+        role: "status",
+        "aria-live": "polite",
+        "aria-label": "Progresso da execução do agente",
+      },
+      [
+        el("div", { class: "chat-bubble-meta" }, [
+          el("span", { class: "agent-step-dot", "aria-hidden": "true" }),
+          el("strong", { text: "Processando solicitação..." }),
+        ]),
+        currentLabel,
+        stepList,
+      ],
+    );
+    agentThread.append(bubble);
+    scrollThreadToBottom();
+
+    return {
+      updateStep(stepEvent) {
+        const key = String(stepEvent?.step || stepEvent?.label || "").trim();
+        const label = String(stepEvent?.label || key || "Processando etapa...");
+        const status = String(stepEvent?.status || "IN_PROGRESS").toUpperCase();
+        const isDone = status === "COMPLETED" || status === "DONE";
+        currentLabel.textContent = label;
+
+        if (!key) {
+          scrollThreadToBottom();
+          return;
+        }
+        let row = stepRows.get(key);
+        if (!row) {
+          row = el("li", { class: "agent-step-item", text: label });
+          stepRows.set(key, row);
+          stepList.append(row);
+        } else {
+          row.textContent = label;
+        }
+        row.className = isDone ? "agent-step-item agent-step-item--done" : "agent-step-item agent-step-item--active";
+        scrollThreadToBottom();
+      },
+      remove() {
+        bubble.remove();
+      },
+    };
+  }
+
+  function appendInfoBubble(title, message) {
+    const bubble = el("div", { class: "chat-bubble chat-bubble--info", role: "status" }, [
+      el("div", { class: "chat-bubble-meta" }, [el("strong", { text: title })]),
+      el("p", { class: "chat-bubble-text", text: message }),
+    ]);
+    agentThread.append(bubble);
+    scrollThreadToBottom();
+  }
+
   async function submitAgentTurn(messageText, idempotencyKey) {
     const cleanMessage = String(messageText || "").trim();
     if (!cleanMessage || agentSending) return;
 
     agentSending = true;
+    activeStreamController = new AbortController();
+    const turnGeneration = conversationResetGeneration;
     const originalText = agentSubmitBtn.textContent;
     agentSubmitBtn.disabled = true;
     agentSubmitBtn.textContent = "Enviando...";
+    agentCancelBtn.classList.remove("hidden");
     disablePreviousQuickReplies();
     appendUserBubble(cleanMessage);
+    const progress = createProgressBubble();
 
     try {
       const payload = {
@@ -970,7 +1054,15 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
         payload.conversationId = activeConversationId;
       }
 
-      const resp = await api.createAgentOrder(payload, idempotencyKey);
+      const resp = await api.streamAgentOrder(payload, {
+        idempotencyKey,
+        signal: activeStreamController.signal,
+        onStep: (stepEvent) => {
+          if (!isActive()) return;
+          progress.updateStep(stepEvent);
+        },
+      });
+      progress.remove();
       if (!isActive()) return;
 
       if (resp.conversationId) {
@@ -1028,13 +1120,21 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
         await loadOrdersTable({ isPostSubmitReload: true });
       }
     } catch (err) {
-      if (isActive()) {
-        const isResettable = err.status === 404 || err.ruleTriggered === "CONVERSATION_EXPIRED";
-        notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
-        appendErrorBubble(err.message, err.ruleTriggered, isResettable);
+      progress.remove();
+      if (isActive() && turnGeneration === conversationResetGeneration) {
+        if (err?.code === "USER_ABORT") {
+          notify("Solicitação cancelada.", "info");
+          appendInfoBubble("Solicitação cancelada", "A execução em andamento foi cancelada pelo usuário.");
+        } else {
+          const isResettable = err.status === 404 || err.ruleTriggered === "CONVERSATION_EXPIRED";
+          notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
+          appendErrorBubble(err.message, err.ruleTriggered, isResettable);
+        }
       }
     } finally {
+      activeStreamController = null;
       agentSending = false;
+      agentCancelBtn.classList.add("hidden");
       agentSubmitBtn.disabled = false;
       agentSubmitBtn.textContent = originalText;
     }

@@ -540,8 +540,8 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await agentForm.locator('textarea[name="message"]').fill("Quero comprar Trello gratuito para o time");
     await agentForm.locator('button[type="submit"]').click();
 
-    expect(capturedKey).toBeTruthy();
     await expect(page.locator("#banner")).toHaveClass(/error/);
+    expect(capturedKey).toBeTruthy();
     const resultCard = page.locator(".result-card");
     await expect(resultCard).toBeVisible();
     await expect(resultCard).toContainText("Shadow IT");
@@ -1747,6 +1747,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await page.fill("#agent-message", "Nova consulta");
     await page.click('#agent-order-form button[type="submit"]');
     await expect(page.locator("#agent-chat-thread")).toContainText("Nova consulta");
+    await expect(page.locator("#agent-chat-thread")).toContainText("Primeira resposta.");
 
     expect(sentConvIds).toEqual([null, null]);
   });
@@ -2171,5 +2172,249 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await page.click('.confirmation-preview-card button:has-text("Confirmar envio")');
     await expect(page.locator(".confirmation-preview-card").last()).toContainText("Pedido #901 confirmado");
     expect(confirmCalls).toBe(2);
+  });
+
+  test("25. PROCU-41: Streams progressive steps via fetch SSE with Bearer & Idempotency-Key and removes progress bubble on result", async ({
+    page,
+  }) => {
+    await page.route("**/api/orders", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.addInitScript(() => {
+      const originalFetch = window.fetch.bind(window);
+      window.__streamHeaders = null;
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input?.url || "";
+        if (url.endsWith("/api/agent/orders/stream")) {
+          const headersObj = {};
+          const h = new Headers(init?.headers || {});
+          h.forEach((v, k) => {
+            headersObj[k.toLowerCase()] = v;
+          });
+          window.__streamHeaders = headersObj;
+          const encoder = new TextEncoder();
+          const stream = new ReadableStream({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode(
+                  'event: step\ndata: {"step":"CLASSIFYING_INTENT","label":"Classificando intenção...","status":"IN_PROGRESS"}\n\n',
+                ),
+              );
+              setTimeout(() => {
+                controller.enqueue(
+                  encoder.encode(
+                    'event: step\ndata: {"step":"SEARCHING_CATALOG","label":"Consultando catálogo...","status":"COMPLETED"}\n\n',
+                  ),
+                );
+              }, 80);
+              setTimeout(() => {
+                const payload = {
+                  conversationId: "conv-stream-1",
+                  responseMode: "QUERY",
+                  purchaseOrderId: null,
+                  status: null,
+                  expenseType: null,
+                  requiredApproverRole: null,
+                  totalAmount: null,
+                  ruleTriggered: null,
+                  justification: "Encontrei 2 monitores disponíveis no catálogo.",
+                  quickReplies: [],
+                  catalogOptions: [],
+                  orderSummaries: [],
+                  budgetSummaries: [],
+                  promptTokens: 0,
+                  completionTokens: 0,
+                  estimatedCostUsd: 0,
+                };
+                controller.enqueue(encoder.encode(`event: result\ndata: ${JSON.stringify(payload)}\n\n`));
+                controller.close();
+              }, 220);
+            },
+          });
+          return new Response(stream, {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream;charset=UTF-8" },
+          });
+        }
+        return originalFetch(input, init);
+      };
+    });
+
+    await page.goto("/#new-order");
+    await connectSession(page, SAMPLE_JWT);
+    await page.click('button:has-text("Assistente IA")');
+    await page.fill("#agent-message", "Quais monitores temos?");
+    await page.click('#panel-agent button[type="submit"]');
+
+    const progress = page.locator(".chat-bubble--progress");
+    await expect(progress).toHaveAttribute("aria-live", "polite");
+    await expect(progress).toContainText("Classificando intenção...");
+    await expect(progress).toContainText("Consultando catálogo...");
+
+    await expect(page.locator(".chat-bubble--assistant").last()).toContainText(
+      "Encontrei 2 monitores disponíveis no catálogo.",
+    );
+    await expect(page.locator(".chat-bubble--progress")).toHaveCount(0);
+
+    const headers = await page.evaluate(() => window.__streamHeaders);
+    expect(headers.authorization).toBe(`Bearer ${SAMPLE_JWT}`);
+    expect(headers["idempotency-key"]).toBeTruthy();
+    expect(headers.accept).toBe("text/event-stream");
+  });
+
+  test("26. PROCU-41: Gracefully falls back to POST /api/agent/orders when stream endpoint returns 501", async ({
+    page,
+  }) => {
+    await page.route("**/api/orders", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    let syncCalled = false;
+    await page.route("**/api/agent/orders/stream", (route) => {
+      route.fulfill({ status: 501, contentType: "application/json", body: "{}" });
+    });
+    await page.route("**/api/agent/orders", (route) => {
+      syncCalled = true;
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          conversationId: "conv-fallback-1",
+          responseMode: "QUERY",
+          purchaseOrderId: null,
+          status: null,
+          expenseType: null,
+          requiredApproverRole: null,
+          totalAmount: null,
+          ruleTriggered: null,
+          justification: "Resposta via fallback síncrono.",
+          quickReplies: [],
+          catalogOptions: [],
+          orderSummaries: [],
+          budgetSummaries: [],
+          promptTokens: 0,
+          completionTokens: 0,
+          estimatedCostUsd: 0,
+        }),
+      });
+    });
+
+    await page.goto("/#new-order");
+    await connectSession(page, SAMPLE_JWT);
+    await page.click('button:has-text("Assistente IA")');
+    await page.fill("#agent-message", "Consultar saldo");
+    await page.click('#panel-agent button[type="submit"]');
+
+    await expect(page.locator(".chat-bubble--assistant").last()).toContainText("Resposta via fallback síncrono.");
+    await expect(page.locator(".chat-bubble--progress")).toHaveCount(0);
+    expect(syncCalled).toBe(true);
+  });
+
+  test("27. PROCU-41: Handles SSE error event, user cancel/abort, and prevents XSS in step labels", async ({
+    page,
+  }) => {
+    await page.route("**/api/orders", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.addInitScript(() => {
+      const originalFetch = window.fetch.bind(window);
+      window.__streamMode = "error-xss";
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input?.url || "";
+        if (!url.endsWith("/api/agent/orders/stream")) {
+          return originalFetch(input, init);
+        }
+        const encoder = new TextEncoder();
+        if (window.__streamMode === "error-xss") {
+          const stream = new ReadableStream({
+            start(controller) {
+              const xssStep = {
+                step: "XSS_TEST",
+                label: '<img src=x onerror="window.__xssStream=1">Validando...',
+                status: "IN_PROGRESS",
+              };
+              controller.enqueue(encoder.encode(`event: step\ndata: ${JSON.stringify(xssStep)}\n\n`));
+              setTimeout(() => {
+                const errEvent = {
+                  status: 409,
+                  error: "CONFLICT",
+                  message: "Conversa ocupada por outro turno.",
+                };
+                controller.enqueue(encoder.encode(`event: error\ndata: ${JSON.stringify(errEvent)}\n\n`));
+                controller.close();
+              }, 80);
+            },
+          });
+          return new Response(stream, {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream;charset=UTF-8" },
+          });
+        }
+        // Slow stream for cancel/abort test
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                'event: step\ndata: {"step":"EXECUTING_AGENT","label":"Executando agente...","status":"IN_PROGRESS"}\n\n',
+              ),
+            );
+            init?.signal?.addEventListener("abort", () => {
+              try {
+                controller.error(new DOMException("Aborted", "AbortError"));
+              } catch {
+                // already closed
+              }
+            });
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream;charset=UTF-8" },
+        });
+      };
+    });
+
+    await page.goto("/#new-order");
+    await connectSession(page, SAMPLE_JWT);
+    await page.click('button:has-text("Assistente IA")');
+
+    // Case 1: XSS step label + SSE error event
+    await page.fill("#agent-message", "Teste erro stream");
+    await page.click('#panel-agent button[type="submit"]');
+    await expect(page.locator(".chat-bubble--error").last()).toContainText("Conversa ocupada por outro turno.");
+    await expect(page.locator(".chat-bubble--progress")).toHaveCount(0);
+    const xssTriggered = await page.evaluate(() => window.__xssStream);
+    expect(xssTriggered).toBeUndefined();
+
+    // Case 2: User abort/cancel mid-stream
+    await page.evaluate(() => {
+      window.__streamMode = "slow";
+    });
+    await page.fill("#agent-message", "Teste cancelar stream");
+    await page.click('#panel-agent button[type="submit"]');
+    await expect(page.locator(".chat-bubble--progress")).toContainText("Executando agente...");
+    await expect(page.locator("#agent-cancel-stream-btn")).toBeVisible();
+    await page.click("#agent-cancel-stream-btn");
+    await expect(page.locator(".chat-bubble--info").last()).toContainText("cancelada pelo usuário");
+    await expect(page.locator(".chat-bubble--progress")).toHaveCount(0);
+    await expect(page.locator('#panel-agent button[type="submit"]')).toBeEnabled();
+    await expect(page.locator("#agent-cancel-stream-btn")).toBeHidden();
   });
 });

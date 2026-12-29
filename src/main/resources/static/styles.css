@@ -1650,3 +1650,55 @@ kbd {
   gap: 0.5rem;
   padding-top: 0.25rem;
 }
+
+/* Progressive Step Streaming Feedback (PROCU-41 / RF-09B) */
+.agent-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.chat-bubble--progress {
+  align-self: flex-start;
+  background: var(--surface-subtle);
+  border-color: var(--info-border);
+  color: var(--text);
+  width: min(100%, 560px);
+}
+
+.chat-bubble--info {
+  align-self: flex-start;
+  background: var(--surface-subtle);
+  border-color: var(--border);
+  color: var(--muted);
+  width: min(100%, 560px);
+}
+
+.agent-step-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 999px;
+  background: var(--primary);
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.agent-step-list {
+  margin: 0.15rem 0 0;
+  padding-left: 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.agent-step-item--active {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.agent-step-item--done {
+  color: var(--muted);
+}
