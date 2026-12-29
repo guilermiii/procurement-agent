@@ -25,6 +25,7 @@ import com.portfolio.procurement.service.CatalogLookupService;
 import com.portfolio.procurement.service.OrderService;
 import com.portfolio.procurement.service.PolicyService;
 import java.math.BigDecimal;
+import java.text.Normalizer;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -79,6 +80,31 @@ public class ProcurementTools {
     public static final int MAX_REJECTION_REASON_LENGTH = 500;
     private static final int MAX_RULE_CODE_ERROR_LENGTH = 64;
     private static final Pattern CONTROL_CHARS = Pattern.compile("[\\r\\n\\t\\p{Cntrl}]+");
+    private static final Pattern COMBINING_MARKS = Pattern.compile("\\p{M}+");
+    private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+    private static final Set<String> GENERIC_UMBRELLA_TERMS =
+            Set.of(
+                    "equipamento",
+                    "equipamentos",
+                    "material",
+                    "materiais",
+                    "item",
+                    "itens",
+                    "produto",
+                    "produtos",
+                    "periferico",
+                    "perifericos",
+                    "software",
+                    "softwares",
+                    "hardware",
+                    "ferramenta",
+                    "ferramentas",
+                    "licenca",
+                    "licencas",
+                    "coisa",
+                    "coisas",
+                    "algo",
+                    "tudo");
     private static final int UNIQUE_MATCH_MIN_SCORE =
             CatalogLookupService.SCORE_ALL_TOKENS_ITEM_NAME;
     private static final int SIMILAR_SOFTWARE_LIMIT = 3;
@@ -173,7 +199,9 @@ public class ProcurementTools {
                     "Busca itens no catalogo de TI com tolerancia a plural, acentos, hifens, prefixos de compra e sinonimos comuns. Use antes de concluir que um item nao existe.")
     public SearchCatalogResult searchCatalog(
             @ToolParam(description = "Termo de busca em linguagem natural") String query,
-            @ToolParam(description = "Quantidade maxima de resultados (padrao 5, maximo 10)")
+            @ToolParam(
+                            required = false,
+                            description = "Quantidade maxima de resultados (padrao 5, maximo 10)")
                     Integer limit,
             ToolContext toolContext) {
         int effectiveLimit =
@@ -194,7 +222,7 @@ public class ProcurementTools {
         }
 
         if (matches.isEmpty()) {
-            if (collector != null) {
+            if (collector != null && !isGenericUmbrellaQuery(normalizedQuery)) {
                 collector.markUncatalogedItemNotFound();
             }
             List<CatalogLookupResponse> similarSoftware =
@@ -206,6 +234,19 @@ public class ProcurementTools {
             collector.markCatalogSearchMatched();
         }
         return new SearchCatalogResult(true, normalizedQuery, matches, List.of());
+    }
+
+    public static boolean isGenericUmbrellaQuery(String normalizedQuery) {
+        if (normalizedQuery == null || normalizedQuery.isBlank()) {
+            return true;
+        }
+        String lower = normalizedQuery.trim().toLowerCase(Locale.ROOT);
+        String withoutAccents =
+                COMBINING_MARKS
+                        .matcher(Normalizer.normalize(lower, Normalizer.Form.NFD))
+                        .replaceAll("");
+        String collapsed = WHITESPACE.matcher(withoutAccents).replaceAll(" ").trim();
+        return GENERIC_UMBRELLA_TERMS.contains(collapsed);
     }
 
     @Transactional(readOnly = true)
@@ -407,8 +448,12 @@ public class ProcurementTools {
             description =
                     "Lista apenas os pedidos do usuario autenticado ou consulta um pedido especifico pelo ID.")
     public MyOrdersResult listMyOrders(
-            @ToolParam(description = "ID especifico do pedido (opcional)") Long orderId,
-            @ToolParam(description = "Quantidade maxima de pedidos recentes (padrao 5, maximo 10)")
+            @ToolParam(required = false, description = "ID especifico do pedido (opcional)")
+                    Long orderId,
+            @ToolParam(
+                            required = false,
+                            description =
+                                    "Quantidade maxima de pedidos recentes (padrao 5, maximo 10)")
                     Integer limit,
             ToolContext toolContext) {
         String requester = requireContextValue(toolContext, CTX_REQUESTER, "requester");
@@ -418,7 +463,7 @@ public class ProcurementTools {
         }
 
         List<PurchaseOrder> orders;
-        if (orderId != null) {
+        if (orderId != null && orderId > 0) {
             orders =
                     orderRepository
                             .findByIdAndRequesterNormalized(orderId, requester)
@@ -529,10 +574,11 @@ public class ProcurementTools {
             @ToolParam(description = "Nome do item") String itemName,
             @ToolParam(description = "Quantidade desejada") Integer quantity,
             @ToolParam(
+                            required = false,
                             description =
                                     "ID do fornecedor escolhido (obrigatorio passar o supplierId exato quando o usuario nomear um fornecedor especifico; nunca substitua silenciosamente; opcional caso contrario)")
                     Long supplierId,
-            @ToolParam(description = "Prazo maximo de entrega em dias (opcional)")
+            @ToolParam(required = false, description = "Prazo maximo de entrega em dias (opcional)")
                     Integer maxDeliveryDays,
             @ToolParam(description = "Justificativa curta do agente") String justification,
             ToolContext toolContext) {
@@ -561,6 +607,9 @@ public class ProcurementTools {
         Object beneficiaryObj = ctx.get(CTX_BENEFICIARY_TEAM);
         String beneficiaryTeam =
                 beneficiaryObj instanceof String s && !s.isBlank() ? s.trim() : null;
+        Long normalizedSupplierId = (supplierId != null && supplierId <= 0) ? null : supplierId;
+        Integer normalizedMaxDeliveryDays =
+                (maxDeliveryDays != null && maxDeliveryDays <= 0) ? null : maxDeliveryDays;
 
         CreateOrderRequest request =
                 new CreateOrderRequest(
@@ -568,8 +617,8 @@ public class ProcurementTools {
                         ctxDepartment,
                         itemName,
                         quantity,
-                        supplierId,
-                        maxDeliveryDays,
+                        normalizedSupplierId,
+                        normalizedMaxDeliveryDays,
                         justification,
                         0,
                         0,
