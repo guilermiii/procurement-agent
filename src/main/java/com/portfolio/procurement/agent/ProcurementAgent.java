@@ -14,6 +14,7 @@ import com.portfolio.procurement.dto.QuickReplyOption;
 import com.portfolio.procurement.model.AgentMessage;
 import com.portfolio.procurement.model.AgentMessageRole;
 import com.portfolio.procurement.model.AgentResponseMode;
+import com.portfolio.procurement.model.ApproverRole;
 import com.portfolio.procurement.model.CatalogItem;
 import com.portfolio.procurement.model.IdempotencyKeyRecord;
 import com.portfolio.procurement.model.InternalInventory;
@@ -36,6 +37,7 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
+import java.text.NumberFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -43,6 +45,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -71,6 +74,8 @@ public final class ProcurementAgent {
     private static final String READ_ONLY_QUERY_RULE = "READ_ONLY_QUERY";
     private static final String DEPARTMENT_NOT_ALLOWED_RULE = "DEPARTMENT_NOT_ALLOWED";
     private static final String CONFIRMATION_REQUIRED_RULE = "CONFIRMATION_REQUIRED";
+    private static final String STALE_CONFIRMATION_PREVIEW_RULE = "STALE_CONFIRMATION_PREVIEW";
+    private static final Locale PT_BR = Locale.forLanguageTag("pt-BR");
     private static final int MAX_ITEM_HINT_LENGTH = 120;
     private static final Pattern COMBINING_MARKS = Pattern.compile("\\p{M}+");
     private static final Pattern EXPLICIT_QUANTITY_PATTERN =
@@ -416,8 +421,9 @@ public final class ProcurementAgent {
         }
         try {
             if (conversationId != null && conversationService != null) {
-                // Validate ownership and non-expired status before committing PO
-                conversationService.loadRecentHistory(conversationId, requester);
+                // Validate ownership, non-expired status and ensure preview is still the latest
+                // assistant message before committing PO
+                validateConfirmationPreviewIsLatest(conversationId, requester, request);
             }
             String sanitizedBeneficiary =
                     DepartmentScopeGuard.sanitizeBeneficiaryTeam(request.beneficiaryTeam());
@@ -665,6 +671,12 @@ public final class ProcurementAgent {
         String beneficiaryTeam = scopeEvaluation.beneficiaryTeam();
         if (beneficiaryTeam == null && history != null && !history.isEmpty()) {
             beneficiaryTeam = resolveBeneficiaryTeamFromHistory(history);
+        }
+        if (beneficiaryTeam == null && conversationId != null && conversationService != null) {
+            beneficiaryTeam =
+                    conversationService
+                            .findLatestBeneficiaryTeam(conversationId, requester)
+                            .orElse(null);
         }
 
         TurnContextCollector turnCollector = new TurnContextCollector(listener);
@@ -1506,22 +1518,148 @@ public final class ProcurementAgent {
         return response.withConversationId(savedConversationId);
     }
 
+    private void validateConfirmationPreviewIsLatest(
+            UUID conversationId, String requester, AgentOrderConfirmRequest request) {
+        AgentMessage latestAssistant =
+                conversationService
+                        .findLatestAssistantMessage(conversationId, requester)
+                        .orElseThrow(
+                                () ->
+                                        new ConflictException(
+                                                "Nenhuma prévia ativa encontrada para esta conversa. Solicite uma nova prévia antes de confirmar.",
+                                                STALE_CONFIRMATION_PREVIEW_RULE));
+
+        if (latestAssistant.getPurchaseOrderId() != null) {
+            throw new ConflictException(
+                    "A prévia de confirmação foi substituída por um pedido mais recente. Solicite uma nova prévia antes de confirmar.",
+                    STALE_CONFIRMATION_PREVIEW_RULE);
+        }
+        String payload = latestAssistant.getStructuredPayload();
+        if (payload == null || payload.isBlank()) {
+            throw new ConflictException(
+                    "A prévia de confirmação foi substituída por um turno mais recente. Solicite uma nova prévia antes de confirmar.",
+                    STALE_CONFIRMATION_PREVIEW_RULE);
+        }
+
+        JsonNode root;
+        OrderConfirmationPreview latestPreview;
+        try {
+            root = objectMapper.readTree(payload);
+            JsonNode previewNode =
+                    root != null && root.isObject() ? root.get("confirmationPreview") : null;
+            if (previewNode == null || !previewNode.isObject()) {
+                throw new ConflictException(
+                        "A prévia de confirmação foi substituída por um turno mais recente. Solicite uma nova prévia antes de confirmar.",
+                        STALE_CONFIRMATION_PREVIEW_RULE);
+            }
+            latestPreview = objectMapper.treeToValue(previewNode, OrderConfirmationPreview.class);
+        } catch (JsonProcessingException e) {
+            throw new ConflictException(
+                    "Não foi possível validar a prévia ativa desta conversa. Solicite uma nova prévia antes de confirmar.",
+                    STALE_CONFIRMATION_PREVIEW_RULE);
+        }
+
+        if (latestPreview == null || !matchesPreview(latestPreview, root, request)) {
+            throw new ConflictException(
+                    "A prévia de confirmação não corresponde ao turno mais recente da conversa. Solicite uma nova prévia antes de confirmar.",
+                    STALE_CONFIRMATION_PREVIEW_RULE);
+        }
+    }
+
+    private static boolean matchesPreview(
+            OrderConfirmationPreview preview, JsonNode root, AgentOrderConfirmRequest request) {
+        if (preview.itemName() == null
+                || request.itemName() == null
+                || !preview.itemName().trim().equalsIgnoreCase(request.itemName().trim())) {
+            return false;
+        }
+        if (request.quantity() == null || preview.quantity() != request.quantity()) {
+            return false;
+        }
+        if (!Objects.equals(preview.supplierId(), request.supplierId())) {
+            return false;
+        }
+        if (preview.unitPrice() == null
+                || request.expectedUnitPrice() == null
+                || preview.unitPrice().compareTo(request.expectedUnitPrice()) != 0) {
+            return false;
+        }
+        if (preview.totalAmount() == null
+                || request.expectedTotalAmount() == null
+                || preview.totalAmount().compareTo(request.expectedTotalAmount()) != 0) {
+            return false;
+        }
+        if (!Objects.equals(preview.maxDeliveryDays(), request.maxDeliveryDays())) {
+            return false;
+        }
+        String previewTeam =
+                DepartmentScopeGuard.sanitizeBeneficiaryTeam(preview.beneficiaryTeam());
+        if (previewTeam == null) {
+            previewTeam =
+                    DepartmentScopeGuard.sanitizeBeneficiaryTeam(
+                            extractTextOrNull(root.get("beneficiaryTeam")));
+        }
+        String requestedTeam =
+                DepartmentScopeGuard.sanitizeBeneficiaryTeam(request.beneficiaryTeam());
+        if (!Objects.equals(normalizeTeam(previewTeam), normalizeTeam(requestedTeam))) {
+            return false;
+        }
+        if (request.expectedExpenseType() != null
+                && request.expectedExpenseType() != preview.expenseType()) {
+            return false;
+        }
+        if (request.expectedApproverRole() != null
+                && request.expectedApproverRole() != preview.expectedApproverRole()) {
+            return false;
+        }
+        if (request.expectedPredictedStatus() != null
+                && request.expectedPredictedStatus() != preview.predictedStatus()) {
+            return false;
+        }
+        if (request.expectedDeliveryDays() != null
+                && !Objects.equals(request.expectedDeliveryDays(), preview.deliveryDays())) {
+            return false;
+        }
+        return true;
+    }
+
+    private static String normalizeTeam(String team) {
+        return team == null ? null : team.trim().toLowerCase(Locale.ROOT);
+    }
+
     private static String buildConfirmationSummaryText(OrderConfirmationPreview preview) {
         String approverLabel =
                 preview.expectedApproverRole() != null
-                        ? "Aprovação esperada: " + preview.expectedApproverRole().name()
-                        : "Aprovação automática esperada";
+                        ? "Aprovação esperada: "
+                                + formatApproverRolePtBr(preview.expectedApproverRole())
+                        : "Autoaprovação esperada";
         return "Revise e confirme os dados do pedido antes do envio: "
                 + preview.quantity()
                 + "x "
                 + preview.itemName()
                 + (preview.supplierName() != null ? " via " + preview.supplierName() : "")
-                + " — Total R$ "
-                + preview.totalAmount()
+                + " — Total "
+                + formatBrl(preview.totalAmount())
                 + (preview.expenseType() != null ? " (" + preview.expenseType().name() + ")" : "")
                 + ". "
                 + approverLabel
                 + ".";
+    }
+
+    private static String formatBrl(BigDecimal amount) {
+        BigDecimal safeAmount = amount != null ? amount : BigDecimal.ZERO;
+        NumberFormat formatter = NumberFormat.getCurrencyInstance(PT_BR);
+        return formatter.format(safeAmount).replace('\u00A0', ' ');
+    }
+
+    private static String formatApproverRolePtBr(ApproverRole role) {
+        if (role == null) {
+            return "Autoaprovação";
+        }
+        return switch (role) {
+            case IT_MANAGER -> "Gestor de TI";
+            case IT_DIRECTOR -> "Diretor de TI";
+        };
     }
 
     private String buildStructuredPayloadJson(AgentOrderResponse response) {

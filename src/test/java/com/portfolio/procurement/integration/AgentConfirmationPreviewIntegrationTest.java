@@ -8,13 +8,23 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.portfolio.procurement.model.AgentConversation;
+import com.portfolio.procurement.model.AgentConversationStatus;
+import com.portfolio.procurement.model.AgentMessage;
+import com.portfolio.procurement.model.AgentMessageRole;
+import com.portfolio.procurement.model.AgentResponseMode;
 import com.portfolio.procurement.model.CatalogItem;
 import com.portfolio.procurement.model.Quote;
+import com.portfolio.procurement.repository.AgentConversationRepository;
+import com.portfolio.procurement.repository.AgentMessageRepository;
 import com.portfolio.procurement.repository.CatalogItemRepository;
 import com.portfolio.procurement.repository.PurchaseOrderRepository;
 import com.portfolio.procurement.repository.QuoteRepository;
 import java.math.BigDecimal;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -32,6 +42,8 @@ class AgentConfirmationPreviewIntegrationTest extends AbstractPostgresIntegratio
     @Autowired private CatalogItemRepository catalogItemRepository;
     @Autowired private QuoteRepository quoteRepository;
     @Autowired private PurchaseOrderRepository orderRepository;
+    @Autowired private AgentConversationRepository conversationRepository;
+    @Autowired private AgentMessageRepository messageRepository;
 
     @Test
     void confirmCreatesOrderDeterministicallyAndIsIdempotent() throws Exception {
@@ -250,5 +262,229 @@ class AgentConfirmationPreviewIntegrationTest extends AbstractPostgresIntegratio
                                 .content(
                                         "{\"itemName\":\"monitor 27 polegadas\",\"quantity\":1,\"expectedUnitPrice\":1800,\"expectedTotalAmount\":1800}"))
                 .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void confirmAcceptsLatestMatchingPreviewAndRejectsSupersededPreviewWith409() throws Exception {
+        String requester = "stale-prev-" + UUID.randomUUID().toString().substring(0, 8);
+        String bearer = "Bearer " + TestJwtHelper.token(requester, "TI", List.of("EMPLOYEE"));
+
+        CatalogItem monitor =
+                catalogItemRepository
+                        .findByNormalizedItemName("monitor 27 polegadas")
+                        .orElseThrow();
+        Quote cheapestQuote =
+                quoteRepository
+                        .findByCatalogItemIdAndSupplierStatus(
+                                monitor.getId(),
+                                com.portfolio.procurement.model.SupplierStatus.ACTIVE)
+                        .stream()
+                        .min(java.util.Comparator.comparing(Quote::getUnitPrice))
+                        .orElseThrow();
+
+        UUID convId = UUID.randomUUID();
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        conversationRepository.saveAndFlush(
+                new AgentConversation(
+                        convId,
+                        requester,
+                        "TI",
+                        AgentConversationStatus.ACTIVE,
+                        now.plusDays(10),
+                        now));
+        String previewJson =
+                objectMapper.writeValueAsString(
+                        Map.of(
+                                "status",
+                                "NEEDS_CLARIFICATION",
+                                "ruleTriggered",
+                                "CONFIRMATION_REQUIRED",
+                                "beneficiaryTeam",
+                                "engenharia",
+                                "confirmationPreview",
+                                Map.of(
+                                        "itemName",
+                                        "monitor 27 polegadas",
+                                        "quantity",
+                                        1,
+                                        "supplierId",
+                                        cheapestQuote.getSupplier().getId(),
+                                        "unitPrice",
+                                        cheapestQuote.getUnitPrice(),
+                                        "totalAmount",
+                                        cheapestQuote.getUnitPrice(),
+                                        "beneficiaryTeam",
+                                        "engenharia",
+                                        "multiTurn",
+                                        true)));
+        messageRepository.saveAndFlush(
+                new AgentMessage(
+                        convId,
+                        "prev-ok-" + UUID.randomUUID(),
+                        AgentMessageRole.ASSISTANT,
+                        "Revise os dados",
+                        AgentResponseMode.CLARIFICATION,
+                        null,
+                        previewJson,
+                        0,
+                        0,
+                        BigDecimal.ZERO,
+                        now));
+
+        String body =
+                objectMapper.writeValueAsString(
+                        Map.of(
+                                "conversationId",
+                                convId.toString(),
+                                "itemName",
+                                "monitor 27 polegadas",
+                                "quantity",
+                                1,
+                                "supplierId",
+                                cheapestQuote.getSupplier().getId(),
+                                "expectedUnitPrice",
+                                cheapestQuote.getUnitPrice(),
+                                "expectedTotalAmount",
+                                cheapestQuote.getUnitPrice(),
+                                "beneficiaryTeam",
+                                "engenharia",
+                                "justification",
+                                "Monitor para dev"));
+
+        // Older preview superseded by newer QUERY message -> 409 STALE_CONFIRMATION_PREVIEW
+        UUID staleConvId = UUID.randomUUID();
+        conversationRepository.saveAndFlush(
+                new AgentConversation(
+                        staleConvId,
+                        requester,
+                        "TI",
+                        AgentConversationStatus.ACTIVE,
+                        now.plusDays(10),
+                        now));
+        messageRepository.saveAndFlush(
+                new AgentMessage(
+                        staleConvId,
+                        "prev-stale-" + UUID.randomUUID(),
+                        AgentMessageRole.ASSISTANT,
+                        "Revise os dados",
+                        AgentResponseMode.CLARIFICATION,
+                        null,
+                        previewJson,
+                        0,
+                        0,
+                        BigDecimal.ZERO,
+                        now));
+        messageRepository.saveAndFlush(
+                new AgentMessage(
+                        staleConvId,
+                        "query-after-" + UUID.randomUUID(),
+                        AgentMessageRole.ASSISTANT,
+                        "Seu saldo e R$ 10.000,00.",
+                        AgentResponseMode.QUERY,
+                        null,
+                        "{\"ruleTriggered\":\"READ_ONLY_QUERY\"}",
+                        0,
+                        0,
+                        BigDecimal.ZERO,
+                        now.plusSeconds(1)));
+
+        String staleBody =
+                objectMapper.writeValueAsString(
+                        Map.of(
+                                "conversationId",
+                                staleConvId.toString(),
+                                "itemName",
+                                "monitor 27 polegadas",
+                                "quantity",
+                                1,
+                                "supplierId",
+                                cheapestQuote.getSupplier().getId(),
+                                "expectedUnitPrice",
+                                cheapestQuote.getUnitPrice(),
+                                "expectedTotalAmount",
+                                cheapestQuote.getUnitPrice(),
+                                "beneficiaryTeam",
+                                "engenharia",
+                                "justification",
+                                "Monitor para dev"));
+        String staleKey = "confirm-stale-" + UUID.randomUUID();
+        mockMvc.perform(
+                        post("/api/agent/orders/confirm")
+                                .header("Authorization", bearer)
+                                .header("Idempotency-Key", staleKey)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(staleBody))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.ruleTriggered").value("STALE_CONFIRMATION_PREVIEW"));
+        assertEquals(0, orderRepository.findByIdempotencyKey(staleKey).stream().count());
+
+        // Latest matching preview succeeds -> 200 OK
+        String okKey = "confirm-latest-" + UUID.randomUUID();
+        mockMvc.perform(
+                        post("/api/agent/orders/confirm")
+                                .header("Authorization", bearer)
+                                .header("Idempotency-Key", okKey)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PENDING_APPROVAL"));
+
+        // Re-confirming with a fresh key after PO was committed fails with 409
+        // STALE_CONFIRMATION_PREVIEW
+        String secondKey = "confirm-after-po-" + UUID.randomUUID();
+        mockMvc.perform(
+                        post("/api/agent/orders/confirm")
+                                .header("Authorization", bearer)
+                                .header("Idempotency-Key", secondKey)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(body))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.ruleTriggered").value("STALE_CONFIRMATION_PREVIEW"));
+        assertEquals(0, orderRepository.findByIdempotencyKey(secondKey).stream().count());
+
+        // Full-conversation beneficiaryTeam lookup survives beyond sliding window (>10 filler msgs)
+        for (int i = 0; i < 12; i++) {
+            messageRepository.saveAndFlush(
+                    new AgentMessage(
+                            staleConvId,
+                            "filler-" + i + "-" + UUID.randomUUID(),
+                            AgentMessageRole.ASSISTANT,
+                            "Consulta " + i,
+                            AgentResponseMode.QUERY,
+                            null,
+                            "{\"ruleTriggered\":\"READ_ONLY_QUERY\"}",
+                            0,
+                            0,
+                            BigDecimal.ZERO,
+                            now.plusSeconds(10 + i)));
+        }
+        assertEquals(
+                "engenharia",
+                messageRepository
+                        .findLatestBeneficiaryTeamByConversationId(staleConvId)
+                        .orElse(null));
+    }
+
+    @Test
+    void confirmValidationErrorDoesNotLeakJavaMethodSignature() throws Exception {
+        String requester = "val-err-" + UUID.randomUUID().toString().substring(0, 8);
+        String bearer = "Bearer " + TestJwtHelper.token(requester, "TI", List.of("EMPLOYEE"));
+        mockMvc.perform(
+                        post("/api/agent/orders/confirm")
+                                .header("Authorization", bearer)
+                                .header("Idempotency-Key", "val-" + UUID.randomUUID())
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"itemName\":\"monitor 27 polegadas\",\"quantity\":1}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(
+                        result -> {
+                            String json = result.getResponse().getContentAsString();
+                            org.assertj.core.api.Assertions.assertThat(json)
+                                    .contains("expectedUnitPrice")
+                                    .contains("expectedTotalAmount")
+                                    .doesNotContain("com.portfolio.procurement")
+                                    .doesNotContain("AgentController")
+                                    .doesNotContain("confirmOrder(");
+                        });
     }
 }
