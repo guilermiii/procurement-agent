@@ -1,6 +1,7 @@
 package com.portfolio.procurement.security;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.net.URI;
@@ -61,7 +62,10 @@ public class SecurityConfig {
                         session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(
                         auth ->
-                                auth.requestMatchers(
+                                auth.dispatcherTypeMatchers(
+                                                DispatcherType.ERROR, DispatcherType.ASYNC)
+                                        .permitAll()
+                                        .requestMatchers(
                                                 "/",
                                                 "/index.html",
                                                 "/styles.css",
@@ -185,6 +189,12 @@ public class SecurityConfig {
             String detail,
             String instance)
             throws IOException {
+        if (response.isCommitted()) {
+            log.debug(
+                    "Skipping ProblemDetail write because response is already committed status={}",
+                    status.value());
+            return;
+        }
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, detail);
         problem.setTitle(title);
         problem.setInstance(URI.create(instance));

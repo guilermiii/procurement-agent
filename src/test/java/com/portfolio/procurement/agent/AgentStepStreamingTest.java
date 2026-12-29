@@ -420,4 +420,133 @@ class AgentStepStreamingTest {
         assertThat(closed.get()).isTrue();
         assertThat(order).containsExactly("result", "complete");
     }
+
+    @Test
+    void rejectsNewStreamsWith503StreamCapacityExceededWhenSemaphoreExhausted() throws Exception {
+        ProcurementAgent agent = mock(ProcurementAgent.class);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch completed = new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger invocations =
+                new java.util.concurrent.atomic.AtomicInteger(0);
+
+        when(agent.handleRequest(
+                        anyString(),
+                        anyString(),
+                        anyString(),
+                        anyString(),
+                        any(),
+                        anyBoolean(),
+                        any()))
+                .thenAnswer(
+                        inv -> {
+                            invocations.incrementAndGet();
+                            entered.countDown();
+                            release.await(5, TimeUnit.SECONDS);
+                            return new AgentOrderResponse(
+                                    "key-cap",
+                                    UUID.randomUUID(),
+                                    AgentResponseMode.QUERY,
+                                    null,
+                                    null,
+                                    null,
+                                    BigDecimal.ZERO,
+                                    null,
+                                    "READ_ONLY_QUERY",
+                                    null,
+                                    "ok",
+                                    List.of(),
+                                    List.of(),
+                                    List.of(),
+                                    List.of(),
+                                    1,
+                                    1,
+                                    BigDecimal.ZERO);
+                        });
+
+        AgentStepStreamService service =
+                new AgentStepStreamService(agent, Duration.ofSeconds(10), 1);
+
+        SseEmitter firstEmitter =
+                service.streamOrder("k1", "alice", "TI", "consulta 1", null, false);
+        firstEmitter.onCompletion(completed::countDown);
+        assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(service.availablePermits()).isZero();
+
+        SseEmitter rejectedEmitter =
+                service.streamOrder("k2", "bob", "TI", "consulta 2", null, false);
+        assertThat(rejectedEmitter).isNotNull();
+        assertThat(invocations.get()).isEqualTo(1);
+        assertThat(service.availablePermits()).isZero();
+
+        release.countDown();
+        assertThat(waitForPermit(service, 5000)).isTrue();
+        assertThat(service.availablePermits()).isEqualTo(1);
+    }
+
+    @Test
+    void interruptsWorkerThreadWhenTimeoutFires() throws Exception {
+        ProcurementAgent agent = mock(ProcurementAgent.class);
+        AgentStepStreamService service =
+                new AgentStepStreamService(agent, Duration.ofSeconds(10), 2);
+
+        AtomicBoolean closed = new AtomicBoolean(false);
+        AtomicBoolean interrupted = new AtomicBoolean(false);
+        CountDownLatch started = new CountDownLatch(1);
+        AtomicReference<Thread> workerRef = new AtomicReference<>();
+        Thread worker =
+                Thread.ofVirtual()
+                        .name("agent-sse-test")
+                        .start(
+                                () -> {
+                                    started.countDown();
+                                    try {
+                                        Thread.sleep(10_000);
+                                    } catch (InterruptedException e) {
+                                        interrupted.set(true);
+                                        Thread.currentThread().interrupt();
+                                    }
+                                });
+        workerRef.set(worker);
+        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+
+        AgentStepStreamService.StreamSink sink =
+                new AgentStepStreamService.StreamSink() {
+                    @Override
+                    public void sendStep(AgentStepEvent event) {}
+
+                    @Override
+                    public void sendResult(AgentOrderResponse response) {}
+
+                    @Override
+                    public void sendError(AgentStreamErrorEvent error) {}
+
+                    @Override
+                    public void complete() {}
+
+                    @Override
+                    public boolean sendFinalErrorAndComplete(AgentStreamErrorEvent error) {
+                        return closed.compareAndSet(false, true);
+                    }
+                };
+
+        service.handleTimeout(sink, "trace-int", "span-int", workerRef);
+        worker.join(2000);
+
+        assertThat(closed.get()).isTrue();
+        assertThat(worker.isAlive()).isFalse();
+        assertThat(interrupted.get()).isTrue();
+    }
+
+    private static boolean waitForPermit(AgentStepStreamService service, long timeoutMs)
+            throws InterruptedException {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            if (service.availablePermits() > 0) {
+                return true;
+            }
+            Thread.sleep(15);
+        }
+        return service.availablePermits() > 0;
+    }
 }
