@@ -119,7 +119,9 @@ class CatalogEmbeddingIntegrationTest {
                 "procurement.embeddings.enabled=true",
                 "procurement.embeddings.model=stub-local-1536",
                 "procurement.embeddings.dimensions=1536",
-                "procurement.embeddings.batch-size=200"
+                "procurement.embeddings.batch-size=200",
+                "procurement.embeddings.reindex-initial-delay=PT24H",
+                "procurement.embeddings.reindex-interval=PT24H"
             })
     class EmbeddingsEnabledWithLocalStubTest extends AbstractPostgresIntegrationTest {
 

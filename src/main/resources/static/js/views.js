@@ -1254,7 +1254,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     if (!text) return "";
     return String(text)
       .replace(/^#{1,6}\s+/gm, "")
-      .replace(/^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\s*$/gm, "")
+      .replace(/^[ \t]*\|?(?:[ \t]*:?-+:?[ \t]*\|)+[ \t]*:?-+:?[ \t]*\|?[ \t]*$/gm, "")
       .replace(/\*\*([^*]+)\*\*/g, "$1")
       .replace(/__([^_]+)__/g, "$1")
       .replace(/`([^`]+)`/g, "$1")
