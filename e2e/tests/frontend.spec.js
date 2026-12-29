@@ -2044,4 +2044,132 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator("#catalog-inclusion-queue-host")).toContainText("#55");
     expect(triagedPayload.decision).toBe("APPROVED");
   });
+
+  test("PROCU-35: Confirmation preview card confirms order with Idempotency-Key, handles price drift 409, and supports adjust", async ({
+    page,
+  }) => {
+    const previewResponse = {
+      idempotencyKey: "prev-1",
+      conversationId: "11111111-1111-1111-1111-111111111111",
+      responseMode: "CLARIFICATION",
+      purchaseOrderId: null,
+      status: "NEEDS_CLARIFICATION",
+      expenseType: "CAPEX",
+      totalAmount: 6200.0,
+      requiredApproverRole: "IT_DIRECTOR",
+      ruleTriggered: "CONFIRMATION_REQUIRED",
+      beneficiaryTeam: "engenharia",
+      justification: "Revise e confirme os dados do pedido antes do envio.",
+      quickReplies: [],
+      catalogOptions: [],
+      orderSummaries: [],
+      budgetSummaries: [],
+      confirmationPreview: {
+        itemName: "notebook",
+        quantity: 1,
+        supplierId: 10,
+        supplierName: "TechCorp Brasil",
+        deliveryDays: 5,
+        maxDeliveryDays: null,
+        unitPrice: 6200.0,
+        totalAmount: 6200.0,
+        expenseType: "CAPEX",
+        expectedApproverRole: "IT_DIRECTOR",
+        predictedStatus: "PENDING_APPROVAL",
+        ruleTriggered: "DIRECTOR_APPROVAL_UP_TO_25000",
+        beneficiaryTeam: "engenharia",
+        justification: null,
+        multiTurn: true,
+      },
+      promptTokens: 120,
+      completionTokens: 45,
+      estimatedCostUsd: 0.0002,
+    };
+
+    let confirmKeyHeader = null;
+    let confirmCalls = 0;
+    let forceConflict = false;
+    let sentRequirePreview = null;
+
+    await page.route("**/api/orders", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/agent/orders", (route) => {
+      sentRequirePreview = route.request().postDataJSON()?.requireConfirmationPreview;
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(previewResponse),
+      });
+    });
+    await page.route("**/api/agent/orders/confirm", (route) => {
+      confirmCalls += 1;
+      confirmKeyHeader = route.request().headers()["idempotency-key"];
+      if (forceConflict) {
+        return route.fulfill({
+          status: 409,
+          contentType: "application/json",
+          body: JSON.stringify({
+            detail: "Preco ou valor total divergente do preview.",
+            ruleTriggered: "PREVIEW_PRICE_CHANGED",
+          }),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          idempotencyKey: confirmKeyHeader,
+          conversationId: "11111111-1111-1111-1111-111111111111",
+          responseMode: "TRANSACTION",
+          purchaseOrderId: 901,
+          status: "PENDING_APPROVAL",
+          expenseType: "CAPEX",
+          totalAmount: 6200.0,
+          requiredApproverRole: "IT_DIRECTOR",
+          ruleTriggered: "DIRECTOR_APPROVAL_UP_TO_25000",
+          beneficiaryTeam: "engenharia",
+          justification: "Pedido #901 confirmado.",
+          quickReplies: [],
+          catalogOptions: [],
+          orderSummaries: [],
+          budgetSummaries: [],
+          promptTokens: 0,
+          completionTokens: 0,
+          estimatedCostUsd: 0,
+        }),
+      });
+    });
+
+    await page.goto("/#new-order");
+    await connectSession(page, SAMPLE_JWT);
+    await page.click('button:has-text("Assistente IA")');
+    await page.fill("#agent-message", "Quero 1 notebook para engenharia");
+    await page.click('#panel-agent button[type="submit"]');
+
+    await expect(page.locator(".confirmation-preview-card")).toContainText("TechCorp Brasil");
+    await expect(page.locator(".confirmation-preview-card")).toContainText("IT_DIRECTOR");
+    expect(sentRequirePreview).toBe(true);
+
+    // Price drift 409 shows inline error and keeps card visible
+    forceConflict = true;
+    await page.click('.confirmation-preview-card button:has-text("Confirmar envio")');
+    await expect(page.locator(".confirmation-preview-feedback")).toContainText("PREVIEW_PRICE_CHANGED");
+    expect(confirmCalls).toBe(1);
+    expect(confirmKeyHeader).toBeTruthy();
+
+    // Retry confirms successfully with same card
+    forceConflict = false;
+    await page.click('.confirmation-preview-card button:has-text("Confirmar envio")');
+    await expect(page.locator(".confirmation-preview-card")).toContainText("Pedido #901 confirmado");
+    expect(confirmCalls).toBe(2);
+
+    // Second preview: clicking "Ajustar" cancels without calling /confirm
+    await page.fill("#agent-message", "Mais 1 notebook");
+    await page.click('#panel-agent button[type="submit"]');
+    await page.click('.confirmation-preview-card button:has-text("Ajustar")');
+    await expect(page.locator(".confirmation-preview-card").last()).toContainText("Preview cancelado para ajuste");
+    await expect(page.locator("#agent-message")).toHaveValue(/1 notebook/);
+    expect(confirmCalls).toBe(2);
+  });
 });
