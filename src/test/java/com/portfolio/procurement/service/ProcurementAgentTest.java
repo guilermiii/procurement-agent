@@ -2183,4 +2183,252 @@ class ProcurementAgentTest {
                 .containsEntry(ProcurementTools.CTX_BENEFICIARY_TEAM, "engenharia");
         assertThat(response.beneficiaryTeam()).isEqualTo("engenharia");
     }
+
+    @Test
+    void shouldPreserveBeneficiaryTeamBeyondSlidingWindowViaConversationServiceLookup() {
+        ChatClient.Builder builder = mock(ChatClient.Builder.class);
+        ChatClient chatClient = mock(ChatClient.class);
+        ChatClient.ChatClientRequestSpec reqSpec = mock(ChatClient.ChatClientRequestSpec.class);
+        ChatClient.CallResponseSpec callSpec = mock(ChatClient.CallResponseSpec.class);
+        when(builder.build()).thenReturn(chatClient);
+        when(chatClient.prompt()).thenReturn(reqSpec);
+        when(reqSpec.system(anyString())).thenReturn(reqSpec);
+        when(reqSpec.messages(anyList())).thenReturn(reqSpec);
+        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<java.util.Map<String, Object>> ctxCaptor =
+                ArgumentCaptor.forClass(java.util.Map.class);
+        when(reqSpec.toolContext(ctxCaptor.capture())).thenReturn(reqSpec);
+        when(reqSpec.call()).thenReturn(callSpec);
+        when(callSpec.chatResponse()).thenReturn(null);
+
+        UUID convId = UUID.randomUUID();
+        PurchaseOrderRepository orderRepo = mock(PurchaseOrderRepository.class);
+        IdempotencyService idempotencyService = mock(IdempotencyService.class);
+        ConversationService conversationService = mock(ConversationService.class);
+
+        AgentMessage fillerQuery =
+                new AgentMessage(
+                        convId,
+                        "k-filler",
+                        AgentMessageRole.ASSISTANT,
+                        "Seu saldo OPEX é R$ 10.000,00.",
+                        AgentResponseMode.QUERY,
+                        null,
+                        "{\"ruleTriggered\":\"READ_ONLY_QUERY\"}",
+                        0,
+                        0,
+                        BigDecimal.ZERO,
+                        OffsetDateTime.now(ZoneOffset.UTC));
+
+        String turn11Msg = "2 unidades de monitor 27 polegadas, sem pressa";
+        when(idempotencyService.computeAgentHash("alice", "TI", turn11Msg, convId, false))
+                .thenReturn("h-turn11");
+        when(idempotencyService.findAndValidate("k-turn11", "h-turn11"))
+                .thenReturn(Optional.empty());
+        when(conversationService.tryAcquireTurnLock(convId, "k-turn11")).thenReturn(true);
+        when(conversationService.loadRecentHistory(convId, "alice"))
+                .thenReturn(List.of(fillerQuery));
+        when(conversationService.findLatestBeneficiaryTeam(convId, "alice"))
+                .thenReturn(Optional.of("engenharia"));
+        when(orderRepo.findByIdempotencyKey("k-turn11")).thenReturn(Optional.empty());
+        when(conversationService.recordTurn(
+                        any(),
+                        anyString(),
+                        anyString(),
+                        anyString(),
+                        anyString(),
+                        anyString(),
+                        any(),
+                        any(),
+                        any(),
+                        anyInt(),
+                        anyInt(),
+                        any()))
+                .thenReturn(convId);
+
+        ProcurementAgent agent =
+                new ProcurementAgent(
+                        builder,
+                        mock(ProcurementTools.class),
+                        new CostTracker(),
+                        mock(AuditService.class),
+                        orderRepo,
+                        idempotencyService,
+                        mock(CatalogItemRepository.class),
+                        mock(InternalInventoryRepository.class),
+                        mock(OrderService.class),
+                        new ObjectMapper(),
+                        new AgentIntentClassifier(),
+                        new DepartmentScopeGuard(),
+                        conversationService);
+
+        AgentOrderResponse response =
+                agent.handleRequest("k-turn11", "alice", "TI", turn11Msg, convId, false);
+
+        verify(conversationService).findLatestBeneficiaryTeam(convId, "alice");
+        assertThat(ctxCaptor.getValue())
+                .containsEntry(ProcurementTools.CTX_BENEFICIARY_TEAM, "engenharia");
+        assertThat(response.beneficiaryTeam()).isEqualTo("engenharia");
+    }
+
+    @Test
+    void shouldRejectStaleConfirmationPreviewWhenLatestAssistantMessageDiffersOrHasNoPreview() {
+        ChatClient.Builder builder = mock(ChatClient.Builder.class);
+        when(builder.build()).thenReturn(mock(ChatClient.class));
+        IdempotencyService idempotencyService = mock(IdempotencyService.class);
+        OrderService orderService = mock(OrderService.class);
+        ConversationService conversationService = mock(ConversationService.class);
+        UUID convId = UUID.randomUUID();
+
+        AgentOrderConfirmRequest confirmReq =
+                new AgentOrderConfirmRequest(
+                        convId,
+                        "monitor 27 polegadas",
+                        2,
+                        10L,
+                        null,
+                        new BigDecimal("1800.00"),
+                        new BigDecimal("3600.00"),
+                        "engenharia",
+                        "dev");
+        when(idempotencyService.computeAgentConfirmHash("alice", "TI", confirmReq))
+                .thenReturn("h-stale");
+        when(idempotencyService.findAndValidate("k-stale", "h-stale")).thenReturn(Optional.empty());
+        when(conversationService.tryAcquireTurnLock(convId, "k-stale")).thenReturn(true);
+
+        // Case 1: newer assistant message has no confirmationPreview (e.g., query or committed PO)
+        AgentMessage newerQuery =
+                new AgentMessage(
+                        convId,
+                        "k-newer-q",
+                        AgentMessageRole.ASSISTANT,
+                        "Consulta concluida.",
+                        AgentResponseMode.QUERY,
+                        null,
+                        "{\"ruleTriggered\":\"READ_ONLY_QUERY\"}",
+                        0,
+                        0,
+                        BigDecimal.ZERO,
+                        OffsetDateTime.now(ZoneOffset.UTC));
+        when(conversationService.findLatestAssistantMessage(convId, "alice"))
+                .thenReturn(Optional.of(newerQuery));
+
+        ProcurementAgent agent =
+                new ProcurementAgent(
+                        builder,
+                        mock(ProcurementTools.class),
+                        new CostTracker(),
+                        mock(AuditService.class),
+                        mock(PurchaseOrderRepository.class),
+                        idempotencyService,
+                        mock(CatalogItemRepository.class),
+                        mock(InternalInventoryRepository.class),
+                        orderService,
+                        new ObjectMapper(),
+                        new AgentIntentClassifier(),
+                        new DepartmentScopeGuard(),
+                        conversationService);
+
+        assertThatThrownBy(() -> agent.confirmOrder("k-stale", "alice", "TI", confirmReq))
+                .isInstanceOf(ConflictException.class)
+                .extracting(ex -> ((ConflictException) ex).getRuleTriggered())
+                .isEqualTo("STALE_CONFIRMATION_PREVIEW");
+
+        // Case 2: newer assistant message has a different preview (quantity 3 instead of 2)
+        AgentMessage newerPreview =
+                new AgentMessage(
+                        convId,
+                        "k-newer-p",
+                        AgentMessageRole.ASSISTANT,
+                        "Revise",
+                        AgentResponseMode.CLARIFICATION,
+                        null,
+                        "{\"ruleTriggered\":\"CONFIRMATION_REQUIRED\",\"confirmationPreview\":{\"itemName\":\"monitor 27 polegadas\",\"quantity\":3,\"supplierId\":10,\"unitPrice\":1800.00,\"totalAmount\":5400.00,\"beneficiaryTeam\":\"engenharia\",\"multiTurn\":true}}",
+                        0,
+                        0,
+                        BigDecimal.ZERO,
+                        OffsetDateTime.now(ZoneOffset.UTC));
+        when(conversationService.findLatestAssistantMessage(convId, "alice"))
+                .thenReturn(Optional.of(newerPreview));
+
+        assertThatThrownBy(() -> agent.confirmOrder("k-stale", "alice", "TI", confirmReq))
+                .isInstanceOf(ConflictException.class)
+                .extracting(ex -> ((ConflictException) ex).getRuleTriggered())
+                .isEqualTo("STALE_CONFIRMATION_PREVIEW");
+
+        verify(orderService, never()).confirmOrderForAgent(anyString(), any(), any(), any());
+    }
+
+    @Test
+    void shouldFormatConfirmationPreviewSummaryInPtBrCurrencyAndApproverRole() {
+        ChatClient.Builder builder = mock(ChatClient.Builder.class);
+        ChatClient chatClient = mock(ChatClient.class);
+        ChatClient.ChatClientRequestSpec reqSpec = mock(ChatClient.ChatClientRequestSpec.class);
+        ChatClient.CallResponseSpec callSpec = mock(ChatClient.CallResponseSpec.class);
+        when(builder.build()).thenReturn(chatClient);
+        when(chatClient.prompt()).thenReturn(reqSpec);
+        when(reqSpec.system(anyString())).thenReturn(reqSpec);
+        when(reqSpec.messages(anyList())).thenReturn(reqSpec);
+        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolContext(any()))
+                .thenAnswer(
+                        inv -> {
+                            @SuppressWarnings("unchecked")
+                            java.util.Map<String, Object> ctx = inv.getArgument(0);
+                            TurnContextCollector collector =
+                                    (TurnContextCollector)
+                                            ctx.get(ProcurementTools.CTX_TURN_COLLECTOR);
+                            collector.setConfirmationPreview(
+                                    new com.portfolio.procurement.dto.OrderConfirmationPreview(
+                                            "monitor 27 polegadas",
+                                            2,
+                                            10L,
+                                            "TechCorp Brasil",
+                                            3,
+                                            null,
+                                            new BigDecimal("1800.00"),
+                                            new BigDecimal("3600.00"),
+                                            ExpenseType.CAPEX,
+                                            com.portfolio.procurement.model.ApproverRole
+                                                    .IT_DIRECTOR,
+                                            OrderStatus.PENDING_APPROVAL,
+                                            "DIRECTOR_APPROVAL_UP_TO_25000",
+                                            "engenharia",
+                                            "ok",
+                                            true));
+                            return reqSpec;
+                        });
+        when(reqSpec.call()).thenReturn(callSpec);
+        when(callSpec.chatResponse()).thenReturn(null);
+
+        PurchaseOrderRepository orderRepo = mock(PurchaseOrderRepository.class);
+        IdempotencyService idempotencyService = mock(IdempotencyService.class);
+        String msg = "Comprar 2 monitores 27 polegadas para engenharia";
+        when(idempotencyService.computeAgentHash("alice", "TI", msg, null, true))
+                .thenReturn("h-ptbr");
+        when(idempotencyService.findAndValidate("k-ptbr", "h-ptbr")).thenReturn(Optional.empty());
+        when(orderRepo.findByIdempotencyKey("k-ptbr")).thenReturn(Optional.empty());
+
+        ProcurementAgent agent =
+                new ProcurementAgent(
+                        builder,
+                        mock(ProcurementTools.class),
+                        new CostTracker(),
+                        mock(AuditService.class),
+                        orderRepo,
+                        idempotencyService,
+                        mock(CatalogItemRepository.class),
+                        mock(InternalInventoryRepository.class),
+                        mock(OrderService.class),
+                        new ObjectMapper());
+
+        AgentOrderResponse resp = agent.handleRequest("k-ptbr", "alice", "TI", msg, null, true);
+
+        assertThat(resp.justification())
+                .contains("R$ 3.600,00")
+                .contains("Diretor de TI")
+                .doesNotContain("3600.00")
+                .doesNotContain("IT_DIRECTOR");
+    }
 }

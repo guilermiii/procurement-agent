@@ -225,6 +225,7 @@ const STALE_PREVIEW_RULES = new Set([
   "PREVIEW_DELIVERY_CHANGED",
   "PREVIEW_STATUS_CHANGED",
   "PREVIEW_APPROVER_CHANGED",
+  "STALE_CONFIRMATION_PREVIEW",
 ]);
 
 let activeOrdersKeyHandler = null;
@@ -986,6 +987,53 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     }
   }
 
+  function disableSupersededConfirmationPreviews({ keepLatest = false } = {}) {
+    const assistantBubbles = Array.from(agentThread.querySelectorAll(".chat-bubble--assistant"));
+    const latestAssistantBubble = keepLatest && assistantBubbles.length > 0 ? assistantBubbles.at(-1) : null;
+    const newlySuperseded = [];
+    for (const card of agentThread.querySelectorAll(".confirmation-preview-card")) {
+      const actions = card.querySelector(".confirmation-preview-actions");
+      if (!actions) continue;
+      if (latestAssistantBubble?.contains(card)) continue;
+      const alreadySuperseded = card.dataset.superseded === "true";
+      card.dataset.superseded = "true";
+      card.classList.add("confirmation-preview-card--superseded");
+      for (const btn of actions.querySelectorAll("button")) {
+        btn.disabled = true;
+      }
+      if (!card.querySelector(".confirmation-preview-superseded-label")) {
+        const header = card.querySelector(".chat-struct-card-header");
+        if (header) {
+          header.append(
+            el("span", {
+              class: "badge badge-neutral confirmation-preview-superseded-label",
+              text: "Prévia substituída",
+            }),
+          );
+        }
+      }
+      if (!alreadySuperseded) {
+        newlySuperseded.push(card);
+      }
+    }
+    return newlySuperseded;
+  }
+
+  function restoreSupersededConfirmationPreviews(cards) {
+    if (!Array.isArray(cards) || !cards.length) return;
+    for (const card of cards) {
+      if (!agentThread.contains(card)) continue;
+      const actions = card.querySelector(".confirmation-preview-actions");
+      if (!actions) continue;
+      delete card.dataset.superseded;
+      card.classList.remove("confirmation-preview-card--superseded");
+      card.querySelector(".confirmation-preview-superseded-label")?.remove();
+      for (const btn of actions.querySelectorAll("button")) {
+        btn.disabled = false;
+      }
+    }
+  }
+
   function appendUserBubble(text) {
     const bubble = el("div", { class: "chat-bubble chat-bubble--user" }, [
       el("div", { class: "chat-bubble-meta" }, [el("strong", { text: derivedRequester || "Você" })]),
@@ -1331,7 +1379,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     ]);
 
     confirmBtn.addEventListener("click", async () => {
-      if (confirmBtn.disabled) return;
+      if (confirmBtn.disabled || card.dataset.superseded === "true") return;
       const confirmGeneration = conversationResetGeneration;
       confirmBtn.disabled = true;
       adjustBtn.disabled = true;
@@ -1415,6 +1463,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     });
 
     adjustBtn.addEventListener("click", () => {
+      if (adjustBtn.disabled || card.dataset.superseded === "true") return;
       confirmBtn.disabled = true;
       adjustBtn.disabled = true;
       card.replaceChildren(
@@ -1486,6 +1535,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     ]);
 
     agentThread.append(bubble);
+    disableSupersededConfirmationPreviews({ keepLatest: true });
     scrollThreadToBottom();
   }
 
@@ -1566,6 +1616,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     agentSubmitBtn.textContent = "Enviando...";
     agentCancelBtn.classList.remove("hidden");
     disablePreviousQuickReplies();
+    const newlySupersededCards = disableSupersededConfirmationPreviews({ keepLatest: false });
     appendUserBubble(cleanMessage);
     const progress = createProgressBubble();
 
@@ -1650,10 +1701,16 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       progress.remove();
       if (isActive() && turnGeneration === conversationResetGeneration) {
         if (err?.code === "USER_ABORT") {
+          if (!isConversationExpired(activeConversationMeta)) {
+            restoreSupersededConfirmationPreviews(newlySupersededCards);
+          }
           notify("Solicitação cancelada.", "info");
           appendInfoBubble("Solicitação cancelada", "A execução em andamento foi cancelada pelo usuário.");
         } else {
           const isResettable = err.status === 404 || err.ruleTriggered === "CONVERSATION_EXPIRED";
+          if (!isResettable && !isConversationExpired(activeConversationMeta)) {
+            restoreSupersededConfirmationPreviews(newlySupersededCards);
+          }
           notify(err.message, "error", { ruleTriggered: err.ruleTriggered });
           appendErrorBubble(err.message, err.ruleTriggered, isResettable);
         }

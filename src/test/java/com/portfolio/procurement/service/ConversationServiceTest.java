@@ -436,4 +436,42 @@ class ConversationServiceTest {
         assertThatThrownBy(() -> conversationService.validateOwnership(convId, "bob"))
                 .isInstanceOf(ResourceNotFoundException.class);
     }
+
+    @Test
+    void shouldFindLatestAssistantMessageAndBeneficiaryTeamAcrossFullConversation() {
+        UUID convId = UUID.randomUUID();
+        AgentConversation conv =
+                new AgentConversation(
+                        convId,
+                        "alice",
+                        "TI",
+                        AgentConversationStatus.ACTIVE,
+                        FIXED_NOW.plusDays(10),
+                        FIXED_NOW);
+        AgentMessage latest =
+                new AgentMessage(
+                        convId,
+                        "k-latest",
+                        AgentMessageRole.ASSISTANT,
+                        "Revise",
+                        AgentResponseMode.CLARIFICATION,
+                        null,
+                        "{\"ruleTriggered\":\"CONFIRMATION_REQUIRED\"}",
+                        0,
+                        0,
+                        BigDecimal.ZERO,
+                        FIXED_NOW);
+        when(conversationRepository.findByIdAndOwnerSubNormalized(convId, "alice"))
+                .thenReturn(Optional.of(conv));
+        when(messageRepository.findFirstByConversationIdAndRoleOrderByCreatedAtDescIdDesc(
+                        convId, AgentMessageRole.ASSISTANT))
+                .thenReturn(Optional.of(latest));
+        when(messageRepository.findLatestBeneficiaryTeamByConversationId(convId))
+                .thenReturn(Optional.of("  engenharia\r\n "));
+
+        assertThat(conversationService.findLatestAssistantMessage(convId, "alice"))
+                .contains(latest);
+        assertThat(conversationService.findLatestBeneficiaryTeam(convId, "alice"))
+                .contains("engenharia");
+    }
 }

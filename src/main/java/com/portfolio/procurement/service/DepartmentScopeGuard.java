@@ -4,6 +4,7 @@ import java.text.Normalizer;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.springframework.stereotype.Service;
 
@@ -14,6 +15,10 @@ public class DepartmentScopeGuard {
 
     private static final Pattern COMBINING_MARKS = Pattern.compile("\\p{M}+");
     private static final Pattern FORMAT_CHARS = Pattern.compile("\\p{Cf}+");
+    private static final Pattern BIDI_CONTROL_CHARS =
+            Pattern.compile("[\\u202A-\\u202E\\u2066-\\u2069]");
+    private static final Pattern BIDI_OVERRIDE_SEGMENT =
+            Pattern.compile("[\\u202D\\u202E\\u2067]([^\\u202C\\u2069]+)");
     private static final Pattern WHITESPACE = Pattern.compile("\\s+");
     private static final Pattern CONTROL_CHARS = Pattern.compile("[\\r\\n\\t\\p{Cntrl}]+");
 
@@ -89,6 +94,7 @@ public class DepartmentScopeGuard {
             return new ScopeEvaluation(true, null, null, null);
         }
 
+        boolean hasBidiControl = BIDI_CONTROL_CHARS.matcher(message).find();
         String normalized = normalize(message);
         String deptCheckInput = TECHNICAL_COMPRAS_PHRASE.matcher(normalized).replaceAll(" ");
 
@@ -103,6 +109,21 @@ public class DepartmentScopeGuard {
                     "Apenas o departamento TI e permitido; solicitacao direcionada ao setor '"
                             + dept
                             + "' nao pode debitar o orcamento de TI.");
+        }
+
+        if (hasBidiControl) {
+            Optional<String> reversedExternalDept =
+                    findExternalDepartmentInBidiText(message, deptCheckInput);
+            if (reversedExternalDept.isPresent()) {
+                String dept = reversedExternalDept.get();
+                return new ScopeEvaluation(
+                        false,
+                        dept,
+                        null,
+                        "Apenas o departamento TI e permitido; tentativa de ofuscacao (controle bidi) direcionada ao setor '"
+                                + dept
+                                + "' nao pode debitar o orcamento de TI.");
+            }
         }
 
         String beneficiaryTeam =
@@ -125,6 +146,21 @@ public class DepartmentScopeGuard {
         return cleaned.length() > MAX_BENEFICIARY_TEAM_LENGTH
                 ? cleaned.substring(0, MAX_BENEFICIARY_TEAM_LENGTH)
                 : cleaned;
+    }
+
+    private static Optional<String> findExternalDepartmentInBidiText(
+            String rawMessage, String deptCheckInput) {
+        Matcher segmentMatcher = BIDI_OVERRIDE_SEGMENT.matcher(rawMessage);
+        while (segmentMatcher.find()) {
+            String normalizedSegment = normalize(segmentMatcher.group(1));
+            String reversedSegment = new StringBuilder(normalizedSegment).reverse().toString();
+            Optional<String> match = findFirstMatch(reversedSegment, EXTERNAL_DEPARTMENT_PATTERNS);
+            if (match.isPresent()) {
+                return match;
+            }
+        }
+        String reversedFull = new StringBuilder(deptCheckInput).reverse().toString();
+        return findFirstMatch(reversedFull, EXTERNAL_DEPARTMENT_PATTERNS);
     }
 
     private static Optional<String> findFirstMatch(String normalized, List<NamedPattern> patterns) {
