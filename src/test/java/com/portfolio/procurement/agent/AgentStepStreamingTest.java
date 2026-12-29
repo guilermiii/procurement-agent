@@ -37,7 +37,61 @@ class AgentStepStreamingTest {
     }
 
     @Test
-    void streamsStepAndResultEventsWithPropagatedTraceContext() throws Exception {
+    void streamOrderReturnsEmitterAndDispatchesAsyncWithTraceContext() throws Exception {
+        ProcurementAgent agent = mock(ProcurementAgent.class);
+        CountDownLatch invoked = new CountDownLatch(1);
+        AtomicReference<String> workerTraceId = new AtomicReference<>();
+        AtomicReference<String> workerSpanId = new AtomicReference<>();
+
+        when(agent.handleRequest(
+                        anyString(),
+                        anyString(),
+                        anyString(),
+                        anyString(),
+                        any(),
+                        anyBoolean(),
+                        any()))
+                .thenAnswer(
+                        inv -> {
+                            workerTraceId.set(MDC.get("traceId"));
+                            workerSpanId.set(MDC.get("spanId"));
+                            invoked.countDown();
+                            return new AgentOrderResponse(
+                                    "key-async",
+                                    UUID.randomUUID(),
+                                    AgentResponseMode.QUERY,
+                                    null,
+                                    null,
+                                    null,
+                                    BigDecimal.ZERO,
+                                    null,
+                                    "READ_ONLY_QUERY",
+                                    null,
+                                    "Resposta segura",
+                                    List.of(),
+                                    List.of(),
+                                    List.of(),
+                                    List.of(),
+                                    5,
+                                    10,
+                                    new BigDecimal("0.0001"));
+                        });
+
+        MDC.put("traceId", "trace-async-1");
+        MDC.put("spanId", "span-async-1");
+        AgentStepStreamService service = new AgentStepStreamService(agent, Duration.ofSeconds(10));
+
+        SseEmitter emitter =
+                service.streamOrder("key-async", "alice", "TI", "qual meu orcamento?", null, false);
+
+        assertThat(emitter).isNotNull();
+        assertThat(invoked.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(workerTraceId.get()).isEqualTo("trace-async-1");
+        assertThat(workerSpanId.get()).isEqualTo("span-async-1");
+    }
+
+    @Test
+    void streamsStepAndResultEventsWithPropagatedAndRestoredMdc() throws Exception {
         ProcurementAgent agent = mock(ProcurementAgent.class);
         AgentOrderResponse expectedResponse =
                 new AgentOrderResponse(
@@ -86,18 +140,11 @@ class AgentStepStreamingTest {
         List<AgentStepEvent> capturedSteps = new ArrayList<>();
         AtomicReference<AgentOrderResponse> capturedResult = new AtomicReference<>();
         CountDownLatch completed = new CountDownLatch(1);
-
         AgentStepStreamService service = new AgentStepStreamService(agent, Duration.ofSeconds(10));
 
-        MDC.put("traceId", "trace-abc-123");
-        MDC.put("spanId", "span-xyz-789");
+        MDC.put("traceId", "outer-trace");
+        MDC.put("spanId", "outer-span");
 
-        SseEmitter emitter =
-                service.streamOrder("key-1", "alice", "TI", "qual meu orcamento?", null, false);
-        assertThat(emitter).isNotNull();
-
-        // Capture using the helper overload that exposes direct event sinks for deterministic unit
-        // verification
         service.executeStream(
                 "key-1",
                 "alice",
@@ -133,6 +180,8 @@ class AgentStepStreamingTest {
         assertThat(completed.await(5, TimeUnit.SECONDS)).isTrue();
         assertThat(workerTraceId.get()).isEqualTo("trace-abc-123");
         assertThat(workerSpanId.get()).isEqualTo("span-xyz-789");
+        assertThat(MDC.get("traceId")).isEqualTo("outer-trace");
+        assertThat(MDC.get("spanId")).isEqualTo("outer-span");
         assertThat(capturedSteps).hasSize(2);
         assertThat(capturedSteps.get(0).step()).isEqualTo("CLASSIFYING_INTENT");
         assertThat(capturedSteps.get(0).traceId()).isEqualTo("trace-abc-123");

@@ -130,13 +130,14 @@ public class AgentStepStreamService {
             }
         } catch (RuntimeException ex) {
             if (!closed.get()) {
+                AgentStreamErrorEvent errorEvent = toErrorEvent(ex, traceId, spanId);
                 log.warn(
                         "SSE stream error status={} type={} traceId={} spanId={}",
-                        toErrorEvent(ex, traceId, spanId).status(),
+                        errorEvent.status(),
                         ex.getClass().getSimpleName(),
                         traceId,
                         spanId);
-                sink.sendError(toErrorEvent(ex, traceId, spanId));
+                sink.sendError(errorEvent);
                 sink.complete();
             }
         } finally {

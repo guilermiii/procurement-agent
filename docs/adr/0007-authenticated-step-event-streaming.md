@@ -52,7 +52,7 @@ O requisito **RF-09** do [PRD conversacional](../prd/conversational-agent.md) pr
    - Exige header `Idempotency-Key` (`@NotBlank`) e corpo JSON `AgentOrderRequest` (`@Valid`).
    - Rejeita o uso de tokens ou `Idempotency-Key` via query string.
 4. **Protocolo de eventos estruturados (JSON por evento):**
-   - `event: step` (`AgentStepEvent`): `{ step, label, status, timestamp, traceId, spanId }` — rótulos estáticos/determinísticos (ex.: `VALIDATING_IDEMPOTENCY`, `CLASSIFYING_INTENT`, `CHECKING_SCOPE`, `LOADING_HISTORY`, `SEARCHING_CATALOG`, `CHECKING_INVENTORY`, `CHECKING_QUOTES`, `CHECKING_BUDGET`, `CHECKING_ORDERS`, `SUBMITTING_ORDER`, `PREPARING_PREVIEW`, `COMPLETED`). **Nunca** inclui prompts, mensagens do usuário, valores monetários, tokens JWT ou segredos.
+   - `event: step` (`AgentStepEvent`): `{ step, label, status, timestamp, traceId, spanId }` — rótulos estáticos/determinísticos (ex.: `VALIDATING_IDEMPOTENCY`, `REPLAYING_RESPONSE`, `LOADING_HISTORY`, `CLASSIFYING_INTENT`, `CHECKING_SCOPE`, `EXECUTING_AGENT`, `SEARCHING_CATALOG`, `CHECKING_INVENTORY`, `CHECKING_BUDGET`, `CHECKING_ORDERS`, `SUBMITTING_ORDER`, `PREPARING_PREVIEW`, `COMPLETED`). **Nunca** inclui prompts, mensagens do usuário, valores monetários, tokens JWT ou segredos.
    - `event: result` (`AgentOrderResponse`): payload final idêntico ao de `POST /api/agent/orders`, emitido uma única vez antes de `complete()`.
    - `event: error` (`AgentStreamErrorEvent`): `{ status, error, message, timestamp, traceId, spanId }` — mapeado para códigos seguros (`400`/`404`/`409`/`422`/`500`) sem stack traces nem detalhes internos.
 5. **Execução assíncrona com propagação de tracing e cleanup seguro:**
