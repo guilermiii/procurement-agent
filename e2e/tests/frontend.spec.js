@@ -1906,4 +1906,142 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator("#banner")).toContainText("Turno já em andamento nesta conversa");
     await expect(page.locator("#banner")).toContainText("CONVERSATION_TURN_IN_PROGRESS");
   });
+
+  test("PROCU-34: renders catalog inclusion card on CATALOG_ITEM_NOT_FOUND, submits safely (anti-XSS), and shows triage confirmation", async ({
+    page,
+  }) => {
+    let createdPayload = null;
+    await page.route("**/api/orders", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/suppliers", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/agent/orders", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          idempotencyKey: "k-uncataloged-1",
+          conversationId: "11111111-1111-1111-1111-111111111111",
+          responseMode: "CLARIFICATION",
+          purchaseOrderId: null,
+          status: null,
+          ruleTriggered: "CATALOG_ITEM_NOT_FOUND",
+          beneficiaryTeam: "engenharia",
+          justification: "O item windows-server ainda não está homologado no catálogo.",
+          quickReplies: [],
+          catalogOptions: [],
+          orderSummaries: [],
+          budgetSummaries: [],
+          promptTokens: 10,
+          completionTokens: 20,
+          estimatedCostUsd: 0.0001,
+        }),
+      }),
+    );
+    await page.route("**/api/catalog/inclusion-requests", (route) => {
+      if (route.request().method() === "POST") {
+        createdPayload = route.request().postDataJSON();
+        return route.fulfill({
+          status: 201,
+          contentType: "application/json",
+          body: JSON.stringify({
+            id: 77,
+            ...createdPayload,
+            requesterSub: "joao",
+            department: "TI",
+            status: "PENDING_TRIAGE",
+          }),
+        });
+      }
+      return route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+    });
+
+    await page.goto("/");
+    await connectSession(page, SAMPLE_JWT);
+    await page.fill("#agent-message", "preciso de licencas de windows-server");
+    await page.click('#agent-order-form button[type="submit"]');
+
+    const card = page.locator(".inclusion-card-form");
+    await expect(card).toBeVisible();
+    await expect(card.locator(".inclusion-team-input")).toHaveValue("engenharia");
+
+    const xssItem = "<img src=x onerror=window.__xss34=1>windows-server";
+    await card.locator(".inclusion-item-input").fill(xssItem);
+    await card.locator(".inclusion-edition-input").fill("2022 Standard");
+    await card.locator(".inclusion-qty-input").fill("4");
+    await card.locator(".inclusion-just-input").fill("Ambiente de homologacao");
+    await card.locator('button[type="submit"]').click();
+
+    await expect(page.locator("#agent-chat-thread")).toContainText("Solicitação #77 registrada");
+    await expect(page.locator("#agent-chat-thread")).toContainText("Em triagem");
+    await expect(page.locator("#agent-chat-thread")).toContainText(xssItem);
+    const xssFired = await page.evaluate(() => Boolean(window.__xss34));
+    expect(xssFired).toBe(false);
+    expect(createdPayload.estimatedQuantity).toBe(4);
+    expect(createdPayload.beneficiaryTeam).toBe("engenharia");
+  });
+
+  test("PROCU-34: Suppliers & Catalog view shows triage controls only to IT_DIRECTOR/ADMIN", async ({ page }) => {
+    const DIRECTOR_JWT = makeJwt({
+      sub: "diretor",
+      roles: ["ROLE_IT_DIRECTOR"],
+      department_id: "TI",
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const requests = [
+      {
+        id: 88,
+        itemName: "windows-server",
+        editionOrVersion: "2022 Standard",
+        estimatedQuantity: 2,
+        justification: "Servidor interno",
+        beneficiaryTeam: "infra",
+        requesterSub: "alice",
+        department: "TI",
+        status: "PENDING_TRIAGE",
+      },
+    ];
+    let triagedPayload = null;
+
+    await page.route("**/api/suppliers", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog/inclusion-requests", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(requests) }),
+    );
+    await page.route("**/api/catalog/inclusion-requests/88/triage", (route) => {
+      triagedPayload = route.request().postDataJSON();
+      requests[0] = {
+        ...requests[0],
+        status: triagedPayload.decision,
+        decidedBy: "diretor",
+        createdCatalogItemId: triagedPayload.decision === "APPROVED" ? 55 : null,
+      };
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(requests[0]) });
+    });
+
+    // Regular manager does NOT see triage buttons
+    await page.goto("/#suppliers");
+    await connectSession(page, SAMPLE_JWT);
+    await expect(page.locator("#catalog-inclusion-queue-host")).toContainText("windows-server");
+    await expect(page.locator(".inclusion-triage-actions button")).toHaveCount(0);
+
+    // Director sees and executes homologation
+    await connectSession(page, DIRECTOR_JWT);
+    await page.goto("/#audit");
+    await page.goto("/#suppliers");
+    await expect(page.locator("#catalog-inclusion-queue-host")).toContainText("Homologar item");
+    await page.click('#catalog-inclusion-queue-host button:has-text("Homologar item")');
+    await expect(page.locator("#catalog-inclusion-queue-host")).toContainText("Homologado");
+    await expect(page.locator("#catalog-inclusion-queue-host")).toContainText("#55");
+    expect(triagedPayload.decision).toBe("APPROVED");
+  });
 });
