@@ -291,12 +291,21 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
       );
     }
 
-    const stepper = el("div", { class: "stepper", "aria-label": "Etapas do pedido" }, [
-      el("span", { class: "step step--done", text: "1. Criado" }),
-      el("span", { class: "step-sep", "aria-hidden": "true", text: "→" }),
-      el("span", { class: "step step--active", text: "2. Aguardando aprovação" }),
-      el("span", { class: "step-sep", "aria-hidden": "true", text: "→" }),
-      el("span", { class: "step", text: "3. Decisão" }),
+    const stepper = el("div", { class: "approval-stepper", "aria-label": "Etapas do pedido" }, [
+      el("span", { class: "approval-step approval-step--done" }, [
+        el("span", { class: "approval-step-dot", "aria-hidden": "true", text: "✓" }),
+        document.createTextNode("Criado"),
+      ]),
+      el("span", { class: "approval-step-line approval-step-line--done", "aria-hidden": "true" }),
+      el("span", { class: "approval-step approval-step--active" }, [
+        el("span", { class: "approval-step-dot", "aria-hidden": "true", text: "2" }),
+        document.createTextNode("Aguardando aprovação"),
+      ]),
+      el("span", { class: "approval-step-line", "aria-hidden": "true" }),
+      el("span", { class: "approval-step" }, [
+        el("span", { class: "approval-step-dot", "aria-hidden": "true", text: "3" }),
+        document.createTextNode("Decisão"),
+      ]),
     ]);
 
     const summaryFields = [
@@ -338,7 +347,9 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
     }
     const summaryGrid = el("div", { class: "detail-grid" }, summaryFields);
 
-    const warningNodes = warnings.map((w) => el("div", { class: `callout callout--${w.tone}`, text: w.text }));
+    const warningNodes = warnings.map((w) =>
+      el("div", { class: `notice-bar notice-bar--${w.tone}`, role: "note", text: w.text }),
+    );
 
     let actionArea;
     if (decisionMode === "approve") {
@@ -446,42 +457,48 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
         ]),
       ]);
     } else {
-      actionArea = el("div", { class: "actions" }, [
-        el("button", {
-          type: "button",
-          class: "btn btn-ok",
-          text: "Aprovar",
-          onclick: () => openDecision("approve"),
-        }),
-        el("button", {
-          type: "button",
-          class: "btn btn-danger",
-          text: "Rejeitar",
-          onclick: () => openDecision("reject"),
-        }),
+      actionArea = el("div", { class: "inbox-sticky-bar" }, [
+        el("div", { class: "shortcuts-hint" }, [
+          el("span", {}, [el("kbd", { text: "J" }), "/", el("kbd", { text: "K" }), " navegar"]),
+          el("span", {}, [el("kbd", { text: "A" }), " aprovar"]),
+          el("span", {}, [el("kbd", { text: "R" }), " rejeitar"]),
+          el("span", {}, [el("kbd", { text: "Esc" }), " cancelar"]),
+        ]),
+        el("div", { class: "actions" }, [
+          el("button", {
+            type: "button",
+            class: "btn btn-danger-outline",
+            text: "Rejeitar",
+            onclick: () => openDecision("reject"),
+          }),
+          el("button", {
+            type: "button",
+            class: "btn btn-primary",
+            text: "Aprovar solicitação",
+            onclick: () => openDecision("approve"),
+          }),
+        ]),
       ]);
     }
 
-    const shortcuts = el("div", { class: "shortcuts-hint" }, [
-      el("span", {}, [el("kbd", { text: "J" }), " / ", el("kbd", { text: "K" }), " ou ↑/↓ navegar"]),
-      el("span", {}, [el("kbd", { text: "A" }), " aprovar"]),
-      el("span", {}, [el("kbd", { text: "R" }), " rejeitar"]),
-      el("span", {}, [el("kbd", { text: "Esc" }), " cancelar"]),
-    ]);
-
     return el("div", { class: "approvals-detail" }, [
-      el("div", { class: "detail-header" }, [
-        el("div", {}, [
-          el("div", { class: "mono muted", text: `Pedido #${order.id}` }),
-          el("h3", { class: "detail-title", text: order.itemName || "-" }),
+      el("div", { class: "approvals-detail-body" }, [
+        el("div", { class: "detail-header" }, [
+          el("div", { class: "detail-header-main" }, [
+            el("div", { class: "detail-header-meta" }, [
+              el("span", { class: "mono muted tabular-nums", text: `Pedido #${order.id}` }),
+              ...headerBadges,
+            ]),
+            el("h3", { class: "detail-title", text: order.itemName || "-" }),
+          ]),
+          el("div", { class: "detail-hero-total tabular-nums", text: formatMoney(order.totalAmount) }),
         ]),
-        el("div", { class: "detail-badges" }, headerBadges),
+        stepper,
+        ...warningNodes,
+        summaryGrid,
+        decisionMode ? actionArea : null,
       ]),
-      stepper,
-      ...warningNodes,
-      summaryGrid,
-      actionArea,
-      shortcuts,
+      decisionMode ? null : actionArea,
     ]);
   }
 
@@ -560,8 +577,7 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
       cleanupApprovalsListeners();
       return;
     }
-    const dialog = document.getElementById("session-dialog");
-    if (dialog?.open) return;
+    if (document.querySelector("dialog[open]")) return;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
 
     const tag = event.target?.tagName;

@@ -793,6 +793,16 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator(".detail-title")).toContainText("Notebook");
     await page.keyboard.press("Escape");
     await expect(page.locator("#inline-reject-reason")).toBeHidden();
+
+    // Shortcuts must be ignored while any <dialog[open]> (#session-dialog) is open
+    await expect(page.locator(".inbox-sticky-bar")).toBeVisible();
+    await page.click("#session-chip");
+    await expect(page.locator("#session-dialog")).toBeVisible();
+    await page.keyboard.press("j");
+    await page.keyboard.press("a");
+    await expect(page.locator(".detail-title")).toContainText("Notebook");
+    await expect(page.locator("#inline-approve-reason")).toHaveCount(0);
+    await page.click("#session-close-btn");
   });
 
   test("6c. Approvals inline rejection validates reason, submits quick chip, updates badge, and reaches empty state", async ({
