@@ -5,6 +5,10 @@ import com.portfolio.procurement.security.JwtClaimExtractor;
 import com.portfolio.procurement.service.AuditService;
 import com.portfolio.procurement.service.OrderService;
 import com.portfolio.procurement.service.PaginationSupport;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import java.util.List;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -15,6 +19,10 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping("/api/audit")
+@Tag(
+        name = "Auditoria",
+        description =
+                "Trilha imutavel de decisoes, tokens e custo USD com escopo por jwt.sub (RN-00, RN-16).")
 public class AuditController {
 
     private final AuditService auditService;
@@ -31,6 +39,14 @@ public class AuditController {
     }
 
     @GetMapping
+    @Operation(
+            summary = "Listar logs de auditoria",
+            description =
+                    "Usuarios comuns veem apenas proprios registros; papeis privilegiados tem visao global (RN-16).")
+    @ApiResponses({
+        @ApiResponse(responseCode = "200", description = "Lista paginada de auditoria"),
+        @ApiResponse(responseCode = "401", description = "JWT ausente ou invalido")
+    })
     public List<AuditLogResponse> listAll(
             @RequestParam(defaultValue = "" + PaginationSupport.DEFAULT_LIST_LIMIT) int limit,
             @RequestParam(defaultValue = "0") int page,
@@ -45,6 +61,15 @@ public class AuditController {
     }
 
     @GetMapping("/orders/{orderId}")
+    @Operation(
+            summary = "Listar trilha de auditoria de um pedido",
+            description =
+                    "Aplica Anti-IDOR retornando 404 para pedidos de terceiros em usuarios comuns.")
+    @ApiResponses({
+        @ApiResponse(responseCode = "200", description = "Historico de auditoria do pedido"),
+        @ApiResponse(responseCode = "401", description = "JWT ausente ou invalido"),
+        @ApiResponse(responseCode = "404", description = "Pedido nao encontrado")
+    })
     public List<AuditLogResponse> listByOrder(
             @PathVariable Long orderId, JwtAuthenticationToken authentication) {
         if (!jwtClaimExtractor.hasPrivilegedReadAccess(authentication)) {
