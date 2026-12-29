@@ -3,9 +3,13 @@ package com.portfolio.procurement.controller;
 import com.portfolio.procurement.service.ConflictException;
 import com.portfolio.procurement.service.ResourceNotFoundException;
 import com.portfolio.procurement.service.UnprocessableEntityException;
+import com.portfolio.procurement.service.UpstreamAiFailureSupport;
 import jakarta.validation.ConstraintViolationException;
+import java.net.SocketTimeoutException;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.ai.retry.TransientAiException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
@@ -13,6 +17,8 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 @RestControllerAdvice
@@ -51,8 +57,25 @@ public class GlobalExceptionHandler {
         return detail;
     }
 
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    public ProblemDetail handleValidationError(MethodArgumentNotValidException ex) {
+        String detail =
+                ex.getBindingResult().getFieldErrors().stream()
+                        .map(error -> error.getField() + ": " + error.getDefaultMessage())
+                        .collect(Collectors.joining("; "));
+        if (detail.isBlank()) {
+            detail =
+                    ex.getBindingResult().getGlobalErrors().stream()
+                            .map(error -> error.getObjectName() + ": " + error.getDefaultMessage())
+                            .collect(Collectors.joining("; "));
+        }
+        if (detail.isBlank()) {
+            detail = "Dados da requisicao invalidos.";
+        }
+        return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, detail);
+    }
+
     @ExceptionHandler({
-        MethodArgumentNotValidException.class,
         MissingRequestHeaderException.class,
         ConstraintViolationException.class,
         IllegalArgumentException.class
@@ -65,5 +88,39 @@ public class GlobalExceptionHandler {
     public ProblemDetail handleTypeMismatch(MethodArgumentTypeMismatchException ex) {
         return ProblemDetail.forStatusAndDetail(
                 HttpStatus.BAD_REQUEST, "Parametro invalido: " + ex.getName());
+    }
+
+    @ExceptionHandler({
+        TransientAiException.class,
+        ResourceAccessException.class,
+        RestClientException.class,
+        SocketTimeoutException.class
+    })
+    public ProblemDetail handleUpstreamAiFailure(Exception ex) {
+        String rootCauseType = UpstreamAiFailureSupport.rootCauseClassName(ex);
+        if (UpstreamAiFailureSupport.isTimeoutFailure(ex)) {
+            log.warn(
+                    "Upstream AI timeout detected type={} rootCause={}",
+                    ex.getClass().getName(),
+                    rootCauseType);
+            ProblemDetail detail =
+                    ProblemDetail.forStatusAndDetail(
+                            HttpStatus.GATEWAY_TIMEOUT,
+                            UpstreamAiFailureSupport.SAFE_LLM_TIMEOUT_MESSAGE);
+            detail.setTitle("Gateway Timeout");
+            detail.setProperty("ruleTriggered", UpstreamAiFailureSupport.RULE_LLM_TIMEOUT);
+            return detail;
+        }
+        log.warn(
+                "Upstream AI service failure detected type={} rootCause={}",
+                ex.getClass().getName(),
+                rootCauseType);
+        ProblemDetail detail =
+                ProblemDetail.forStatusAndDetail(
+                        HttpStatus.BAD_GATEWAY,
+                        UpstreamAiFailureSupport.SAFE_LLM_UNAVAILABLE_MESSAGE);
+        detail.setTitle("Bad Gateway");
+        detail.setProperty("ruleTriggered", UpstreamAiFailureSupport.RULE_LLM_UNAVAILABLE);
+        return detail;
     }
 }

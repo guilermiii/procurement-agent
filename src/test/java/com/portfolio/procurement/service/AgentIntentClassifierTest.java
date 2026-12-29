@@ -50,7 +50,21 @@ class AgentIntentClassifierTest {
                 "Oi, e se eu pedir 1 monitor?",
                 "Oi, e se pedir 1 cabo hdmi",
                 "simular compra de 1 monitor 27 polegadas",
-                "simulacao de compra de 2 mouses sem fio"
+                "simulacao de compra de 2 mouses sem fio",
+                "qt sai um monitor",
+                "qto custa um notebook",
+                "qnt fica 2 mouses",
+                "quanto tenho de verba",
+                "rola pegar trello de graca",
+                "da pra usar trello gratuito",
+                "da para comprar 1 mouse",
+                "to com qto de verba opex",
+                "estou com quanto de orcamento",
+                "verba de opex",
+                "verba de ti",
+                "saldo capex",
+                "saldo opex",
+                "saldo da ti"
             })
     void shouldClassifyQuestionsHypotheticalsAndReadOnlyLookupsAsQueryWithPrecedenceOverVerbs(
             String message) {
@@ -91,10 +105,18 @@ class AgentIntentClassifierTest {
                 "2 unidades, sem pressa",
                 "1 unidade de monitor 27 polegadas, sem pressa",
                 "Comprar 1 mouse sem fio",
+                "comprar 1 mouse sem fio",
+                "preciso de 2 monitores",
                 "Quero comprar 2 monitores para o time de engenharia",
                 "Comprar 1 monitor e se possivel entregar rapido",
                 "Comprar 1 monitor, e se possivel entregar rapido",
-                "Pedir 2 mouses e se der entregue ate sexta"
+                "Pedir 2 mouses e se der entregue ate sexta",
+                "Comprar 2 monitores 27 polegadas usando a verba de TI",
+                "Comprar 1 notebook com verba CAPEX",
+                "Pedir 10 licenças de Jira Software descontando do saldo OPEX",
+                "Comprar 1 mouse, debitar do saldo de TI",
+                "Comprar 1 monitor que da para usar no home office",
+                "Preciso de 1 notebook que da pra usar em viagens"
             })
     void shouldClassifyImperativeAndAmbiguousPurchaseRequestsAsTransaction(String message) {
         assertThat(classifier.classify(message)).isEqualTo(AgentResponseMode.TRANSACTION);

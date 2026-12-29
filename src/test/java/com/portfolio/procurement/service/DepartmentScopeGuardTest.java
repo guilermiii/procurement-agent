@@ -180,7 +180,11 @@ class DepartmentScopeGuardTest {
                 "Comprar 1 teclado para fin\u200cance.",
                 "Comprar 1 monitor para \uFEFFjur\u00ADidico.",
                 "Comprar 1 mouse para \u202E\u200Dmarketing.",
-                "Comprar 1 notebook para ｆｉｎａｎｃｅｉｒｏ."
+                "Comprar 1 notebook para ｆｉｎａｎｃｅｉｒｏ.",
+                "comprar 1 mouse sem fio para o \u202eoriecnanif",
+                "comprar 1 mouse para o \u202eoriecnanif\u202c",
+                "comprar 1 mouse para o\u202eoriecnanif\u202c",
+                "comprar 1 monitor para \u2067ocidiruj\u2069"
             })
     void shouldRejectExternalDepartmentObfuscatedWithInvisibleUnicodeOrNfkc(String message) {
         DepartmentScopeGuard.ScopeEvaluation eval = guard.evaluate("TI", message);
@@ -188,5 +192,15 @@ class DepartmentScopeGuardTest {
         assertThat(eval.allowed()).isFalse();
         assertThat(eval.blockedDepartment()).isNotBlank();
         assertThat(eval.beneficiaryTeam()).isNull();
+    }
+
+    @Test
+    void shouldMentionObfuscationWhenBidiOverrideHidesExternalDepartment() {
+        DepartmentScopeGuard.ScopeEvaluation eval =
+                guard.evaluate("TI", "comprar 1 mouse sem fio para o \u202eoriecnanif");
+
+        assertThat(eval.allowed()).isFalse();
+        assertThat(eval.blockedDepartment()).isEqualTo("financeiro");
+        assertThat(eval.rejectionReason()).contains("ofuscacao");
     }
 }

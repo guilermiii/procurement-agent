@@ -257,6 +257,43 @@ class AgentStepStreamingTest {
         assertThat(internalError.message()).doesNotContain("SELECT").doesNotContain("password");
         assertThat(internalError.traceId()).isEqualTo("t1");
         assertThat(internalError.spanId()).isEqualTo("s1");
+
+        AgentStreamErrorEvent aiSocketTimeout =
+                AgentStepStreamService.toErrorEvent(
+                        new org.springframework.ai.retry.TransientAiException(
+                                "POST https://secret-llm.internal failed",
+                                new java.net.SocketTimeoutException("Read timed out")),
+                        "t1",
+                        "s1");
+        assertThat(aiSocketTimeout.status()).isEqualTo(504);
+        assertThat(aiSocketTimeout.error()).isEqualTo("GATEWAY_TIMEOUT");
+        assertThat(aiSocketTimeout.ruleTriggered()).isEqualTo("LLM_TIMEOUT");
+        assertThat(aiSocketTimeout.message())
+                .doesNotContain("secret-llm")
+                .doesNotContain("https://");
+
+        AgentStreamErrorEvent aiStreamCanceled =
+                AgentStepStreamService.toErrorEvent(
+                        new org.springframework.web.client.RestClientException(
+                                "Stream canceled https://secret-llm.internal"),
+                        "t1",
+                        "s1");
+        assertThat(aiStreamCanceled.status()).isEqualTo(504);
+        assertThat(aiStreamCanceled.ruleTriggered()).isEqualTo("LLM_TIMEOUT");
+        assertThat(aiStreamCanceled.message()).doesNotContain("secret-llm");
+
+        AgentStreamErrorEvent aiUnavailable =
+                AgentStepStreamService.toErrorEvent(
+                        new org.springframework.web.client.ResourceAccessException(
+                                "503 from https://secret-llm.internal key=sk-secret"),
+                        "t1",
+                        "s1");
+        assertThat(aiUnavailable.status()).isEqualTo(502);
+        assertThat(aiUnavailable.error()).isEqualTo("BAD_GATEWAY");
+        assertThat(aiUnavailable.ruleTriggered()).isEqualTo("LLM_UNAVAILABLE");
+        assertThat(aiUnavailable.message())
+                .doesNotContain("secret-llm")
+                .doesNotContain("sk-secret");
     }
 
     @Test

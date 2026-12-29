@@ -1819,6 +1819,15 @@ kbd {
   padding-top: 0.25rem;
 }
 
+.confirmation-preview-card--superseded {
+  opacity: 0.72;
+  border-left-color: var(--border);
+}
+
+.confirmation-preview-superseded-label {
+  margin-left: auto;
+}
+
 /* Progressive Step Streaming Feedback (PROCU-41 / RF-09B) */
 .agent-form-actions {
   display: flex;

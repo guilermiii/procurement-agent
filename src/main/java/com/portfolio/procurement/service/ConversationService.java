@@ -164,6 +164,30 @@ public class ConversationService {
         return chronological;
     }
 
+    @Transactional(readOnly = true)
+    public Optional<AgentMessage> findLatestAssistantMessage(UUID conversationId, String ownerSub) {
+        if (conversationId == null) {
+            return Optional.empty();
+        }
+        AgentConversation conversation = requireOwnedConversation(conversationId, ownerSub);
+        ensureNotExpired(conversation, OffsetDateTime.now(clock));
+        return messageRepository.findFirstByConversationIdAndRoleOrderByCreatedAtDescIdDesc(
+                conversationId, AgentMessageRole.ASSISTANT);
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<String> findLatestBeneficiaryTeam(UUID conversationId, String ownerSub) {
+        if (conversationId == null) {
+            return Optional.empty();
+        }
+        AgentConversation conversation = requireOwnedConversation(conversationId, ownerSub);
+        ensureNotExpired(conversation, OffsetDateTime.now(clock));
+        return messageRepository
+                .findLatestBeneficiaryTeamByConversationId(conversationId)
+                .map(DepartmentScopeGuard::sanitizeBeneficiaryTeam)
+                .filter(team -> team != null && !team.isBlank());
+    }
+
     public UUID recordTurn(
             UUID existingConversationId,
             String ownerSub,

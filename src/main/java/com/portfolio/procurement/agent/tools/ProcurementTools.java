@@ -316,7 +316,7 @@ public class ProcurementTools {
     @Transactional(readOnly = true)
     @Tool(
             description =
-                    "Lista todas as cotacoes de fornecedores ACTIVE para um item, ordenadas por elegibilidade InfoSec, menor preco e prazo.")
+                    "Lista todas as cotacoes de fornecedores ACTIVE para um item, ordenadas por elegibilidade InfoSec, menor preco e prazo. Quando o usuario citar um fornecedor especifico, mantenha o supplierId solicitado ao chamar submitPurchaseOrder.")
     public List<QuoteSummary> listQuotesForItem(
             @ToolParam(description = "Nome do item a cotar") String itemName) {
         LocalDate todayUtc = LocalDate.now(clock);
@@ -528,7 +528,10 @@ public class ProcurementTools {
     public OrderResponse submitPurchaseOrder(
             @ToolParam(description = "Nome do item") String itemName,
             @ToolParam(description = "Quantidade desejada") Integer quantity,
-            @ToolParam(description = "ID do fornecedor escolhido (opcional)") Long supplierId,
+            @ToolParam(
+                            description =
+                                    "ID do fornecedor escolhido (obrigatorio passar o supplierId exato quando o usuario nomear um fornecedor especifico; nunca substitua silenciosamente; opcional caso contrario)")
+                    Long supplierId,
             @ToolParam(description = "Prazo maximo de entrega em dias (opcional)")
                     Integer maxDeliveryDays,
             @ToolParam(description = "Justificativa curta do agente") String justification,
