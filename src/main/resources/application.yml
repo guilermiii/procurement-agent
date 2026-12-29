@@ -46,6 +46,10 @@ procurement:
   agent:
     stream-timeout: ${AGENT_STREAM_TIMEOUT:PT60S}
     stream-max-concurrent: ${AGENT_STREAM_MAX_CONCURRENT:32}
+    rate-limit:
+      enabled: ${AGENT_RATE_LIMIT_ENABLED:true}
+      max-requests: ${AGENT_RATE_LIMIT_MAX_REQUESTS:30}
+      window: ${AGENT_RATE_LIMIT_WINDOW:PT1M}
   idempotency:
     ttl: ${IDEMPOTENCY_TTL:P37D}
   budget-hold:
