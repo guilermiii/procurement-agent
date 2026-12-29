@@ -16,6 +16,7 @@
   --ok-bg: #f0fdf4;
   --ok-border: #bbf7d0;
   --warn: #b45309;
+  --warn-text: #92400e;
   --warn-bg: #fffbeb;
   --warn-border: #fde68a;
   --info: #1d4ed8;
@@ -982,7 +983,9 @@ th {
   font-weight: 600;
 }
 
-.num {
+.num,
+.tabular,
+.tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
