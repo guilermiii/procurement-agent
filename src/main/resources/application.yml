@@ -38,6 +38,8 @@ procurement:
       jwk-set-uri: ${JWT_JWK_SET_URI:}
       issuer-uri: ${JWT_ISSUER_URI:}
       secret: ${JWT_SECRET:}
+  agent:
+    stream-timeout: ${AGENT_STREAM_TIMEOUT:PT60S}
   budget-hold:
     enabled: ${BUDGET_HOLD_SWEEP_ENABLED:true}
     ttl: ${BUDGET_HOLD_TTL:PT24H}
