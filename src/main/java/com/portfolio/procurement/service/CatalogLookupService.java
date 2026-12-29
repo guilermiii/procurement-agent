@@ -300,7 +300,7 @@ public class CatalogLookupService {
     }
 
     static int combineHybridScore(int lexicalScore, double vectorSimilarity) {
-        if (vectorSimilarity <= 0.0) {
+        if (!Double.isFinite(vectorSimilarity) || vectorSimilarity <= 0.0) {
             return lexicalScore;
         }
         double clamped = Math.min(1.0, vectorSimilarity);
@@ -309,7 +309,11 @@ public class CatalogLookupService {
         }
         if (lexicalScore > 0) {
             int bonus = (int) Math.round(clamped * MAX_VECTOR_RERANK_BONUS);
-            return Math.min(SCORE_EXACT_CAPABILITY_KEY - 1, lexicalScore + bonus);
+            int ceiling =
+                    lexicalScore < SCORE_ALL_TOKENS_ITEM_NAME
+                            ? SCORE_ALL_TOKENS_ITEM_NAME - 1
+                            : SCORE_EXACT_CAPABILITY_KEY - 1;
+            return Math.min(ceiling, lexicalScore + bonus);
         }
         return Math.max(1, Math.min(MAX_VECTOR_ONLY_SCORE, (int) Math.round(clamped * 49.0)));
     }

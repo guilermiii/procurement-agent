@@ -586,6 +586,30 @@ class CatalogLookupServiceTest {
                 .isLessThan(CatalogLookupService.SCORE_EXACT_CAPABILITY_KEY);
     }
 
+    @Test
+    void combineHybridScoreRespectsTierCeilingsAndHandlesNonFiniteValues() {
+        assertThat(
+                        CatalogLookupService.combineHybridScore(
+                                CatalogLookupService.SCORE_PARTIAL_CAPABILITY_KEY, 1.0))
+                .isEqualTo(CatalogLookupService.SCORE_ALL_TOKENS_ITEM_NAME - 1);
+        assertThat(
+                        CatalogLookupService.combineHybridScore(
+                                CatalogLookupService.SCORE_ALL_TOKENS_ITEM_NAME, 1.0))
+                .isEqualTo(CatalogLookupService.SCORE_EXACT_CAPABILITY_KEY - 1);
+        assertThat(
+                        CatalogLookupService.combineHybridScore(
+                                CatalogLookupService.SCORE_EXACT_CAPABILITY_KEY, 1.0))
+                .isEqualTo(CatalogLookupService.SCORE_EXACT_CAPABILITY_KEY);
+        assertThat(CatalogLookupService.combineHybridScore(0, Double.NaN)).isZero();
+        assertThat(CatalogLookupService.combineHybridScore(0, Double.POSITIVE_INFINITY)).isZero();
+        assertThat(
+                        CatalogLookupService.combineHybridScore(
+                                CatalogLookupService.SCORE_PARTIAL_ITEM_NAME, Double.NaN))
+                .isEqualTo(CatalogLookupService.SCORE_PARTIAL_ITEM_NAME);
+        assertThat(CatalogLookupService.combineHybridScore(0, 2.5))
+                .isEqualTo(CatalogLookupService.MAX_VECTOR_ONLY_SCORE);
+    }
+
     private static <T> T withId(T entity, Long id) throws Exception {
         Field idField = entity.getClass().getDeclaredField("id");
         idField.setAccessible(true);
