@@ -197,7 +197,13 @@ public class SecurityConfig {
         }
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, detail);
         problem.setTitle(title);
-        problem.setInstance(URI.create(instance));
+        try {
+            problem.setInstance(
+                    URI.create(instance != null && !instance.isBlank() ? instance : "/"));
+        } catch (IllegalArgumentException ex) {
+            log.debug("Invalid request URI for ProblemDetail instance; falling back to '/'");
+            problem.setInstance(URI.create("/"));
+        }
         response.setStatus(status.value());
         response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
         objectMapper.writeValue(response.getWriter(), problem);

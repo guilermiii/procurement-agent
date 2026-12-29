@@ -93,15 +93,16 @@ public class PolicyService {
                         .toList();
 
         if (slaFiltered.isEmpty()) {
+            String slaReason =
+                    maxDeliveryDays != null
+                            ? "Nenhuma cotacao elegivel atende ao prazo maximo de entrega de "
+                                    + maxDeliveryDays
+                                    + " dias"
+                            : "Nenhuma cotacao elegivel encontrada para o item solicitado";
             return new QuoteSelectionResult(
                     null,
                     new PolicyDecision(
-                            OrderStatus.REJECTED,
-                            null,
-                            "SLA_DELIVERY_EXCEEDED",
-                            "Nenhuma cotacao elegivel atende ao prazo maximo de entrega de "
-                                    + maxDeliveryDays
-                                    + " dias"));
+                            OrderStatus.REJECTED, null, "SLA_DELIVERY_EXCEEDED", slaReason));
         }
 
         Quote best = slaFiltered.getFirst();
@@ -184,12 +185,20 @@ public class PolicyService {
             BigDecimal recentSpend24h,
             int quantity,
             long activeQuotesCount) {
-        if (!ALLOWED_DEPARTMENT.equalsIgnoreCase(department.trim())) {
+        if (department == null || !ALLOWED_DEPARTMENT.equalsIgnoreCase(department.trim())) {
             return new PolicyDecision(
                     OrderStatus.REJECTED,
                     null,
                     "DEPARTMENT_NOT_ALLOWED",
                     "Apenas o departamento TI e permitido");
+        }
+
+        if (totalAmount == null || totalAmount.compareTo(BigDecimal.ZERO) <= 0) {
+            return new PolicyDecision(
+                    OrderStatus.REJECTED,
+                    null,
+                    "INVALID_ORDER_AMOUNT",
+                    "Valor total do pedido deve ser maior que zero");
         }
 
         if (supplier.getStatus() != SupplierStatus.ACTIVE) {

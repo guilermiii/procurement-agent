@@ -268,4 +268,43 @@ class PolicyServiceTest {
         assertThat(decision.status()).isEqualTo(OrderStatus.REJECTED);
         assertThat(decision.ruleTriggered()).isEqualTo("DEPARTMENT_NOT_ALLOWED");
     }
+
+    @Test
+    void shouldRejectNullDepartmentAndNonPositiveTotalAmount() {
+        Supplier supplier = new Supplier("TechCorp", SupplierStatus.ACTIVE);
+        Budget budget = new Budget("TI", ExpenseType.OPEX, new BigDecimal("20000.00"));
+
+        var nullDept =
+                policyService.evaluateWithDoA(
+                        null, supplier, budget, new BigDecimal("100.00"), BigDecimal.ZERO, 1, 3L);
+        assertThat(nullDept.status()).isEqualTo(OrderStatus.REJECTED);
+        assertThat(nullDept.ruleTriggered()).isEqualTo("DEPARTMENT_NOT_ALLOWED");
+
+        var nullAmount =
+                policyService.evaluateWithDoA("TI", supplier, budget, null, BigDecimal.ZERO, 1, 3L);
+        assertThat(nullAmount.status()).isEqualTo(OrderStatus.REJECTED);
+        assertThat(nullAmount.ruleTriggered()).isEqualTo("INVALID_ORDER_AMOUNT");
+
+        var zeroAmount =
+                policyService.evaluateWithDoA(
+                        "TI", supplier, budget, BigDecimal.ZERO, BigDecimal.ZERO, 1, 3L);
+        assertThat(zeroAmount.status()).isEqualTo(OrderStatus.REJECTED);
+        assertThat(zeroAmount.ruleTriggered()).isEqualTo("INVALID_ORDER_AMOUNT");
+
+        var negativeAmount =
+                policyService.evaluateWithDoA(
+                        "TI", supplier, budget, new BigDecimal("-10.00"), BigDecimal.ZERO, 1, 3L);
+        assertThat(negativeAmount.status()).isEqualTo(OrderStatus.REJECTED);
+        assertThat(negativeAmount.ruleTriggered()).isEqualTo("INVALID_ORDER_AMOUNT");
+    }
+
+    @Test
+    void shouldReturnCleanMessageWhenNoQuotesAndMaxDeliveryDaysIsNull() {
+        var result = policyService.selectOptimalQuote(java.util.List.of(), null, null);
+
+        assertThat(result.selectedQuote()).isNull();
+        assertThat(result.rejection()).isNotNull();
+        assertThat(result.rejection().ruleTriggered()).isEqualTo("SLA_DELIVERY_EXCEEDED");
+        assertThat(result.rejection().reason()).doesNotContain("null");
+    }
 }
