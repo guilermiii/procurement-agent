@@ -17,7 +17,6 @@ import com.portfolio.procurement.model.Budget;
 import com.portfolio.procurement.model.CatalogItem;
 import com.portfolio.procurement.model.DataClassification;
 import com.portfolio.procurement.model.ExpenseType;
-import com.portfolio.procurement.model.InternalInventory;
 import com.portfolio.procurement.model.InventoryType;
 import com.portfolio.procurement.model.ItemCategory;
 import com.portfolio.procurement.model.OrderStatus;
@@ -191,16 +190,6 @@ class ProcurementToolsTest {
         when(catalogItemRepository.findByCapabilityKeyAndSanctionedTrueOrderByItemNameAsc(
                         "project_management"))
                 .thenReturn(List.of(alt));
-        when(inventoryRepository.findByCapabilityKeyAndInventoryTypeAndAvailableQuantityGreaterThan(
-                        "project_management", InventoryType.SAAS_LICENSE_POOL, 0))
-                .thenReturn(
-                        List.of(
-                                new InternalInventory(
-                                        2L,
-                                        "project_management",
-                                        InventoryType.SAAS_LICENSE_POOL,
-                                        5,
-                                        "POOL-1")));
 
         TurnContextCollector collector = new TurnContextCollector();
         ToolContext ctx = new ToolContext(Map.of(ProcurementTools.CTX_TURN_COLLECTOR, collector));
@@ -210,8 +199,8 @@ class ProcurementToolsTest {
         assertThat(summary.found()).isTrue();
         assertThat(summary.sanctioned()).isFalse();
         assertThat(summary.sanctionedAlternatives()).containsExactly("jira software");
-        assertThat(summary.totalAvailableInternalQuantity()).isEqualTo(5);
-        assertThat(summary.sourceReferences()).containsExactly("POOL-1");
+        assertThat(summary.totalAvailableInternalQuantity()).isZero();
+        assertThat(summary.sourceReferences()).isEmpty();
     }
 
     @Test

@@ -406,13 +406,22 @@ public class CatalogLookupService {
     private CatalogEnrichment buildCatalogEnrichment() {
         Map<Long, BigDecimal> minPriceByItemId = new HashMap<>();
         Map<Long, Long> activeQuotesByItemId = new HashMap<>();
+        LocalDate todayUtc = LocalDate.now(clock);
 
         for (Quote quote : quoteRepository.findAllBySupplierStatus(SupplierStatus.ACTIVE)) {
-            Long itemId = quote.getCatalogItem().getId();
+            CatalogItem item = quote.getCatalogItem();
+            Long itemId = item.getId();
             if (itemId == null) {
                 continue;
             }
             activeQuotesByItemId.merge(itemId, 1L, Long::sum);
+            if (!policyService.isInfosecCompliant(
+                    quote.getSupplier(),
+                    item.getCategory(),
+                    item.getDataClassification(),
+                    todayUtc)) {
+                continue;
+            }
             minPriceByItemId.merge(
                     itemId,
                     quote.getUnitPrice(),
@@ -605,6 +614,9 @@ public class CatalogLookupService {
             return item.getId() != null ? hardwareStockByItemId.getOrDefault(item.getId(), 0) : 0;
         }
         if (item.getCategory() == ItemCategory.SAAS) {
+            if (!item.isSanctioned()) {
+                return 0;
+            }
             return item.getCapabilityKey() != null
                     ? saasPoolByCapabilityKey.getOrDefault(item.getCapabilityKey(), 0)
                     : 0;
@@ -624,13 +636,14 @@ public class CatalogLookupService {
         if (query == null || query.isBlank()) {
             return null;
         }
-        return query.trim().toLowerCase(Locale.ROOT);
+        String normalized = normalizeBasic(query);
+        return normalized.isEmpty() ? null : normalized;
     }
 
     private boolean matchesSupplierQuery(Supplier supplier, String normalizedQuery) {
         if (normalizedQuery == null) {
             return true;
         }
-        return supplier.getName().toLowerCase(Locale.ROOT).contains(normalizedQuery);
+        return normalizeBasic(supplier.getName()).contains(normalizedQuery);
     }
 }

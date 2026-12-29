@@ -135,7 +135,64 @@ class CatalogLookupServiceTest {
         CatalogLookupResponse trelloDto = result.get(2);
         assertThat(trelloDto.sanctioned()).isFalse();
         assertThat(trelloDto.expenseType()).isEqualTo(ExpenseType.OPEX);
-        assertThat(trelloDto.availableInternalQuantity()).isEqualTo(7);
+        assertThat(trelloDto.availableInternalQuantity()).isZero();
+    }
+
+    @Test
+    void filtersMinReferencePriceByInfosecComplianceAndMatchesSuppliersIgnoringAccents()
+            throws Exception {
+        CatalogItem crm =
+                withId(
+                        new CatalogItem(
+                                "CRM Corporativo",
+                                ItemCategory.SAAS,
+                                "crm",
+                                BillingCycle.MONTHLY,
+                                DataClassification.RESTRICTED_PII,
+                                true),
+                        50L);
+        Supplier uncertCheap =
+                withId(new Supplier("Cheap Uncert", SupplierStatus.ACTIVE, false, null, false), 1L);
+        Supplier certNoDpa =
+                withId(
+                        new Supplier(
+                                "Cert No Dpa",
+                                SupplierStatus.ACTIVE,
+                                true,
+                                LocalDate.of(2027, 1, 1),
+                                false),
+                        2L);
+        Supplier compliant =
+                withId(
+                        new Supplier(
+                                "São Paulo Cloud",
+                                SupplierStatus.ACTIVE,
+                                true,
+                                LocalDate.of(2026, 12, 28),
+                                true),
+                        3L);
+
+        Quote qUncert = new Quote(uncertCheap, crm, "CRM Corporativo", new BigDecimal("80.00"), 1);
+        Quote qNoDpa = new Quote(certNoDpa, crm, "CRM Corporativo", new BigDecimal("100.00"), 1);
+        Quote qCompliant =
+                new Quote(compliant, crm, "CRM Corporativo", new BigDecimal("120.00"), 2);
+
+        when(catalogItemRepository.findAll()).thenReturn(List.of(crm));
+        when(quoteRepository.findAllBySupplierStatus(SupplierStatus.ACTIVE))
+                .thenReturn(List.of(qUncert, qNoDpa, qCompliant));
+        when(inventoryRepository.findAll()).thenReturn(List.of());
+
+        List<CatalogLookupResponse> catalog = service.listCatalog(null);
+        assertThat(catalog).hasSize(1);
+        assertThat(catalog.getFirst().activeQuotesCount()).isEqualTo(3L);
+        assertThat(catalog.getFirst().referenceUnitPrice()).isEqualByComparingTo("120.00");
+
+        when(supplierRepository.findAll()).thenReturn(List.of(compliant, uncertCheap));
+        when(quoteRepository.countQuotesGroupedBySupplier()).thenReturn(List.of());
+        List<SupplierLookupResponse> suppliers = service.listSuppliers("sao paulo", null);
+        assertThat(suppliers)
+                .extracting(SupplierLookupResponse::name)
+                .containsExactly("São Paulo Cloud");
     }
 
     @Test

@@ -268,7 +268,7 @@ public class ProcurementTools {
                     inventoryRepository
                             .findByCatalogItemIdAndInventoryTypeAndAvailableQuantityGreaterThan(
                                     item.getId(), InventoryType.HARDWARE_STOCK, 0);
-        } else if (item.getCategory() == ItemCategory.SAAS) {
+        } else if (item.getCategory() == ItemCategory.SAAS && item.isSanctioned()) {
             lots =
                     inventoryRepository
                             .findByCapabilityKeyAndInventoryTypeAndAvailableQuantityGreaterThan(
