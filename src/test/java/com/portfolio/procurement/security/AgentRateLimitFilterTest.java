@@ -60,6 +60,8 @@ class AgentRateLimitFilterTest {
                 execute(filter, "POST", "/api/agent/orders/confirm", "Alice ");
         assertThat(limited.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
         assertThat(limited.getContentType()).startsWith(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+        assertThat(limited.getContentType().toLowerCase(java.util.Locale.ROOT))
+                .contains("charset=utf-8");
         assertThat(limited.getHeader(HttpHeaders.RETRY_AFTER)).isNotBlank();
         long retryAfter = Long.parseLong(limited.getHeader(HttpHeaders.RETRY_AFTER));
         assertThat(retryAfter).isBetween(1L, 60L);

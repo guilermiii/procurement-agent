@@ -184,13 +184,33 @@ class DepartmentScopeGuardTest {
                 "comprar 1 mouse sem fio para o \u202eoriecnanif",
                 "comprar 1 mouse para o \u202eoriecnanif\u202c",
                 "comprar 1 mouse para o\u202eoriecnanif\u202c",
-                "comprar 1 monitor para \u2067ocidiruj\u2069"
+                "comprar 1 monitor para \u2067ocidiruj\u2069",
+                "comprar 1 mouse para o setor fin\u0430nceiro",
+                "comprar 1 mouse para o setor FIN\u0410NCEIRO",
+                "comprar 1 mouse para o setor fin\u03b1nce",
+                "comprar 1 monitor para r\u0435cursos hum\u0430nos",
+                "comprar 1 headset para com\u0440r\u0430s",
+                "comprar 1 mouse para R\u041D",
+                "comprar 1 notebook para \u041Carketing",
+                "comprar 1 monitor para \u0422esouraria",
+                "comprar 1 teclado para conta\u0412ilidade",
+                "comprar 1 headset para mar\u041Aeting"
             })
     void shouldRejectExternalDepartmentObfuscatedWithInvisibleUnicodeOrNfkc(String message) {
         DepartmentScopeGuard.ScopeEvaluation eval = guard.evaluate("TI", message);
 
         assertThat(eval.allowed()).isFalse();
         assertThat(eval.blockedDepartment()).isNotBlank();
+        assertThat(eval.beneficiaryTeam()).isNull();
+    }
+
+    @Test
+    void shouldRejectCyrillicHomographFinanceiroWithSpecificDepartment() {
+        DepartmentScopeGuard.ScopeEvaluation eval =
+                guard.evaluate("TI", "comprar 1 mouse para o setor fin\u0430nceiro");
+
+        assertThat(eval.allowed()).isFalse();
+        assertThat(eval.blockedDepartment()).isEqualTo("financeiro");
         assertThat(eval.beneficiaryTeam()).isNull();
     }
 

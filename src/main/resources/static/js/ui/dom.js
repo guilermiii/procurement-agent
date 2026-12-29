@@ -1,6 +1,7 @@
 import { describeAuditActor, describeOrderStatus, describeRuleTriggered } from "../domain.js";
 
 export const BRL_FORMATTER = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
+export const INT_FORMATTER = new Intl.NumberFormat("pt-BR");
 export const DT_FORMATTER = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "medium" });
 
 export function el(tag, attrs = {}, children = []) {
@@ -17,6 +18,11 @@ export function el(tag, attrs = {}, children = []) {
     }
   }
   return node;
+}
+
+export function formatInt(val) {
+  if (val === null || val === undefined || Number.isNaN(Number(val))) return "-";
+  return INT_FORMATTER.format(Number(val));
 }
 
 export function formatMoney(val) {
@@ -87,11 +93,14 @@ export function ruleCell(code) {
 }
 
 export function labelWithCode(desc) {
-  if (!desc.code) return el("span", { class: "muted", text: "-" });
-  return el("span", { title: desc.code }, [
-    el("span", { text: desc.label }),
-    el("span", { class: "code-hint", text: desc.code }),
-  ]);
+  if (!desc?.code) return el("span", { class: "muted", text: "-" });
+  const label = String(desc.label || "");
+  const code = String(desc.code);
+  const alreadyContainsCode = label.includes(`(${code})`);
+  if (alreadyContainsCode) {
+    return el("span", { title: code }, [el("span", { text: label })]);
+  }
+  return el("span", { title: code }, [el("span", { text: label }), el("span", { class: "code-hint", text: code })]);
 }
 
 export function skeletonLoader() {

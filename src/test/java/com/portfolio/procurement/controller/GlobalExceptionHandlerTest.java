@@ -4,9 +4,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import jakarta.validation.ConstraintViolation;
+import jakarta.validation.ConstraintViolationException;
+import jakarta.validation.Path;
 import java.net.SocketTimeoutException;
 import java.net.http.HttpTimeoutException;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.retry.TransientAiException;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -87,6 +91,30 @@ class GlobalExceptionHandlerTest {
                 .doesNotContain("com.portfolio.procurement")
                 .doesNotContain("AgentController")
                 .doesNotContain("confirmOrder");
+    }
+
+    @Test
+    void shouldSanitizeConstraintViolationExceptionWithoutLeakingJavaMethodNames() {
+        @SuppressWarnings("unchecked")
+        ConstraintViolation<Object> v1 = mock(ConstraintViolation.class);
+        Path p1 = mock(Path.class);
+        when(p1.toString()).thenReturn("handleOrder.idempotencyKey");
+        when(v1.getPropertyPath()).thenReturn(p1);
+        when(v1.getMessage()).thenReturn("size must be between 0 and 100");
+
+        ConstraintViolationException ex =
+                new ConstraintViolationException(
+                        "handleOrder.idempotencyKey: size must be between 0 and 100", Set.of(v1));
+
+        ProblemDetail detail = handler.handleConstraintViolation(ex);
+
+        assertThat(detail.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+        assertThat(detail.getDetail())
+                .contains("Idempotency-Key")
+                .contains("size must be between 0 and 100")
+                .doesNotContain("handleOrder")
+                .doesNotContain("createOrder")
+                .doesNotContain("idempotencyKey");
     }
 
     @Test

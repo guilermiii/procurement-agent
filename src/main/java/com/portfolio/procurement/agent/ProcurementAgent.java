@@ -81,6 +81,11 @@ public final class ProcurementAgent {
     private static final Locale PT_BR = Locale.forLanguageTag("pt-BR");
     private static final int MAX_ITEM_HINT_LENGTH = 120;
     private static final Pattern COMBINING_MARKS = Pattern.compile("\\p{M}+");
+    private static final Pattern MULTI_WHITESPACE_PATTERN = Pattern.compile("\\s+");
+    private static final Pattern INTERNAL_MODE_MARKER_PATTERN =
+            Pattern.compile(
+                    "\\[\\s*MODO\\s*:[^\\]]*(?:\\]|$)",
+                    Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern EXPLICIT_QUANTITY_PATTERN =
             Pattern.compile(
                     "\\b(?:comprar|compre|adquirir|assinar|pedir|solicitar)\\s+(\\d+)\\b",
@@ -621,7 +626,8 @@ public final class ProcurementAgent {
         List<Message> queryMessages =
                 buildConversationMessages(
                         history,
-                        "[MODO: QUERY READ-ONLY] consulta: " + (message != null ? message : ""));
+                        "[MODO: QUERY READ-ONLY] consulta: "
+                                + sanitizeUntrustedProtocolMarkers(message));
         ChatResponse response =
                 chatClient
                         .prompt()
@@ -744,7 +750,9 @@ public final class ProcurementAgent {
             toolContext.put(ProcurementTools.CTX_BENEFICIARY_TEAM, beneficiaryTeam);
         }
 
-        List<Message> promptMessages = buildConversationMessages(history, "pedido: " + message);
+        List<Message> promptMessages =
+                buildConversationMessages(
+                        history, "pedido: " + sanitizeUntrustedProtocolMarkers(message));
 
         ChatResponse response =
                 chatClient
@@ -1129,11 +1137,56 @@ public final class ProcurementAgent {
         return rejectedResponse;
     }
 
+    private static String sanitizeUntrustedProtocolMarkers(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        String withoutFormat = stripInvisibleFormatChars(raw);
+        String stripped = INTERNAL_MODE_MARKER_PATTERN.matcher(withoutFormat).replaceAll(" ");
+        return MULTI_WHITESPACE_PATTERN.matcher(stripped).replaceAll(" ").trim();
+    }
+
+    private static String stripInvisibleFormatChars(String input) {
+        StringBuilder sb = new StringBuilder(input.length());
+        int i = 0;
+        while (i < input.length()) {
+            int cp = input.codePointAt(i);
+            i += Character.charCount(cp);
+            if (Character.getType(cp) != Character.FORMAT) {
+                sb.appendCodePoint(cp);
+            }
+        }
+        return sb.toString();
+    }
+
     private static String buildSafeItemHint(String message) {
         if (message == null || message.isBlank()) {
             return "solicitacao-fora-de-escopo";
         }
-        String cleaned = message.replace('\r', ' ').replace('\n', ' ').trim();
+        StringBuilder sb = new StringBuilder(Math.min(message.length(), MAX_ITEM_HINT_LENGTH * 2));
+        boolean prevSpace = true;
+        int i = 0;
+        while (i < message.length()) {
+            int cp = message.codePointAt(i);
+            i += Character.charCount(cp);
+            int type = Character.getType(cp);
+            if (type == Character.FORMAT) {
+                continue;
+            }
+            if (type == Character.CONTROL || Character.isWhitespace(cp)) {
+                if (!prevSpace) {
+                    sb.append(' ');
+                    prevSpace = true;
+                }
+                continue;
+            }
+            sb.appendCodePoint(cp);
+            prevSpace = false;
+        }
+        String cleaned = sb.toString().trim();
+        if (cleaned.isEmpty()) {
+            return "solicitacao-fora-de-escopo";
+        }
         return cleaned.length() > MAX_ITEM_HINT_LENGTH
                 ? cleaned.substring(0, MAX_ITEM_HINT_LENGTH)
                 : cleaned;
@@ -1912,7 +1965,7 @@ public final class ProcurementAgent {
             for (AgentMessage msg : history) {
                 String content = msg.getContent() != null ? msg.getContent() : "";
                 if (msg.getRole() == AgentMessageRole.USER) {
-                    messages.add(new UserMessage(content));
+                    messages.add(new UserMessage(sanitizeUntrustedProtocolMarkers(content)));
                 } else if (msg.getRole() == AgentMessageRole.ASSISTANT) {
                     messages.add(new AssistantMessage(content));
                 }
