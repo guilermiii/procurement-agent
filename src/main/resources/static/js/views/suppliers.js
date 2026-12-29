@@ -556,7 +556,11 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
     );
   }
 
-  wrapper.append(pageHeader, roleHint, tabsHost, suppliersTabPanel, catalogTabPanel, inclusionQueueHost, modalHost);
+  wrapper.append(
+    ...[pageHeader, roleHint, tabsHost, suppliersTabPanel, catalogTabPanel, inclusionQueueHost, modalHost].filter(
+      Boolean,
+    ),
+  );
   root.append(wrapper);
 
   function filteredSuppliers() {
@@ -667,7 +671,10 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
         ]);
       } else {
         priceCell = el("td", { class: "tabular-nums", text: formatMoney(q.unitPrice) });
-        deliveryCell = el("td", { class: "tabular-nums", text: `${q.deliveryDays} dia(s)` });
+        deliveryCell = el("td", {
+          class: "tabular-nums nowrap-cell",
+          text: q.deliveryDays === 1 ? "1 dia" : `${q.deliveryDays} dias`,
+        });
         actionsCell = el("td", {}, [
           isAdminUx
             ? el("button", {

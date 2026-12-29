@@ -307,4 +307,37 @@ class PolicyServiceTest {
         assertThat(result.rejection().ruleTriggered()).isEqualTo("SLA_DELIVERY_EXCEEDED");
         assertThat(result.rejection().reason()).doesNotContain("null");
     }
+
+    @Test
+    void shouldPluralizeDeliveryDaysInPortuguese() {
+        var oneDaySla = policyService.selectOptimalQuote(java.util.List.of(), 1, null);
+        assertThat(oneDaySla.rejection().reason()).contains("1 dia").doesNotContain("1 dias");
+
+        var threeDaysSla = policyService.selectOptimalQuote(java.util.List.of(), 3, null);
+        assertThat(threeDaysSla.rejection().reason()).contains("3 dias");
+
+        Supplier fastSupplier = new Supplier("Fast", SupplierStatus.ACTIVE);
+        Supplier slowSupplier = new Supplier("Slow", SupplierStatus.ACTIVE);
+        org.springframework.test.util.ReflectionTestUtils.setField(fastSupplier, "id", 1L);
+        org.springframework.test.util.ReflectionTestUtils.setField(slowSupplier, "id", 2L);
+        com.portfolio.procurement.model.Quote fastQuote =
+                new com.portfolio.procurement.model.Quote(
+                        fastSupplier, null, "Mouse", new BigDecimal("100.00"), 1);
+        com.portfolio.procurement.model.Quote slowQuote =
+                new com.portfolio.procurement.model.Quote(
+                        slowSupplier, null, "Mouse", new BigDecimal("120.00"), 3);
+
+        var suboptimal =
+                policyService.selectOptimalQuote(java.util.List.of(fastQuote, slowQuote), null, 2L);
+        assertThat(suboptimal.rejection().ruleTriggered()).isEqualTo("SUBOPTIMAL_QUOTE_SELECTED");
+        assertThat(suboptimal.rejection().reason()).contains("1 dia)").doesNotContain("1 dias");
+
+        var supplierExceedsOneDay =
+                policyService.selectOptimalQuote(java.util.List.of(fastQuote, slowQuote), 1, 2L);
+        assertThat(supplierExceedsOneDay.rejection().ruleTriggered())
+                .isEqualTo("SLA_DELIVERY_EXCEEDED");
+        assertThat(supplierExceedsOneDay.rejection().reason())
+                .contains("1 dia")
+                .doesNotContain("1 dias");
+    }
 }

@@ -487,11 +487,24 @@ export async function renderAssistantView(root, notify, onOpenSession, options =
     ]),
   ]);
 
+  const assistantEmptyState = el(
+    "div",
+    { id: "assistant-empty-state", class: "assistant-empty-state", role: "region", "aria-label": "Boas-vindas" },
+    [
+      el("h3", { class: "assistant-empty-title", text: "Como posso ajudar com suas compras hoje?" }),
+      el("p", {
+        class: "assistant-empty-subtitle",
+        text: "Descreva o item desejado, consulte estoque interno, compare cotações ou verifique o orçamento do departamento.",
+      }),
+    ],
+  );
+
   const assistantCenter = el("div", { class: "assistant-center" }, [
     agentChatHeader,
     agentDeleteConfirmBox,
     agentExpiredHint,
     agentThread,
+    assistantEmptyState,
     agentForm,
   ]);
 

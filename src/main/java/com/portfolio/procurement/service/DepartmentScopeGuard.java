@@ -183,9 +183,48 @@ public class DepartmentScopeGuard {
     private static String normalize(String raw) {
         String withoutFormat = FORMAT_CHARS.matcher(raw).replaceAll("");
         String nfkc = Normalizer.normalize(withoutFormat, Normalizer.Form.NFKC);
-        String lower = nfkc.trim().toLowerCase(Locale.ROOT);
+        String folded = foldHomoglyphs(nfkc.trim());
+        String lower = folded.toLowerCase(Locale.ROOT);
         String nfd = Normalizer.normalize(lower, Normalizer.Form.NFD);
         String withoutAccents = COMBINING_MARKS.matcher(nfd).replaceAll("");
         return WHITESPACE.matcher(withoutAccents).replaceAll(" ").trim();
+    }
+
+    private static String foldHomoglyphs(String input) {
+        StringBuilder sb = null;
+        for (int i = 0; i < input.length(); i++) {
+            char ch = input.charAt(i);
+            char mapped = mapHomoglyph(ch);
+            if (mapped != ch) {
+                if (sb == null) {
+                    sb = new StringBuilder(input.length());
+                    sb.append(input, 0, i);
+                }
+                sb.append(mapped);
+            } else if (sb != null) {
+                sb.append(ch);
+            }
+        }
+        return sb != null ? sb.toString() : input;
+    }
+
+    private static char mapHomoglyph(char ch) {
+        return switch (ch) {
+            case '\u0430', '\u0410', '\u03B1' -> 'a';
+            case '\u0412' -> 'b';
+            case '\u0441', '\u0421' -> 'c';
+            case '\u0435', '\u0415', '\u03B5' -> 'e';
+            case '\u041D' -> 'h';
+            case '\u0456', '\u03B9' -> 'i';
+            case '\u041A', '\u03BA' -> 'k';
+            case '\u041C' -> 'm';
+            case '\u043E', '\u041E', '\u03BF' -> 'o';
+            case '\u0440', '\u0420', '\u03C1' -> 'p';
+            case '\u0422' -> 't';
+            case '\u03BD' -> 'v';
+            case '\u0445', '\u0425' -> 'x';
+            case '\u0443' -> 'y';
+            default -> ch;
+        };
     }
 }

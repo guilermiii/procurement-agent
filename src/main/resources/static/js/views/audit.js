@@ -8,6 +8,7 @@ import {
   emptyRow,
   errorOrAuthBlock,
   formatDateTime,
+  formatInt,
   formatUsd,
   ruleCell,
   skeletonLoader,
@@ -87,9 +88,9 @@ export async function renderAuditView(root, notify, onOpenSession, options = {})
       ["Solicitante", log.requester || "-"],
       ["Fornecedor ID", log.supplierId != null ? `#${log.supplierId}` : "-"],
       ["Regra acionada", ruleDesc.code ? `${ruleDesc.label} (${ruleDesc.code})` : "-"],
-      ["Prompt tokens", String(promptTokens)],
-      ["Completion tokens", String(completionTokens)],
-      ["Tokens totais", String(totalTokens)],
+      ["Prompt tokens", formatInt(promptTokens)],
+      ["Completion tokens", formatInt(completionTokens)],
+      ["Tokens totais", formatInt(totalTokens)],
       ["Custo estimado (USD)", log.estimatedCostUsd != null ? formatUsd(log.estimatedCostUsd) : "-"],
     ];
 
@@ -188,10 +189,10 @@ export async function renderAuditView(root, notify, onOpenSession, options = {})
       ]);
 
     kpiHost.replaceChildren(
-      card("Registros exibidos", String(logs.length), "audit-count"),
-      card("Tokens totais", String(totalTokens), "audit-tokens"),
+      card("Registros exibidos", formatInt(logs.length), "audit-count"),
+      card("Tokens totais", formatInt(totalTokens), "audit-tokens"),
       card("Custo estimado (USD)", formatUsd(totalCost), "audit-cost"),
-      card("Decisões humanas", String(humanCount), "audit-human"),
+      card("Decisões humanas", formatInt(humanCount), "audit-human"),
     );
   }
 
@@ -281,8 +282,8 @@ export async function renderAuditView(root, notify, onOpenSession, options = {})
               buildJustificationCell(l.agentJustification),
               el("td", {
                 class: "tabular-nums",
-                title: `Prompt: ${promptTokens} · Completion: ${completionTokens}`,
-                text: String(totalTokens),
+                title: `Prompt: ${formatInt(promptTokens)} · Completion: ${formatInt(completionTokens)}`,
+                text: formatInt(totalTokens),
               }),
               el("td", {
                 class: "mono tabular-nums",

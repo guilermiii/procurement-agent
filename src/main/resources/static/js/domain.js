@@ -11,6 +11,8 @@ const ORDER_STATUS_LABELS = {
   APPROVAL_DENIED: { label: "Aprovação negada", tone: "danger" },
   CANCELLED: { label: "Cancelado", tone: "neutral" },
   EXPIRED: { label: "Expirado", tone: "warn" },
+  QUERY: { label: "Consulta", tone: "neutral" },
+  CONFIRMATION_REQUIRED: { label: "Confirmação necessária", tone: "warn" },
   AGENT_TELEMETRY: { label: "Telemetria do agente", tone: "neutral" },
   DRAFT: { label: "Rascunho", tone: "neutral" },
 };

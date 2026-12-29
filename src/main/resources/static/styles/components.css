@@ -395,6 +395,7 @@ input[readonly] {
   border-radius: 999px;
   font-size: 0.74rem;
   font-weight: 600;
+  white-space: nowrap;
   background: var(--surface-subtle);
   color: var(--text-secondary);
   border: 1px solid var(--border-subtle);
@@ -864,6 +865,7 @@ tbody tr.row-clickable:hover {
   border-radius: 999px;
   font-size: 0.72rem;
   font-weight: 600;
+  white-space: nowrap;
   border: 1px solid transparent;
 }
 
@@ -970,6 +972,10 @@ tbody tr.row-clickable:hover {
 .tabular,
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.nowrap-cell {
+  white-space: nowrap;
 }
 
 .code-hint {

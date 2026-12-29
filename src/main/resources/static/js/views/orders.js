@@ -245,8 +245,8 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       ["Quantidade", `${order.quantity ?? "-"}`],
       ["Preço unit.", formatMoney(order.unitPrice)],
       ["Total", formatMoney(order.totalAmount)],
-      ["Classificação", expenseDesc.code ? `${expenseDesc.label} (${expenseDesc.code})` : "-"],
-      ["Orçamento", budgetDesc.code ? `${budgetDesc.label} (${budgetDesc.code})` : "-"],
+      ["Classificação", expenseDesc.code ? expenseDesc.label : "-"],
+      ["Orçamento", budgetDesc.code ? budgetDesc.label : "-"],
       ["Fornecedor", order.supplierId != null ? `#${order.supplierId}` : "-"],
       ["Alçada", reqRoleDesc.code ? `${reqRoleDesc.label}` : "-"],
       ["Decidido por", order.approvedBy || "-"],
@@ -310,6 +310,13 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
             el("div", {
               class: "detail-field-value mono",
               text: ruleDesc.code ? `${ruleDesc.label} (${ruleDesc.code})` : "-",
+            }),
+          ]),
+          el("div", {}, [
+            el("div", { class: "detail-field-label", text: "Códigos técnicos" }),
+            el("div", {
+              class: "detail-field-value mono",
+              text: [expenseDesc.code, budgetDesc.code].filter(Boolean).join(" · ") || "-",
             }),
           ]),
           el("div", {}, [

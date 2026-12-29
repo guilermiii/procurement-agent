@@ -75,11 +75,36 @@ public class GlobalExceptionHandler {
         return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, detail);
     }
 
-    @ExceptionHandler({
-        MissingRequestHeaderException.class,
-        ConstraintViolationException.class,
-        IllegalArgumentException.class
-    })
+    @ExceptionHandler(ConstraintViolationException.class)
+    public ProblemDetail handleConstraintViolation(ConstraintViolationException ex) {
+        String detail = "";
+        if (ex.getConstraintViolations() != null && !ex.getConstraintViolations().isEmpty()) {
+            detail =
+                    ex.getConstraintViolations().stream()
+                            .map(
+                                    violation -> {
+                                        String path =
+                                                violation.getPropertyPath() != null
+                                                        ? violation.getPropertyPath().toString()
+                                                        : "";
+                                        int lastDot = path.lastIndexOf('.');
+                                        String param =
+                                                lastDot >= 0 ? path.substring(lastDot + 1) : path;
+                                        String safeParam =
+                                                "idempotencyKey".equals(param)
+                                                        ? "Idempotency-Key"
+                                                        : (param.isBlank() ? "parametro" : param);
+                                        return safeParam + ": " + violation.getMessage();
+                                    })
+                            .collect(Collectors.joining("; "));
+        }
+        if (detail.isBlank()) {
+            detail = "Parametro da requisicao invalido.";
+        }
+        return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, detail);
+    }
+
+    @ExceptionHandler({MissingRequestHeaderException.class, IllegalArgumentException.class})
     public ProblemDetail handleBadRequest(Exception ex) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, ex.getMessage());
     }
