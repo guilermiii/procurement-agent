@@ -365,12 +365,13 @@ export const api = {
       ...extraOptions,
     }),
   streamAgentOrder: (body, options = {}) => streamAgentOrderRequest(body, options),
-  confirmAgentOrder: (body, idempotencyKey = newIdempotencyKey()) =>
+  confirmAgentOrder: (body, idempotencyKey = newIdempotencyKey(), extraOptions = {}) =>
     request("/api/agent/orders/confirm", {
       method: "POST",
       headers: { "Idempotency-Key": idempotencyKey },
       body: JSON.stringify(body),
       timeoutMs: 30_000,
+      ...extraOptions,
     }),
   listConversations: ({ limit = 20, page = 0 } = {}) => {
     const qs = new URLSearchParams();

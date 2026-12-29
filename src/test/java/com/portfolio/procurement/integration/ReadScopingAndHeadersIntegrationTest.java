@@ -249,15 +249,26 @@ class ReadScopingAndHeadersIntegrationTest extends AbstractPostgresIntegrationTe
                 .andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", expectedNoStore));
 
-        mockMvc.perform(get("/styles.css"))
-                .andExpect(status().isOk())
-                .andExpect(header().string("Cache-Control", "max-age=0, must-revalidate, public"))
-                .andExpect(header().doesNotExist("Pragma"));
-
-        mockMvc.perform(get("/js/views.js"))
-                .andExpect(status().isOk())
-                .andExpect(header().string("Cache-Control", "max-age=0, must-revalidate, public"))
-                .andExpect(header().doesNotExist("Pragma"));
+        for (String asset :
+                new String[] {
+                    "/styles/tokens.css",
+                    "/styles/layout.css",
+                    "/styles/components.css",
+                    "/styles/views.css",
+                    "/js/ui/manual-order-modal.js",
+                    "/js/views/assistant.js",
+                    "/js/views/orders.js",
+                    "/js/views/approvals.js",
+                    "/js/views/resources.js",
+                    "/js/views/suppliers.js",
+                    "/js/views/audit.js"
+                }) {
+            mockMvc.perform(get(asset))
+                    .andExpect(status().isOk())
+                    .andExpect(
+                            header().string("Cache-Control", "max-age=0, must-revalidate, public"))
+                    .andExpect(header().doesNotExist("Pragma"));
+        }
     }
 
     private long createOrder(String bearer, String itemName, int quantity) throws Exception {

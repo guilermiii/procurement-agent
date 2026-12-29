@@ -76,8 +76,8 @@ public class SecurityConfig {
                         rateLimitEnabled, rateLimitMaxRequests, rateLimitWindow, objectMapper);
         RequestMatcher publicStaticAssetsMatcher =
                 new OrRequestMatcher(
-                        new AntPathRequestMatcher("/styles.css", HttpMethod.GET.name()),
-                        new AntPathRequestMatcher("/styles.css", HttpMethod.HEAD.name()),
+                        new AntPathRequestMatcher("/styles/**", HttpMethod.GET.name()),
+                        new AntPathRequestMatcher("/styles/**", HttpMethod.HEAD.name()),
                         new AntPathRequestMatcher("/js/**", HttpMethod.GET.name()),
                         new AntPathRequestMatcher("/js/**", HttpMethod.HEAD.name()));
         RequestMatcher noStoreRoutesMatcher = new NegatedRequestMatcher(publicStaticAssetsMatcher);
@@ -123,7 +123,7 @@ public class SecurityConfig {
                                         .requestMatchers(
                                                 "/",
                                                 "/index.html",
-                                                "/styles.css",
+                                                "/styles/**",
                                                 "/js/**",
                                                 "/actuator/health",
                                                 "/actuator/health/liveness",
