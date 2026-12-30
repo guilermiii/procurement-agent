@@ -1,6 +1,5 @@
-import { AGENT_CONVERSATION_STORAGE_KEY, api, getToken, newIdempotencyKey } from "../api.js";
+import { AGENT_CONVERSATION_STORAGE_KEY, api, getCurrentSession, hasActiveSession, newIdempotencyKey } from "../api.js";
 import {
-  decodeJwtSession,
   describeAgentResponseMode,
   describeApproverRole,
   describeCatalogInclusionStatus,
@@ -134,7 +133,7 @@ export async function renderAssistantView(root, notify, onOpenSession, options =
   cleanupAssistantListeners();
   root.replaceChildren();
 
-  const session = decodeJwtSession(getToken());
+  const session = getCurrentSession();
   const derivedRequester = session?.validFormat && session.sub !== "-" ? session.sub : null;
   const derivedDepartment = session?.validFormat && session.departmentId !== "-" ? session.departmentId : null;
 
@@ -846,7 +845,7 @@ export async function renderAssistantView(root, notify, onOpenSession, options =
   }
 
   async function loadConversationsHistory({ reset = true, restoreActive = false } = {}) {
-    if (!getToken()) {
+    if (!hasActiveSession()) {
       historyItems = [];
       historyHasMore = false;
       renderHistoryList("Conecte uma sessão para ver seu histórico.");
@@ -1769,7 +1768,7 @@ export async function renderAssistantView(root, notify, onOpenSession, options =
 
   root.append(authHost, assistantShell);
 
-  if (!getToken()) {
+  if (!hasActiveSession()) {
     showUnauthorizedMainState();
     return;
   }

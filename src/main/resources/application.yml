@@ -73,6 +73,15 @@ procurement:
       jwk-set-uri: ${JWT_JWK_SET_URI:}
       issuer-uri: ${JWT_ISSUER_URI:}
       secret: ${JWT_SECRET:}
+    auth:
+      cookie-secure: ${AUTH_COOKIE_SECURE:false}
+      session-ttl: ${AUTH_SESSION_TTL:PT1H}
+      github:
+        client-id: ${GITHUB_CLIENT_ID:}
+        client-secret: ${GITHUB_CLIENT_SECRET:}
+      google:
+        client-id: ${GOOGLE_CLIENT_ID:}
+        client-secret: ${GOOGLE_CLIENT_SECRET:}
   agent:
     stream-timeout: ${AGENT_STREAM_TIMEOUT:PT60S}
     stream-max-concurrent: ${AGENT_STREAM_MAX_CONCURRENT:32}

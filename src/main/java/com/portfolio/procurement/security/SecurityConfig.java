@@ -2,6 +2,7 @@ package com.portfolio.procurement.security;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.portfolio.procurement.rules.BusinessRule;
+import com.portfolio.procurement.service.FederatedUserService;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
@@ -9,6 +10,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.Duration;
+import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -74,6 +76,9 @@ public class SecurityConfig {
             HttpSecurity http,
             AuthenticationEntryPoint authenticationEntryPoint,
             AccessDeniedHandler accessDeniedHandler,
+            FederatedAuthProperties federatedAuthProperties,
+            FederatedUserService federatedUserService,
+            JwtTokenService jwtTokenService,
             @Value("${procurement.agent.rate-limit.enabled:true}") boolean rateLimitEnabled,
             @Value("${procurement.agent.rate-limit.max-requests:30}") int rateLimitMaxRequests,
             @Value("${procurement.agent.rate-limit.window:PT1M}") Duration rateLimitWindow)
@@ -81,6 +86,17 @@ public class SecurityConfig {
         AgentRateLimitFilter agentRateLimitFilter =
                 new AgentRateLimitFilter(
                         rateLimitEnabled, rateLimitMaxRequests, rateLimitWindow, objectMapper);
+        CsrfOriginFilter csrfOriginFilter = new CsrfOriginFilter(objectMapper);
+        CookieBearerTokenResolver cookieBearerTokenResolver = new CookieBearerTokenResolver();
+        HttpCookieOAuth2AuthorizationRequestRepository authRequestRepository =
+                new HttpCookieOAuth2AuthorizationRequestRepository(
+                        objectMapper, federatedAuthProperties.cookieSecure());
+        FederatedOAuthSuccessHandler oauthSuccessHandler =
+                new FederatedOAuthSuccessHandler(
+                        federatedUserService,
+                        jwtTokenService,
+                        authRequestRepository,
+                        federatedAuthProperties.cookieSecure());
         RequestMatcher publicStaticAssetsMatcher =
                 new OrRequestMatcher(
                         new AntPathRequestMatcher("/styles/**", HttpMethod.GET.name()),
@@ -132,6 +148,10 @@ public class SecurityConfig {
                                                 "/index.html",
                                                 "/styles/**",
                                                 "/js/**",
+                                                "/api/auth/providers",
+                                                "/api/auth/logout",
+                                                "/oauth2/**",
+                                                "/login/oauth2/**",
                                                 "/actuator/health",
                                                 "/actuator/health/liveness",
                                                 "/actuator/health/readiness")
@@ -166,17 +186,36 @@ public class SecurityConfig {
                                         .authenticated())
                 .oauth2ResourceServer(
                         oauth2 ->
-                                oauth2.jwt(
+                                oauth2.bearerTokenResolver(cookieBearerTokenResolver)
+                                        .jwt(
                                                 jwt ->
                                                         jwt.jwtAuthenticationConverter(
                                                                 jwtAuthenticationConverter()))
                                         .authenticationEntryPoint(authenticationEntryPoint)
                                         .accessDeniedHandler(accessDeniedHandler))
+                .addFilterBefore(csrfOriginFilter, BearerTokenAuthenticationFilter.class)
                 .addFilterAfter(agentRateLimitFilter, BearerTokenAuthenticationFilter.class)
                 .exceptionHandling(
                         ex ->
                                 ex.authenticationEntryPoint(authenticationEntryPoint)
                                         .accessDeniedHandler(accessDeniedHandler));
+        if (federatedAuthProperties.githubEnabled() || federatedAuthProperties.googleEnabled()) {
+            http.oauth2Login(
+                    oauth2 ->
+                            oauth2.authorizationEndpoint(
+                                            endpoint ->
+                                                    endpoint.authorizationRequestRepository(
+                                                            authRequestRepository))
+                                    .successHandler(oauthSuccessHandler)
+                                    .failureHandler(
+                                            (request, response, exception) -> {
+                                                log.warn(
+                                                        "Falha no login federado OAuth2: {}",
+                                                        exception.getMessage());
+                                                authRequestRepository.clearCookies(response);
+                                                response.sendRedirect("/#login?error=oauth_failed");
+                                            }));
+        }
         return http.build();
     }
 
@@ -191,16 +230,27 @@ public class SecurityConfig {
     }
 
     @Bean
-    public AuthenticationEntryPoint authenticationEntryPoint() {
-        return (request, response, authException) ->
-                writeProblemDetail(
-                        response,
-                        HttpStatus.UNAUTHORIZED,
-                        "Unauthorized",
-                        authException.getMessage() != null
-                                ? authException.getMessage()
-                                : "Autenticacao JWT obrigatoria",
-                        request.getRequestURI());
+    public AuthenticationEntryPoint authenticationEntryPoint(
+            FederatedAuthProperties federatedAuthProperties) {
+        return (request, response, authException) -> {
+            String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
+            if ((authHeader == null || authHeader.isBlank())
+                    && AuthCookieSupport.readCookie(request, AuthCookieSupport.SESSION_COOKIE_NAME)
+                            .isPresent()) {
+                response.addHeader(
+                        HttpHeaders.SET_COOKIE,
+                        AuthCookieSupport.clearSessionCookie(federatedAuthProperties.cookieSecure())
+                                .toString());
+            }
+            writeProblemDetail(
+                    response,
+                    HttpStatus.UNAUTHORIZED,
+                    "Unauthorized",
+                    authException.getMessage() != null
+                            ? authException.getMessage()
+                            : "Autenticacao JWT obrigatoria",
+                    request.getRequestURI());
+        };
     }
 
     @Bean
@@ -217,8 +267,27 @@ public class SecurityConfig {
     }
 
     @Bean
+    public SecretKey jwtSigningKey(@Value("${procurement.security.jwt.secret:}") String secret) {
+        if (secret != null && !secret.isBlank()) {
+            return new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
+        }
+        log.warn(
+                "Nenhuma chave JWT_SECRET definida; gerando chave HS256 efemera compartilhada para este processo");
+        byte[] randomKey = new byte[32];
+        SECURE_RANDOM.nextBytes(randomKey);
+        return new SecretKeySpec(randomKey, "HmacSHA256");
+    }
+
+    @Bean
+    public JwtTokenService jwtTokenService(
+            SecretKey jwtSigningKey, FederatedAuthProperties federatedAuthProperties) {
+        return new JwtTokenService(jwtSigningKey, federatedAuthProperties.sessionTtl());
+    }
+
+    @Bean
     @ConditionalOnMissingBean(JwtDecoder.class)
     public JwtDecoder jwtDecoder(
+            SecretKey jwtSigningKey,
             @Value("${procurement.security.jwt.jwk-set-uri:}") String jwkSetUri,
             @Value("${procurement.security.jwt.issuer-uri:}") String issuerUri,
             @Value("${procurement.security.jwt.secret:}") String secret) {
@@ -232,15 +301,8 @@ public class SecurityConfig {
         }
         if (secret != null && !secret.isBlank()) {
             log.info("Configurando JwtDecoder via HS256 secret");
-            SecretKeySpec key =
-                    new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
-            return NimbusJwtDecoder.withSecretKey(key).macAlgorithm(MacAlgorithm.HS256).build();
         }
-        log.warn(
-                "Nenhuma configuracao JWT (jwk-set-uri, issuer-uri, secret) definida; gerando chave HS256 efemera para este processo");
-        byte[] randomKey = new byte[32];
-        SECURE_RANDOM.nextBytes(randomKey);
-        return NimbusJwtDecoder.withSecretKey(new SecretKeySpec(randomKey, "HmacSHA256"))
+        return NimbusJwtDecoder.withSecretKey(jwtSigningKey)
                 .macAlgorithm(MacAlgorithm.HS256)
                 .build();
     }
@@ -268,6 +330,7 @@ public class SecurityConfig {
             problem.setInstance(URI.create("/"));
         }
         response.setStatus(status.value());
+        response.setCharacterEncoding(StandardCharsets.UTF_8.name());
         response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
         objectMapper.writeValue(response.getWriter(), problem);
     }
