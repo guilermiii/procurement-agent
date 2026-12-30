@@ -16,11 +16,13 @@ import org.springframework.http.ProblemDetail;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
- * Defense-in-depth CSRF guard for cookie-authenticated mutations on /api/**. Requests using an
- * explicit Authorization: Bearer header are exempt.
+ * Defense-in-depth CSRF guard for cookie-authenticated mutations on /api/**. Fails closed when
+ * neither Origin, Referer nor Sec-Fetch-Site: same-origin is present. Requests using a non-empty
+ * Authorization: Bearer header are exempt.
  */
 public class CsrfOriginFilter extends OncePerRequestFilter {
 
+    private static final String HEADER_SEC_FETCH_SITE = "Sec-Fetch-Site";
     private static final Set<String> SAFE_METHODS = Set.of("GET", "HEAD", "OPTIONS", "TRACE");
 
     private final ObjectMapper objectMapper;
@@ -37,17 +39,34 @@ public class CsrfOriginFilter extends OncePerRequestFilter {
             filterChain.doFilter(request, response);
             return;
         }
+        String secFetchSite = request.getHeader(HEADER_SEC_FETCH_SITE);
+        if (secFetchSite != null && "cross-site".equalsIgnoreCase(secFetchSite.trim())) {
+            writeForbidden(response, request.getRequestURI());
+            return;
+        }
+
         String originHeader = request.getHeader(HttpHeaders.ORIGIN);
         String candidate =
                 originHeader != null && !originHeader.isBlank()
                         ? originHeader
                         : request.getHeader(HttpHeaders.REFERER);
 
-        if (candidate != null && !candidate.isBlank() && !isSameOrigin(request, candidate)) {
-            writeForbidden(response, request.getRequestURI());
+        if (candidate != null && !candidate.isBlank()) {
+            if (!isSameOrigin(request, candidate)) {
+                writeForbidden(response, request.getRequestURI());
+                return;
+            }
+            filterChain.doFilter(request, response);
             return;
         }
-        filterChain.doFilter(request, response);
+
+        // Fail closed when Origin/Referer are both absent unless browser explicitly marks
+        // same-origin.
+        if (secFetchSite != null && "same-origin".equalsIgnoreCase(secFetchSite.trim())) {
+            filterChain.doFilter(request, response);
+            return;
+        }
+        writeForbidden(response, request.getRequestURI());
     }
 
     private boolean requiresOriginCheck(HttpServletRequest request) {
@@ -59,7 +78,9 @@ public class CsrfOriginFilter extends OncePerRequestFilter {
             return false;
         }
         String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
-        if (authHeader != null && authHeader.regionMatches(true, 0, "Bearer ", 0, 7)) {
+        if (authHeader != null
+                && authHeader.regionMatches(true, 0, "Bearer ", 0, 7)
+                && !authHeader.substring(7).trim().isEmpty()) {
             return false;
         }
         return AuthCookieSupport.readCookie(request, AuthCookieSupport.SESSION_COOKIE_NAME)

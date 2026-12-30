@@ -22,7 +22,7 @@ public class CookieBearerTokenResolver implements BearerTokenResolver {
                 .orElse(null);
     }
 
-    private boolean shouldSkipCookieResolution(String uri) {
+    public static boolean shouldSkipCookieResolution(String uri) {
         if (uri == null || uri.isEmpty()) {
             return true;
         }

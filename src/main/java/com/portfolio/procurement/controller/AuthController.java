@@ -111,6 +111,12 @@ public class AuthController {
         if (roles.contains("IT_MANAGER")) {
             return "IT_MANAGER";
         }
+        if (roles.contains("ADMIN")) {
+            return "ADMIN";
+        }
+        if (roles.contains("OPS")) {
+            return "OPS";
+        }
         return roles.isEmpty() ? "-" : roles.get(0);
     }
 

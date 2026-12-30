@@ -11,9 +11,13 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 @BusinessRule(
@@ -27,18 +31,23 @@ public class FederatedUserService {
     public static final String DEFAULT_DEPARTMENT = "TI";
     public static final String DEFAULT_ROLES_CSV = "ROLE_EMPLOYEE";
     private static final int MAX_APP_SUBJECT_LEN = 120;
+    private static final int MAX_PROVIDER_SUBJECT_LEN = 160;
     private static final int MAX_DISPLAY_NAME_LEN = 200;
     private static final int MAX_EMAIL_LEN = 255;
+    private static final int MAX_PROVISION_ATTEMPTS = 3;
     private static final Pattern INVALID_SUB_CHARS = Pattern.compile("[^a-z0-9._-]");
     private static final Pattern ROLE_SPLIT_RE = Pattern.compile("[\\s,]+");
 
     private final FederatedUserRepository repository;
+    private final TransactionTemplate requiresNewTx;
 
-    public FederatedUserService(FederatedUserRepository repository) {
+    public FederatedUserService(
+            FederatedUserRepository repository, PlatformTransactionManager transactionManager) {
         this.repository = repository;
+        this.requiresNewTx = new TransactionTemplate(transactionManager);
+        this.requiresNewTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
-    @Transactional
     public FederatedUser provisionOrUpdate(
             String rawProvider, String rawProviderSubject, String rawEmail, String rawDisplayName) {
         String provider = normalizeProvider(rawProvider);
@@ -46,22 +55,55 @@ public class FederatedUserService {
             throw new AccessDeniedException("Identificador do provedor OAuth2 ausente");
         }
         String providerSubject = rawProviderSubject.trim();
+        if (providerSubject.length() > MAX_PROVIDER_SUBJECT_LEN) {
+            throw new AccessDeniedException("Identificador do provedor OAuth2 excede limite");
+        }
         String email = trimToNull(rawEmail, MAX_EMAIL_LEN);
         String displayName = resolveDisplayName(provider, email, providerSubject, rawDisplayName);
-        Instant now = Instant.now();
 
+        DataIntegrityViolationException lastConflict = null;
+        for (int attempt = 1; attempt <= MAX_PROVISION_ATTEMPTS; attempt++) {
+            final int currentAttempt = attempt;
+            try {
+                FederatedUser result =
+                        requiresNewTx.execute(
+                                status ->
+                                        provisionInTransaction(
+                                                provider,
+                                                providerSubject,
+                                                email,
+                                                displayName,
+                                                currentAttempt));
+                if (result != null) {
+                    return result;
+                }
+            } catch (DataIntegrityViolationException ex) {
+                lastConflict = ex;
+            }
+        }
+        throw new IllegalStateException(
+                "Conflito concorrente ao provisionar usuario federado", lastConflict);
+    }
+
+    private FederatedUser provisionInTransaction(
+            String provider,
+            String providerSubject,
+            String email,
+            String displayName,
+            int attempt) {
+        Instant now = Instant.now();
         Optional<FederatedUser> existing =
                 repository.findByProviderAndProviderSubject(provider, providerSubject);
         if (existing.isPresent()) {
             FederatedUser user = existing.get();
             if (!user.isActive()) {
-                throw new AccessDeniedException("Conta federada desativada");
+                throw new FederatedAccountDisabledException("Conta federada desativada");
             }
             user.recordLogin(email, displayName, now);
-            return repository.save(user);
+            return repository.saveAndFlush(user);
         }
 
-        String appSubject = allocateUniqueAppSubject(provider, providerSubject, email);
+        String appSubject = allocateUniqueAppSubject(provider, providerSubject, attempt);
         FederatedUser created =
                 new FederatedUser(
                         provider,
@@ -72,7 +114,7 @@ public class FederatedUserService {
                         DEFAULT_DEPARTMENT,
                         DEFAULT_ROLES_CSV,
                         now);
-        return repository.save(created);
+        return repository.saveAndFlush(created);
     }
 
     @Transactional(readOnly = true)
@@ -121,36 +163,23 @@ public class FederatedUserService {
         return provider.toLowerCase(Locale.ROOT) + ":" + providerSubject;
     }
 
-    private String allocateUniqueAppSubject(String provider, String providerSubject, String email) {
-        String base;
-        if (email != null && !email.isBlank()) {
-            base = sanitizeSubject(email);
-        } else {
-            base = sanitizeSubject(provider.toLowerCase(Locale.ROOT) + "." + providerSubject);
-        }
-        if (base.isBlank()) {
-            base = provider.toLowerCase(Locale.ROOT) + "." + sanitizeSubject(providerSubject);
-        }
+    /**
+     * Namespaced app_subject avoids squatting or colliding with legacy Bearer JWT subjects (e.g.
+     * "alice.corp.com").
+     */
+    private String allocateUniqueAppSubject(String provider, String providerSubject, int attempt) {
+        String prefix = "GITHUB".equals(provider) ? "gh." : "gg.";
+        String base = prefix + sanitizeSubject(providerSubject);
         if (base.length() > MAX_APP_SUBJECT_LEN) {
             base = base.substring(0, MAX_APP_SUBJECT_LEN);
         }
-        if (!repository.existsByAppSubject(base)) {
+        if (attempt == 1 && !repository.existsByAppSubject(base)) {
             return base;
         }
-        String suffix =
-                "-" + sanitizeSubject(provider.toLowerCase(Locale.ROOT) + "-" + providerSubject);
-        int maxBaseLen = Math.max(1, MAX_APP_SUBJECT_LEN - suffix.length());
-        String withProvider =
-                (base.length() > maxBaseLen ? base.substring(0, maxBaseLen) : base) + suffix;
-        if (!repository.existsByAppSubject(withProvider)) {
-            return withProvider;
-        }
-        for (int i = 2; i < 1000; i++) {
+        for (int i = attempt; i < 1000; i++) {
             String altSuffix = "-" + i;
             int cut = Math.max(1, MAX_APP_SUBJECT_LEN - altSuffix.length());
-            String candidate =
-                    (withProvider.length() > cut ? withProvider.substring(0, cut) : withProvider)
-                            + altSuffix;
+            String candidate = (base.length() > cut ? base.substring(0, cut) : base) + altSuffix;
             if (!repository.existsByAppSubject(candidate)) {
                 return candidate;
             }
