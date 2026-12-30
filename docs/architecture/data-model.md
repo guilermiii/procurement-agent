@@ -1,6 +1,6 @@
-# Modelo de Dados & Dicionário de Esquema (`V1..V15`)
+# Modelo de Dados & Dicionário de Esquema (`V1..V16`)
 
-Representação *as-built* do banco PostgreSQL 17 (`pgvector/pgvector:pg17`) gerenciado via Flyway (`src/main/resources/db/migration/V1..V15`, `ddl-auto: validate`). **Migrations existentes são imutáveis.**
+Representação *as-built* do banco PostgreSQL 17 (`pgvector/pgvector:pg17`) gerenciado via Flyway (`src/main/resources/db/migration/V1..V16`, `ddl-auto: validate`). **Migrations existentes são imutáveis.**
 
 ---
 
@@ -158,6 +158,20 @@ erDiagram
         timestamptz created_at
         timestamptz updated_at
     }
+    federated_users {
+        bigint id PK
+        varchar provider
+        varchar provider_subject
+        varchar email
+        varchar display_name
+        varchar app_subject
+        varchar department_id
+        varchar roles_csv
+        boolean active
+        timestamptz created_at
+        timestamptz last_login_at
+        timestamptz updated_at
+    }
 ```
 
 ---
@@ -177,6 +191,7 @@ erDiagram
 | `agent_conversations` | `V11`, `V14`, `V15` | `id UUID PK`, `status IN ('ACTIVE','COMPLETED','EXPIRED')`, `idx_agent_conversations_owner_updated_id` (`V14`; índice legado `V11` removido em `V15`), `idx_agent_conversations_expired_updated` (`V14`), `idx_agent_conversations_expiry` parcial (`WHERE status <> 'EXPIRED'`) |
 | `agent_messages` | `V11` | `conversation_id FK ON DELETE CASCADE`, `purchase_order_id FK ON DELETE SET NULL`, `structured_payload JSONB NULL`, `uk_agent_messages_idempotency_role (idempotency_key, role)`, `idx_agent_messages_conv_created` |
 | `catalog_inclusion_requests` | `V12`, `V14` | `conversation_id FK ON DELETE SET NULL`, `created_catalog_item_id FK ON DELETE SET NULL`, `status IN ('PENDING_TRIAGE','APPROVED','REJECTED')`, `uk_catalog_inclusion_pending_item` parcial (`PENDING_TRIAGE`, `V14`), `idx_catalog_inclusion_requests_status_created`, `idx_catalog_inclusion_requests_requester` |
+| `federated_users` | `V16` | `provider VARCHAR(32) CHECK (provider IN ('GITHUB','GOOGLE'))`, `provider_subject VARCHAR(160)`, `uk_federated_users_provider_subject (provider, provider_subject)`, `uk_federated_users_app_subject (app_subject)`, `department_id DEFAULT 'TI'`, `roles_csv DEFAULT 'ROLE_EMPLOYEE'`, `active DEFAULT TRUE`, índice parcial `idx_federated_users_email` (`ON LOWER(email) WHERE email IS NOT NULL`) |
 
 ---
 
@@ -193,3 +208,5 @@ erDiagram
   2. Agrupamento e lock de `budgets` em ordem crescente determinística `(UPPER(department), expense_type)` (`TreeMap`).
 - **Triagem de Inclusão (`CatalogInclusionRequestService.triageRequest`):**
   1. `SELECT ... FROM catalog_inclusion_requests WHERE id = ? FOR UPDATE`.
+- **Provisionamento Federado (`FederatedUserService.provisionOrUpdate`):**
+  1. Transação isolada (`PROPAGATION_REQUIRES_NEW`) com até `3` tentativas em caso de `DataIntegrityViolationException` (login inicial concorrente), garantindo unicidade de `(provider, provider_subject)` e `app_subject` (`gh.` / `gg.`).
