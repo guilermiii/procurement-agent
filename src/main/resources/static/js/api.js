@@ -1,5 +1,48 @@
-const TOKEN_KEY = "procurement_jwt";
 export const AGENT_CONVERSATION_STORAGE_KEY = "procurement_agent_conversation_id";
+
+let currentSession = null;
+
+function normalizeServerSession(payload) {
+  if (!payload?.authenticated || !payload.sub) {
+    return null;
+  }
+  const roles = Array.isArray(payload.roles)
+    ? payload.roles.map((r) => String(r).trim().toUpperCase()).filter(Boolean)
+    : [];
+  const expSeconds = payload.expiresAt ? Math.floor(Date.parse(payload.expiresAt) / 1000) : null;
+  const validExp = expSeconds !== null && Number.isFinite(expSeconds) ? expSeconds : null;
+  const isExpired = validExp !== null ? validExp * 1000 <= Date.now() : false;
+  return {
+    validFormat: true,
+    authenticated: true,
+    sub: String(payload.sub).trim(),
+    displayName: payload.displayName ? String(payload.displayName).trim() : String(payload.sub).trim(),
+    email: payload.email ? String(payload.email).trim() : "",
+    provider: payload.provider ? String(payload.provider).trim().toUpperCase() : "JWT",
+    role: payload.primaryRole ? String(payload.primaryRole).trim().toUpperCase() : roles[0] || "-",
+    roles,
+    departmentId: payload.departmentId ? String(payload.departmentId).trim() : "-",
+    exp: validExp,
+    isExpired,
+  };
+}
+
+export function getCurrentSession() {
+  return currentSession;
+}
+
+export function hasActiveSession() {
+  return Boolean(currentSession?.authenticated && !currentSession.isExpired);
+}
+
+export function setCurrentSession(payload) {
+  currentSession = normalizeServerSession(payload);
+  return currentSession;
+}
+
+export function clearSession() {
+  currentSession = null;
+}
 
 export function clearConversationStorageForSubject(sub) {
   const cleanSub = sub ? String(sub).trim().toLowerCase() : "";
@@ -13,16 +56,16 @@ export function clearConversationStorageForSubject(sub) {
   }
 }
 
-export function getToken() {
-  return sessionStorage.getItem(TOKEN_KEY) || "";
-}
-
-export function setToken(token) {
-  const clean = token.trim();
-  if (clean) {
-    sessionStorage.setItem(TOKEN_KEY, clean);
-  } else {
-    sessionStorage.removeItem(TOKEN_KEY);
+export async function refreshSession() {
+  try {
+    const payload = await request("/api/auth/me", { timeoutMs: 10_000 });
+    return setCurrentSession(payload);
+  } catch (err) {
+    if (err?.status === 401 || err?.status === 403) {
+      clearSession();
+      return null;
+    }
+    return currentSession;
   }
 }
 
@@ -42,10 +85,6 @@ export function newIdempotencyKey() {
 async function request(path, options = {}) {
   const { timeoutMs = 30_000, signal: externalSignal, ...fetchOptions } = options;
   const headers = new Headers(fetchOptions.headers || {});
-  const token = getToken();
-  if (token) {
-    headers.set("Authorization", `Bearer ${token}`);
-  }
   if (fetchOptions.body !== undefined && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
@@ -74,7 +113,7 @@ async function request(path, options = {}) {
       : null;
   let res;
   try {
-    res = await fetch(path, { ...fetchOptions, headers, signal: controller.signal });
+    res = await fetch(path, { ...fetchOptions, credentials: "same-origin", headers, signal: controller.signal });
   } catch (err) {
     if (err?.name === "AbortError") {
       const abortErr = new Error(
@@ -158,10 +197,6 @@ async function streamAgentOrderRequest(body, options = {}) {
     Accept: "text/event-stream",
     "Idempotency-Key": idempotencyKey,
   });
-  const token = getToken();
-  if (token) {
-    headers.set("Authorization", `Bearer ${token}`);
-  }
 
   const controller = new AbortController();
   let timedOut = false;
@@ -190,6 +225,7 @@ async function streamAgentOrderRequest(body, options = {}) {
     try {
       res = await fetch("/api/agent/orders/stream", {
         method: "POST",
+        credentials: "same-origin",
         headers,
         body: JSON.stringify(body),
         signal: controller.signal,
@@ -341,6 +377,9 @@ async function streamAgentOrderRequest(body, options = {}) {
 }
 
 export const api = {
+  getAuthProviders: () => request("/api/auth/providers", { timeoutMs: 10_000 }),
+  getMe: () => request("/api/auth/me", { timeoutMs: 10_000 }),
+  logout: () => request("/api/auth/logout", { method: "POST", timeoutMs: 10_000 }),
   listOrders: (params = {}) => {
     const qs = new URLSearchParams();
     if (params.status) qs.set("status", params.status);

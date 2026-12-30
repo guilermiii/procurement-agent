@@ -1,25 +1,20 @@
-import { clearConversationStorageForSubject, getToken, setToken } from "../api.js";
-import { decodeJwtSession, describeApproverRole } from "../domain.js";
-import { el, formatDateTime } from "../ui/dom.js";
+import { api, getCurrentSession, hasActiveSession } from "../api.js";
+import { describeApproverRole } from "../domain.js";
+import { el } from "../ui/dom.js";
 
-const SAMPLE_JWT_SNIPPET = `node -e '
-const crypto = require("crypto");
-const secret = process.env.JWT_SECRET;
-if (!secret) throw new Error("Defina JWT_SECRET");
-const enc = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
-const h = enc({ alg: "HS256", typ: "JWT" });
-const p = enc({
-  sub: "joao",
-  roles: ["ROLE_IT_MANAGER"],
-  department_id: "TI",
-  exp: Math.floor(Date.now() / 1000) + 3600
-});
-const sig = crypto.createHmac("sha256", secret).update(h + "." + p).digest("base64url");
-console.log(h + "." + p + "." + sig);
-'`;
+const ALLOWED_NEXT_ROUTES = new Set(["assistant", "orders", "approvals", "resources", "suppliers", "audit"]);
+
+const ERROR_MESSAGES = {
+  oauth_failed: "Não foi possível concluir a autenticação com o provedor selecionado. Tente novamente.",
+  account_disabled: "Sua conta federada está desativada neste ambiente. Entre em contato com o administrador.",
+};
 
 const ACCESS_ROLES = [
-  { role: "Solicitante", code: "JWT válido", access: "Cria pedidos, usa Assistente IA e consulta próprios registros." },
+  {
+    role: "Solicitante",
+    code: "ROLE_EMPLOYEE",
+    access: "Cria pedidos, usa Assistente IA e consulta próprios registros.",
+  },
   {
     role: "Gestor de TI",
     code: "ROLE_IT_MANAGER",
@@ -32,8 +27,6 @@ const ACCESS_ROLES = [
   },
   { role: "Admin", code: "ROLE_ADMIN", access: "Gere cadastros mestres e consulta telemetria operacional." },
 ];
-
-const ALLOWED_NEXT_ROUTES = new Set(["assistant", "orders", "approvals", "resources", "suppliers", "audit"]);
 
 function resolveNextRoute(rawNext) {
   const candidate = String(rawNext || "")
@@ -59,232 +52,160 @@ function createBrandMark() {
   return el("span", { class: "brand-mark", "aria-hidden": "true" }, [svg]);
 }
 
-function formatExpirationClaim(expSeconds) {
-  if (expSeconds === null) {
-    return "Sem claim exp";
-  }
-  const expDate = new Date(expSeconds * 1000);
-  if (Number.isNaN(expDate.getTime())) {
-    return "Data inválida";
-  }
-  return formatDateTime(expDate.toISOString());
+function createGitHubIcon() {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("width", "18");
+  svg.setAttribute("height", "18");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "currentColor");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute(
+    "d",
+    "M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.55 0-.27-.01-1.17-.02-2.12-3.2.7-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.02 1.76 2.69 1.25 3.34.96.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.18-3.09-.12-.29-.51-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.62 1.59.23 2.76.11 3.05.74.81 1.18 1.83 1.18 3.09 0 4.41-2.69 5.38-5.25 5.67.41.36.78 1.06.78 2.13 0 1.54-.01 2.78-.01 3.16 0 .31.21.67.8.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z",
+  );
+  svg.append(path);
+  return svg;
 }
 
-function buildPreviewContent(tokenValue) {
-  const clean = String(tokenValue || "").trim();
-  if (!clean) {
-    return null;
-  }
-  const session = decodeJwtSession(clean);
-  if (!session) {
-    return null;
-  }
-  if (!session.validFormat) {
-    return {
-      tone: "danger",
-      badge: "Formato inválido",
-      summary: "O token precisa estar no formato header.payload.signature em Base64URL.",
-      rows: [],
-      session,
-    };
-  }
-  const roleDesc = session.role && session.role !== "-" ? describeApproverRole(session.role).label : "Padrão";
-  const rows = [
-    ["Usuário (sub)", session.sub],
-    ["Papel principal", session.role !== "-" ? `${roleDesc} (${session.role})` : "Autenticado padrão"],
-    ["Departamento", session.departmentId],
-    ["Expiração", formatExpirationClaim(session.exp)],
-  ];
-  if (session.isExpired) {
-    return {
-      tone: "danger",
-      badge: "Token expirado",
-      summary: "A claim exp indica que este JWT já expirou. Emita um novo token para entrar.",
-      rows,
-      session,
-    };
-  }
-  return {
-    tone: "ok",
-    badge: "Formato válido · Ativo",
-    summary: "Pronto para autenticação na API. A assinatura será validada pelo servidor.",
-    rows,
-    session,
-  };
+function createGoogleIcon() {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("width", "18");
+  svg.setAttribute("height", "18");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("aria-hidden", "true");
+  const p1 = document.createElementNS(ns, "path");
+  p1.setAttribute(
+    "d",
+    "M21.8 12.23c0-.71-.06-1.4-.18-2.05H12v3.88h5.5a4.7 4.7 0 0 1-2.04 3.08v2.56h3.3c1.93-1.78 3.04-4.4 3.04-7.47z",
+  );
+  p1.setAttribute("fill", "#4285F4");
+  const p2 = document.createElementNS(ns, "path");
+  p2.setAttribute(
+    "d",
+    "M12 22c2.76 0 5.07-.91 6.76-2.48l-3.3-2.56c-.92.61-2.08.98-3.46.98-2.66 0-4.92-1.8-5.73-4.22H2.86v2.64A10 10 0 0 0 12 22z",
+  );
+  p2.setAttribute("fill", "#34A853");
+  const p3 = document.createElementNS(ns, "path");
+  p3.setAttribute(
+    "d",
+    "M6.27 13.72A6 6 0 0 1 5.95 12c0-.6.1-1.18.32-1.72V7.64H2.86A10 10 0 0 0 2 12c0 1.61.39 3.14 1.06 4.36l3.21-2.64z",
+  );
+  p3.setAttribute("fill", "#FBBC05");
+  const p4 = document.createElementNS(ns, "path");
+  p4.setAttribute(
+    "d",
+    "M12 6.06c1.5 0 2.85.52 3.91 1.53l2.93-2.93C17.07 3 14.76 2 12 2a10 10 0 0 0-9.14 5.64l3.41 2.64C7.08 7.86 9.34 6.06 12 6.06z",
+  );
+  p4.setAttribute("fill", "#EA4335");
+  svg.append(p1, p2, p3, p4);
+  return svg;
 }
 
-export function renderLoginView(container, notify, _openSessionDialog, options = {}) {
+function buildProviderButton({ id, label, icon, href, enabled, loading }) {
+  const statusText = loading ? "Verificando..." : enabled ? null : "Não configurado";
+  if (enabled && !loading) {
+    return el("a", { id, href, class: `btn sso-btn sso-btn--${id.replace("login-", "").replace("-btn", "")}` }, [
+      icon,
+      el("span", { class: "sso-btn-label", text: label }),
+    ]);
+  }
+  return el(
+    "button",
+    {
+      id,
+      type: "button",
+      class: "btn sso-btn sso-btn--disabled",
+      disabled: "disabled",
+      "aria-disabled": "true",
+    },
+    [
+      icon,
+      el("span", { class: "sso-btn-label", text: label }),
+      statusText ? el("span", { class: "badge badge-neutral sso-btn-status", text: statusText }) : null,
+    ],
+  );
+}
+
+export async function renderLoginView(container, _notify, _openSessionDialog, options = {}) {
   const navigate =
     options.navigate ||
     ((view) => {
       location.hash = view;
     });
-  const onSessionChange = options.onSessionChange || (() => {});
+  const onLogout = options.onLogout || (() => navigate("home"));
   const nextRoute = resolveNextRoute(options.nextRoute);
-  const currentSession = decodeJwtSession(getToken());
-  const hasActiveSession = Boolean(currentSession?.validFormat && !currentSession.isExpired);
+  const errorCode = String(options.errorCode || "").trim();
+  const errorMessage = ERROR_MESSAGES[errorCode] || "";
+  const session = getCurrentSession();
+  const isAuthenticated = hasActiveSession();
 
-  const errorBox = el("div", {
-    id: "login-error",
-    class: "notice-bar notice-bar--danger login-alert hidden",
-    role: "alert",
-  });
-  const previewBox = el("div", {
-    id: "login-token-preview",
-    class: "login-preview hidden",
-    "aria-live": "polite",
+  const providersHost = el("div", { id: "login-providers", class: "sso-providers" });
+  const providerHint = el("p", {
+    id: "login-provider-hint",
+    class: "login-field-hint",
+    text: "Carregando provedores disponíveis...",
   });
 
-  const tokenInput = el("textarea", {
-    id: "login-token-input",
-    class: "mono login-token-input",
-    rows: "5",
-    placeholder: "Cole seu token Bearer JWT (eyJhbGciOi...)",
-    autocomplete: "off",
-    spellcheck: "false",
-    "aria-describedby": "login-token-hint login-error",
-  });
-
-  const submitBtn = el("button", {
-    type: "submit",
-    id: "login-submit-btn",
-    class: "btn btn-primary login-submit-btn",
-    text: "Entrar no produto",
-  });
-
-  function showError(message) {
-    if (!message) {
-      errorBox.classList.add("hidden");
-      errorBox.textContent = "";
-      return;
-    }
-    errorBox.textContent = message;
-    errorBox.classList.remove("hidden");
-  }
-
-  function renderPreview(value) {
-    const info = buildPreviewContent(value);
-    if (!info) {
-      previewBox.classList.add("hidden");
-      previewBox.replaceChildren();
-      return null;
-    }
-    previewBox.className = `login-preview login-preview--${info.tone}`;
-    previewBox.replaceChildren(
-      el("div", { class: "login-preview-head" }, [
-        el("span", { class: "login-preview-title", text: "Prévia local das claims (UX)" }),
-        el("span", { class: `badge badge-${info.tone}` }, [
-          el("span", { class: `status-dot status-dot--${info.tone}`, "aria-hidden": "true" }),
-          document.createTextNode(info.badge),
-        ]),
-      ]),
-      el("p", { class: "login-preview-summary", text: info.summary }),
-    );
-    if (info.rows.length > 0) {
-      previewBox.append(
-        el(
-          "dl",
-          { class: "login-preview-grid" },
-          info.rows.map(([label, val]) =>
-            el("div", { class: "login-preview-item" }, [
-              el("dt", { text: label }),
-              el("dd", { class: "tabular-nums", text: String(val) }),
-            ]),
-          ),
-        ),
-      );
-    }
-    return info.session;
-  }
-
-  tokenInput.addEventListener("input", () => {
-    showError("");
-    renderPreview(tokenInput.value);
-  });
-
-  const clearInputBtn = el("button", {
-    type: "button",
-    class: "link-btn login-inline-action",
-    text: "Limpar",
-    onclick: () => {
-      tokenInput.value = "";
-      showError("");
-      renderPreview("");
-      tokenInput.focus();
-    },
-  });
-
-  const form = el(
-    "form",
-    {
-      id: "login-form",
-      class: "login-form",
-      novalidate: "novalidate",
-      onsubmit: (e) => {
-        e.preventDefault();
-        const raw = tokenInput.value.trim();
-        if (!raw) {
-          showError("Cole um token Bearer JWT para continuar.");
-          tokenInput.focus();
-          return;
-        }
-        const session = renderPreview(raw);
-        if (!session?.validFormat) {
-          showError("Token JWT com formato inválido. Verifique se possui header, payload e assinatura.");
-          tokenInput.focus();
-          return;
-        }
-        if (session.isExpired) {
-          showError("Este token JWT já expirou. Informe um token ativo para acessar o produto.");
-          tokenInput.focus();
-          return;
-        }
-        const prevSub = decodeJwtSession(getToken())?.sub;
-        const subjectChanged = Boolean(prevSub && prevSub !== session.sub);
-        if (subjectChanged) {
-          clearConversationStorageForSubject(prevSub);
-        }
-        setToken(raw);
-        onSessionChange({ subjectChanged });
-        notify(`Sessão iniciada como ${session.sub}.`, "ok");
-        navigate(nextRoute);
-      },
-    },
-    [
-      el("div", { class: "field login-field" }, [
-        el("div", { class: "login-label-row" }, [
-          el("label", { for: "login-token-input", text: "Token Bearer JWT" }),
-          clearInputBtn,
-        ]),
-        tokenInput,
-        el("p", {
-          id: "login-token-hint",
-          class: "login-field-hint",
-          text: "Cole o token emitido pelo seu provedor OAuth2/OIDC ou pelo ambiente local HS256.",
-        }),
-      ]),
-      errorBox,
-      previewBox,
-      submitBtn,
-      el("p", {
-        class: "login-security-note",
-        text: "Armazenado apenas em sessionStorage nesta aba. A decodificação local serve exclusivamente para UX — toda validação criptográfica e RBAC ocorre no backend.",
+  function renderProviders(state, loading = false) {
+    const githubEnabled = Boolean(state?.github);
+    const googleEnabled = Boolean(state?.google);
+    providersHost.replaceChildren(
+      buildProviderButton({
+        id: "login-github-btn",
+        label: "Continuar com GitHub",
+        icon: createGitHubIcon(),
+        href: `/oauth2/authorization/github?next=${encodeURIComponent(nextRoute)}`,
+        enabled: githubEnabled,
+        loading,
       }),
-    ],
-  );
+      buildProviderButton({
+        id: "login-google-btn",
+        label: "Continuar com Google",
+        icon: createGoogleIcon(),
+        href: `/oauth2/authorization/google?next=${encodeURIComponent(nextRoute)}`,
+        enabled: googleEnabled,
+        loading,
+      }),
+    );
 
-  const activeSessionBanner = hasActiveSession
+    if (loading) {
+      providerHint.textContent = "Verificando provedores OAuth2 habilitados...";
+    } else if (!githubEnabled && !googleEnabled) {
+      providerHint.textContent =
+        "Nenhum provedor federado está configurado neste ambiente (defina GITHUB_CLIENT_ID/SECRET ou GOOGLE_CLIENT_ID/SECRET).";
+    } else {
+      providerHint.textContent =
+        "Você será redirecionado ao provedor escolhido e retornará automaticamente com cookie HttpOnly seguro.";
+    }
+  }
+
+  renderProviders({ github: false, google: false }, true);
+
+  const errorBanner = errorMessage
+    ? el("div", {
+        id: "login-error",
+        class: "notice-bar notice-bar--danger login-alert",
+        role: "alert",
+        text: errorMessage,
+      })
+    : null;
+
+  const activeSessionBanner = isAuthenticated
     ? el("div", { class: "login-active-session", id: "login-active-session" }, [
         el("div", { class: "login-active-session-info" }, [
           el("span", { class: "badge badge-ok" }, [
             el("span", { class: "status-dot status-dot--ok", "aria-hidden": "true" }),
             document.createTextNode("Sessão ativa"),
           ]),
-          el("strong", { text: currentSession.sub }),
+          el("strong", { text: session.displayName || session.sub }),
           el("span", {
             class: "muted",
-            text: `${currentSession.departmentId !== "-" ? currentSession.departmentId : "Depto padrão"} · ${
-              currentSession.role !== "-" ? describeApproverRole(currentSession.role).label : "Autenticado"
+            text: `${session.departmentId !== "-" ? session.departmentId : "TI"} · ${
+              session.role !== "-" ? describeApproverRole(session.role).label : "Autenticado"
             }`,
           }),
         ]),
@@ -292,40 +213,18 @@ export function renderLoginView(container, notify, _openSessionDialog, options =
           el("button", {
             type: "button",
             class: "btn btn-primary",
-            text: `Continuar como ${currentSession.sub}`,
+            text: `Continuar como ${session.displayName || session.sub}`,
             onclick: () => navigate(nextRoute),
           }),
           el("button", {
             type: "button",
             class: "btn btn-secondary",
-            text: "Encerrar",
-            onclick: () => {
-              clearConversationStorageForSubject(currentSession.sub);
-              setToken("");
-              onSessionChange({ subjectChanged: true });
-              notify("Sessão encerrada.", "ok");
-              renderLoginView(container, notify, _openSessionDialog, options);
-              document.getElementById("login-token-input")?.focus();
-            },
+            text: "Sair",
+            onclick: () => onLogout(),
           }),
         ]),
       ])
     : null;
-
-  const copyStatus = el("span", { class: "login-copy-status", "aria-live": "polite" });
-  const copyBtn = el("button", {
-    type: "button",
-    class: "btn btn-secondary login-copy-btn",
-    text: "Copiar comando",
-    onclick: async () => {
-      try {
-        await navigator.clipboard.writeText(SAMPLE_JWT_SNIPPET);
-        copyStatus.textContent = "Copiado!";
-      } catch {
-        copyStatus.textContent = "Selecione e copie manualmente.";
-      }
-    },
-  });
 
   const authCard = el("section", { class: "login-card", "aria-labelledby": "login-title" }, [
     el("a", {
@@ -344,7 +243,7 @@ export function renderLoginView(container, notify, _openSessionDialog, options =
     el("h1", { id: "login-title", class: "login-title", text: "Acesse sua área de compras" }),
     el("p", {
       class: "login-subtitle",
-      text: "Autenticação stateless via Bearer JWT para acessar Assistente IA, pedidos, aprovações, orçamentos e auditoria.",
+      text: "Entre com sua conta corporativa GitHub ou Google via OAuth2 federado para acessar o Assistente IA, pedidos, aprovações e auditoria.",
     }),
     nextRoute !== "assistant"
       ? el("div", { class: "login-redirect-hint" }, [
@@ -353,36 +252,31 @@ export function renderLoginView(container, notify, _openSessionDialog, options =
           el("span", { text: "." }),
         ])
       : null,
+    errorBanner,
     activeSessionBanner,
-    form,
+    providersHost,
+    providerHint,
+    el("p", {
+      class: "login-security-note",
+      text: "Nenhum token fica exposto em URL, localStorage ou sessionStorage. A sessão usa cookie HttpOnly SameSite=Lax com proteção CSRF e RBAC no backend.",
+    }),
   ]);
 
   const guidePanel = el("aside", { class: "login-guide", "aria-label": "Guia de acesso e permissões" }, [
     el("div", { class: "login-guide-inner" }, [
-      el("span", { class: "home-section-kicker", text: "Acesso seguro" }),
-      el("h2", { class: "login-guide-title", text: "Como funciona a autenticação" }),
+      el("span", { class: "home-section-kicker", text: "Login federado OAuth2" }),
+      el("h2", { class: "login-guide-title", text: "Como funciona a segurança" }),
       el("p", {
         class: "login-guide-desc",
-        text: "Este ambiente opera como OAuth2 Resource Server stateless. Não armazenamos senhas no front-end nem embutimos chaves secretas no navegador.",
+        text: "Identidade verificada pelo provedor (GitHub/Google) e provisionada automaticamente no backend em federated_users — sem senhas locais.",
       }),
       el("div", { class: "login-claims-box" }, [
-        el("h3", { text: "Claims esperadas no payload" }),
+        el("h3", { text: "Garantias de sessão" }),
         el("div", { class: "login-claims-chips" }, [
-          el("span", { class: "badge badge-neutral mono", text: "sub" }),
-          el("span", { class: "badge badge-neutral mono", text: "department_id" }),
-          el("span", { class: "badge badge-neutral mono", text: "roles / scope" }),
-          el("span", { class: "badge badge-neutral mono", text: "exp" }),
-        ]),
-      ]),
-      el("details", { class: "disclosure login-snippet-details" }, [
-        el("summary", { text: "Gerar token local de desenvolvimento (HS256)" }),
-        el("div", { class: "disclosure-body" }, [
-          el("p", {
-            class: "login-snippet-note",
-            text: "Use a mesma variável JWT_SECRET configurada na sua instância local do backend.",
-          }),
-          el("pre", { class: "login-code-block mono" }, [el("code", { text: SAMPLE_JWT_SNIPPET })]),
-          el("div", { class: "login-copy-row" }, [copyBtn, copyStatus]),
+          el("span", { class: "badge badge-neutral mono", text: "Cookie HttpOnly" }),
+          el("span", { class: "badge badge-neutral mono", text: "SameSite=Lax" }),
+          el("span", { class: "badge badge-neutral mono", text: "CSRF Origin" }),
+          el("span", { class: "badge badge-neutral mono", text: "Stateless OAuth2" }),
         ]),
       ]),
       el("div", { class: "login-roles-list" }, [
@@ -403,4 +297,12 @@ export function renderLoginView(container, notify, _openSessionDialog, options =
   const page = el("div", { class: "login-page" }, [el("main", { class: "login-shell" }, [authCard, guidePanel])]);
 
   container.replaceChildren(page);
+
+  try {
+    const providers = await api.getAuthProviders();
+    renderProviders(providers, false);
+  } catch {
+    renderProviders({ github: false, google: false }, false);
+    providerHint.textContent = "Não foi possível consultar os provedores de login no momento.";
+  }
 }

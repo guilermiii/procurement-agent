@@ -1,11 +1,5 @@
-import { api, getToken } from "../api.js";
-import {
-  decodeJwtSession,
-  describeApproverRole,
-  describeExpenseType,
-  describeOrderStatus,
-  describeRuleTriggered,
-} from "../domain.js";
+import { api, getCurrentSession } from "../api.js";
+import { describeApproverRole, describeExpenseType, describeOrderStatus, describeRuleTriggered } from "../domain.js";
 import {
   DT_FORMATTER,
   el,
@@ -503,7 +497,7 @@ export async function renderApprovalsView(root, notify, onOpenSession, options =
   }
 
   function renderInbox() {
-    const session = decodeJwtSession(getToken());
+    const session = getCurrentSession();
     const header = el("div", { class: "card-header" }, [
       el("h2", { text: `Aprovações pendentes (${pending.length})` }),
       el("button", { type: "button", class: "btn btn-secondary", text: "Atualizar", onclick: load }),

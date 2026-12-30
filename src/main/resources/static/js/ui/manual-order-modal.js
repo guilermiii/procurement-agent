@@ -1,5 +1,5 @@
-import { api, getToken, newIdempotencyKey } from "../api.js";
-import { decodeJwtSession, describeOrderStatus, describeRuleTriggered, describeSupplierStatus } from "../domain.js";
+import { api, getCurrentSession, hasActiveSession, newIdempotencyKey } from "../api.js";
+import { describeOrderStatus, describeRuleTriggered, describeSupplierStatus } from "../domain.js";
 import { el, formatMoney, notificationTypeForStatus, sessionIdentityNote } from "./dom.js";
 
 function isRecoverableError(err) {
@@ -278,15 +278,15 @@ export function createManualOrderModal({ notify, navigate }) {
   }
 
   async function ensureLookups() {
-    const token = getToken();
-    if (!token) {
+    const sessionKey = getCurrentSession()?.sub || null;
+    if (!hasActiveSession() || !sessionKey) {
       catalogItems = [];
       suppliers = [];
       lookupsLoadedForToken = null;
       renderLookupOptions();
       return;
     }
-    if (lookupsLoadedForToken === token && (catalogItems.length > 0 || suppliers.length > 0)) {
+    if (lookupsLoadedForToken === sessionKey && (catalogItems.length > 0 || suppliers.length > 0)) {
       renderLookupOptions();
       return;
     }
@@ -296,7 +296,7 @@ export function createManualOrderModal({ notify, navigate }) {
     catalogItems = catalogRes.status === "fulfilled" && Array.isArray(catalogRes.value) ? catalogRes.value : [];
     suppliers = suppliersRes.status === "fulfilled" && Array.isArray(suppliersRes.value) ? suppliersRes.value : [];
     if (catalogRes.status === "fulfilled" || suppliersRes.status === "fulfilled") {
-      lookupsLoadedForToken = token;
+      lookupsLoadedForToken = sessionKey;
     }
     const lookupErrors = [];
     if (catalogRes.status === "rejected" && catalogRes.reason?.status !== 401) {
@@ -312,7 +312,7 @@ export function createManualOrderModal({ notify, navigate }) {
   }
 
   function applySessionIdentity() {
-    const session = decodeJwtSession(getToken());
+    const session = getCurrentSession();
     identityNoteHost.replaceChildren(sessionIdentityNote(session));
     requesterInput.value = session?.validFormat && session.sub !== "-" ? session.sub : "";
     departmentInput.value = session?.validFormat && session.departmentId !== "-" ? session.departmentId : "";
@@ -383,7 +383,7 @@ export function createManualOrderModal({ notify, navigate }) {
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const formEl = e.currentTarget;
-    const session = decodeJwtSession(getToken());
+    const session = getCurrentSession();
     const derivedRequester = session?.validFormat && session.sub !== "-" ? session.sub : null;
     const derivedDepartment = session?.validFormat && session.departmentId !== "-" ? session.departmentId : null;
     const originalText = submitBtn.textContent;

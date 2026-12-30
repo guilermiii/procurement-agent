@@ -1,6 +1,5 @@
-import { api, getToken } from "../api.js";
+import { api, getCurrentSession } from "../api.js";
 import {
-  decodeJwtSession,
   describeBillingCycle,
   describeCatalogInclusionStatus,
   describeDataClassification,
@@ -47,7 +46,7 @@ export async function renderSuppliersView(root, notify, onOpenSession, options =
   cleanupSuppliersListeners();
   root.replaceChildren();
 
-  const session = decodeJwtSession(getToken());
+  const session = getCurrentSession();
   const isAdminUx = isMasterDataAdminSession(session);
 
   let activeTab = "suppliers"; // "suppliers" | "catalog" | "inclusion"

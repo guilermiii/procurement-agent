@@ -51,15 +51,15 @@ export function notificationTypeForStatus(status) {
 
 export function sessionIdentityNote(session) {
   if (session?.validFormat && session.sub !== "-") {
-    const dept = session.departmentId && session.departmentId !== "-" ? session.departmentId : "padrão do token";
+    const dept = session.departmentId && session.departmentId !== "-" ? session.departmentId : "padrão da sessão";
     return el("p", {
       class: "session-derived-note",
-      text: `Identidade (derivada do JWT): ${session.sub} · Depto: ${dept}`,
+      text: `Identidade (sessão autenticada): ${session.sub} · Depto: ${dept}`,
     });
   }
   return el("p", {
     class: "session-derived-note",
-    text: "Solicitante e departamento são definidos automaticamente pela sessão JWT no servidor.",
+    text: "Solicitante e departamento são definidos automaticamente pela sessão autenticada no servidor.",
   });
 }
 
@@ -130,19 +130,18 @@ function resolveLoginHref(nextView) {
 }
 
 export function unauthorizedEmptyState(err, onOpenSession, options = {}) {
-  const actionButtons = [];
+  const actionButtons = [
+    el("a", { href: resolveLoginHref(options.nextView), class: "btn btn-primary btn-link", text: "Ir para login" }),
+  ];
   if (typeof onOpenSession === "function") {
     actionButtons.push(
-      el("button", { type: "button", class: "btn btn-primary", text: "Conectar sessão", onclick: onOpenSession }),
+      el("button", { type: "button", class: "btn btn-secondary", text: "Ver sessão", onclick: onOpenSession }),
     );
   }
-  actionButtons.push(
-    el("a", { href: resolveLoginHref(options.nextView), class: "btn btn-secondary btn-link", text: "Ir para login" }),
-  );
   return el("div", { class: "empty-state" }, [
     el("h3", { text: "Sessão necessária (401)" }),
     el("p", {
-      text: err?.message || "Conecte um token Bearer JWT válido para visualizar e operar estes dados.",
+      text: err?.message || "Entre com GitHub ou Google para visualizar e operar estes dados.",
     }),
     el("div", { class: "empty-state-actions" }, actionButtons),
   ]);

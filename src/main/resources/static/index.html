@@ -119,8 +119,8 @@
             <span class="session-dot" aria-hidden="true"></span>
           </span>
           <span class="session-chip-text">
-            <span id="session-chip-label" class="session-chip-label">Conectar sessão</span>
-            <span id="session-chip-sub" class="session-chip-sub">Token JWT ausente</span>
+            <span id="session-chip-label" class="session-chip-label">Entrar</span>
+            <span id="session-chip-sub" class="session-chip-sub">GitHub ou Google</span>
           </span>
         </button>
       </div>
@@ -136,37 +136,21 @@
   </div>
 
   <dialog id="session-dialog" class="session-dialog" aria-labelledby="session-dialog-title">
-    <form id="session-form" method="dialog" class="session-dialog-card">
+    <div class="session-dialog-card">
       <div class="card-header">
         <h2 id="session-dialog-title">Sessão</h2>
         <button id="session-close-btn" type="button" class="btn-icon" aria-label="Fechar modal de sessão">×</button>
       </div>
       <p class="muted session-note">
-        Usado apenas para autenticar requisições na API e exibir sua sessão. Nenhuma regra de segurança é validada no cliente.
+        Autenticação federada gerenciada via cookie HttpOnly no servidor. Permissões e alçadas são aplicadas exclusivamente pelo backend.
       </p>
       <div id="session-preview" class="session-preview hidden"></div>
-      <details id="session-advanced-details" class="disclosure" open>
-        <summary>Avançado · Token Bearer JWT</summary>
-        <div class="disclosure-body">
-          <div class="field">
-            <label for="session-token-input">Bearer JWT</label>
-            <textarea
-              id="session-token-input"
-              class="mono"
-              rows="4"
-              placeholder="Cole o token JWT (eyJ...)"
-              autocomplete="off"
-              spellcheck="false"
-            ></textarea>
-          </div>
-        </div>
-      </details>
       <div class="actions session-actions">
         <a id="session-home-link" href="#home" class="btn btn-secondary btn-link">Início</a>
-        <button id="session-clear-btn" type="button" class="btn btn-secondary">Desconectar</button>
-        <button id="session-save-btn" type="submit" class="btn btn-primary">Salvar sessão</button>
+        <a id="session-login-link" href="#login" class="btn btn-primary btn-link">Ir para login</a>
+        <button id="session-logout-btn" type="button" class="btn btn-danger-outline hidden">Sair</button>
       </div>
-    </form>
+    </div>
   </dialog>
 
   <script type="module" src="/js/app.js"></script>
