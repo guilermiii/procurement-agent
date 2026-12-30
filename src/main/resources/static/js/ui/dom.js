@@ -112,18 +112,20 @@ export function skeletonLoader() {
 }
 
 export function unauthorizedEmptyState(err, onOpenSession) {
-  const nodes = [
+  const actionButtons = [];
+  if (typeof onOpenSession === "function") {
+    actionButtons.push(
+      el("button", { type: "button", class: "btn btn-primary", text: "Conectar sessão", onclick: onOpenSession }),
+    );
+  }
+  actionButtons.push(el("a", { href: "#login", class: "btn btn-secondary btn-link", text: "Ir para login" }));
+  return el("div", { class: "empty-state" }, [
     el("h3", { text: "Sessão necessária (401)" }),
     el("p", {
       text: err?.message || "Conecte um token Bearer JWT válido para visualizar e operar estes dados.",
     }),
-  ];
-  if (typeof onOpenSession === "function") {
-    nodes.push(
-      el("button", { type: "button", class: "btn btn-primary", text: "Conectar sessão", onclick: onOpenSession }),
-    );
-  }
-  return el("div", { class: "empty-state" }, nodes);
+    el("div", { class: "empty-state-actions" }, actionButtons),
+  ]);
 }
 
 export function errorOrAuthBlock(err, onOpenSession) {
