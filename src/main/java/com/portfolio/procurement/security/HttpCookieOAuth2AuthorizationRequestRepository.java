@@ -5,12 +5,18 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.security.InvalidKeyException;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import javax.crypto.Mac;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.SecretKeySpec;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
@@ -18,21 +24,25 @@ import org.springframework.security.oauth2.client.web.AuthorizationRequestReposi
 import org.springframework.security.oauth2.core.endpoint.OAuth2AuthorizationRequest;
 
 /**
- * Stateless JSON-cookie repository for OAuth2 authorization requests. Avoids HttpSession and Java
- * ObjectInputStream deserialization.
+ * Stateless HMAC-SHA256 signed JSON-cookie repository for OAuth2 authorization requests. Avoids
+ * HttpSession and Java ObjectInputStream deserialization while preventing cookie tampering.
  */
-public class HttpCookieOAuth2AuthorizationRequestRepository
+public final class HttpCookieOAuth2AuthorizationRequestRepository
         implements AuthorizationRequestRepository<OAuth2AuthorizationRequest> {
 
     private static final Logger log =
             LoggerFactory.getLogger(HttpCookieOAuth2AuthorizationRequestRepository.class);
+    private static final String HMAC_ALG = "HmacSHA256";
+    private static final int MAX_COOKIE_LENGTH = 3800;
 
     private final ObjectMapper objectMapper;
+    private final SecretKey macKey;
     private final boolean cookieSecure;
 
     public HttpCookieOAuth2AuthorizationRequestRepository(
-            ObjectMapper objectMapper, boolean cookieSecure) {
+            ObjectMapper objectMapper, SecretKey signingKey, boolean cookieSecure) {
         this.objectMapper = objectMapper;
+        this.macKey = deriveCookieKey(signingKey);
         this.cookieSecure = cookieSecure;
     }
 
@@ -53,6 +63,9 @@ public class HttpCookieOAuth2AuthorizationRequestRepository
             return;
         }
         String serialized = serialize(authorizationRequest);
+        if (serialized.length() > MAX_COOKIE_LENGTH) {
+            throw new IllegalStateException("Cookie OAuth2 excedeu o limite seguro de 3800 bytes");
+        }
         response.addHeader(
                 HttpHeaders.SET_COOKIE,
                 AuthCookieSupport.buildCookie(
@@ -113,6 +126,8 @@ public class HttpCookieOAuth2AuthorizationRequestRepository
 
     private String serialize(OAuth2AuthorizationRequest request) {
         try {
+            // Omit redundant authorizationRequestUri (already encoded by builder fields) to stay
+            // compact.
             StoredAuthRequest payload =
                     new StoredAuthRequest(
                             request.getAuthorizationUri(),
@@ -122,20 +137,37 @@ public class HttpCookieOAuth2AuthorizationRequestRepository
                                     ? List.copyOf(request.getScopes())
                                     : List.of(),
                             request.getState(),
-                            request.getAuthorizationRequestUri(),
                             stringMap(request.getAdditionalParameters()),
                             stringMap(request.getAttributes()));
             byte[] json = objectMapper.writeValueAsBytes(payload);
-            return Base64.getUrlEncoder().withoutPadding().encodeToString(json);
-        } catch (Exception ex) {
+            String body = Base64.getUrlEncoder().withoutPadding().encodeToString(json);
+            String sig = sign(body);
+            return body + "." + sig;
+        } catch (IOException ex) {
             throw new IllegalStateException("Falha ao serializar OAuth2AuthorizationRequest", ex);
         }
     }
 
     private OAuth2AuthorizationRequest deserialize(String cookieValue) {
+        if (cookieValue == null || cookieValue.length() > MAX_COOKIE_LENGTH) {
+            return null;
+        }
+        int dot = cookieValue.indexOf('.');
+        if (dot <= 0 || dot == cookieValue.length() - 1) {
+            log.debug("Cookie OAuth2 sem assinatura HMAC ignorado");
+            return null;
+        }
+        String body = cookieValue.substring(0, dot);
+        String providedSig = cookieValue.substring(dot + 1);
+        String expectedSig = sign(body);
+        if (!MessageDigest.isEqual(
+                providedSig.getBytes(StandardCharsets.UTF_8),
+                expectedSig.getBytes(StandardCharsets.UTF_8))) {
+            log.warn("Cookie OAuth2 com assinatura HMAC invalida rejeitado");
+            return null;
+        }
         try {
-            byte[] json =
-                    Base64.getUrlDecoder().decode(cookieValue.getBytes(StandardCharsets.UTF_8));
+            byte[] json = Base64.getUrlDecoder().decode(body.getBytes(StandardCharsets.UTF_8));
             StoredAuthRequest payload = objectMapper.readValue(json, StoredAuthRequest.class);
             Set<String> scopes =
                     payload.scopes() != null ? new LinkedHashSet<>(payload.scopes()) : Set.of();
@@ -153,13 +185,34 @@ public class HttpCookieOAuth2AuthorizationRequestRepository
                     .redirectUri(payload.redirectUri())
                     .scopes(scopes)
                     .state(payload.state())
-                    .authorizationRequestUri(payload.authorizationRequestUri())
                     .additionalParameters(additionalParams)
                     .attributes(attrs)
                     .build();
         } catch (IOException | IllegalArgumentException ex) {
             log.debug("Cookie OAuth2 invalido ignorado");
             return null;
+        }
+    }
+
+    private String sign(String data) {
+        try {
+            Mac mac = Mac.getInstance(HMAC_ALG);
+            mac.init(macKey);
+            byte[] raw = mac.doFinal(data.getBytes(StandardCharsets.UTF_8));
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
+        } catch (NoSuchAlgorithmException | InvalidKeyException ex) {
+            throw new IllegalStateException("Falha ao assinar cookie OAuth2", ex);
+        }
+    }
+
+    private SecretKey deriveCookieKey(SecretKey baseKey) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            digest.update("procurement-oauth2-cookie-v1:".getBytes(StandardCharsets.UTF_8));
+            byte[] derived = digest.digest(baseKey.getEncoded());
+            return new SecretKeySpec(derived, HMAC_ALG);
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("Algoritmo SHA-256 indisponivel", ex);
         }
     }
 
@@ -182,7 +235,6 @@ public class HttpCookieOAuth2AuthorizationRequestRepository
             String redirectUri,
             List<String> scopes,
             String state,
-            String authorizationRequestUri,
             Map<String, String> additionalParameters,
             Map<String, String> attributes) {}
 }

@@ -1,6 +1,7 @@
 package com.portfolio.procurement.security;
 
 import com.portfolio.procurement.model.FederatedUser;
+import com.portfolio.procurement.service.FederatedAccountDisabledException;
 import com.portfolio.procurement.service.FederatedUserService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -72,12 +73,18 @@ public class FederatedOAuthSuccessHandler implements AuthenticationSuccessHandle
                     user.getAppSubject(),
                     user.getDepartmentId());
             response.sendRedirect(safeRedirectTarget(nextRoute));
+        } catch (FederatedAccountDisabledException ex) {
+            log.warn("Conta federada desativada provider={}", registrationId);
+            response.addHeader(
+                    HttpHeaders.SET_COOKIE,
+                    AuthCookieSupport.clearSessionCookie(cookieSecure).toString());
+            response.sendRedirect("/#login?error=account_disabled");
         } catch (AccessDeniedException ex) {
             log.warn("Login federado recusado provider={}: {}", registrationId, ex.getMessage());
             response.addHeader(
                     HttpHeaders.SET_COOKIE,
                     AuthCookieSupport.clearSessionCookie(cookieSecure).toString());
-            response.sendRedirect("/#login?error=account_disabled");
+            response.sendRedirect("/#login?error=oauth_failed");
         }
     }
 
@@ -108,6 +115,12 @@ public class FederatedOAuthSuccessHandler implements AuthenticationSuccessHandle
 
     private String extractEmail(String provider, OAuth2User principal) {
         String email = stringAttr(principal, "email");
+        if ("GOOGLE".equals(provider)) {
+            if (email != null && Boolean.TRUE.equals(principal.getAttribute("email_verified"))) {
+                return email;
+            }
+            return null;
+        }
         if (email != null) {
             return email;
         }

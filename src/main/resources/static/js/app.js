@@ -226,6 +226,7 @@ const VIEWS = {
       navigate: (route) => navigate(route),
       nextRoute: ctx.query.get("next") || "",
       errorCode: ctx.query.get("error") || "",
+      isActive: ctx.isActive,
       onLogout: performLogout,
     }),
   assistant: (ctx) =>

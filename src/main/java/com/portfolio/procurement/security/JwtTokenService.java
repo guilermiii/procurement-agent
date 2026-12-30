@@ -15,6 +15,8 @@ import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 
 public class JwtTokenService {
 
+    public static final String FEDERATED_ISSUER = "https://procurement-agent.internal/federated";
+
     private final JwtEncoder jwtEncoder;
     private final Duration sessionTtl;
 
@@ -32,6 +34,7 @@ public class JwtTokenService {
 
         JwtClaimsSet.Builder claims =
                 JwtClaimsSet.builder()
+                        .issuer(FEDERATED_ISSUER)
                         .subject(user.getAppSubject())
                         .issuedAt(now)
                         .expiresAt(expiresAt)
