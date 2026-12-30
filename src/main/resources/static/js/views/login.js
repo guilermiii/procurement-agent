@@ -137,6 +137,7 @@ export async function renderLoginView(container, _notify, _openSessionDialog, op
       location.hash = view;
     });
   const onLogout = options.onLogout || (() => navigate("home"));
+  const isActive = typeof options.isActive === "function" ? options.isActive : () => true;
   const nextRoute = resolveNextRoute(options.nextRoute);
   const errorCode = String(options.errorCode || "").trim();
   const errorMessage = ERROR_MESSAGES[errorCode] || "";
@@ -300,8 +301,10 @@ export async function renderLoginView(container, _notify, _openSessionDialog, op
 
   try {
     const providers = await api.getAuthProviders();
+    if (!isActive()) return;
     renderProviders(providers, false);
   } catch {
+    if (!isActive()) return;
     renderProviders({ github: false, google: false }, false);
     providerHint.textContent = "Não foi possível consultar os provedores de login no momento.";
   }
