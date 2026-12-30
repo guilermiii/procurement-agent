@@ -98,14 +98,18 @@ Validar com personas distintas (`USER` `TI`, outro `USER` `TI`, `USER` `Financei
 - `POST /api/agent/orders/stream` mantém fluxo SSE limpo (`text/event-stream`), sem vazamento de conexões em desconexão abrupta e com mapeamento `504 LLM_TIMEOUT` / `502 LLM_UNAVAILABLE` sem expor segredos em log.
 - Logs do container `procurement-agent`: `0` linhas contendo `otlp` ou `4318` acompanhados de `error`, `refused` ou `failed`.
 - Invariante SQL obrigatório após cada rodada: `(total_budget - reserved_budget - spent_budget - available_budget) == 0.00` em todas as linhas de `budgets`.
-- Na UI (quando Chromium estiver em `:9222`), confirmar que banner de exclusão LGPD (`.agent-delete-confirm.hidden`) começa oculto e que botões de prévia substituída (`"Prévia substituída"`) não são reabilitados após erro `409` ou abort.
+- Na UI (quando Chromium estiver em `:9222`), confirmar que:
+  - `/` sem sessão abre a Homepage pública (`#home`, `body.is-public-route`, sem sidebar), com responsividade `390×844` sem overflow e âncoras `#como-funciona`, `#recursos` e `#governanca` funcionando.
+  - `/#login` valida token vazio/malformado/expirado (`role="alert"`), trata `exp` extremo sem `RangeError`, neutraliza *open redirect* (`?next=`), limpa `sessionStorage`/badge ao trocar de usuário (`joao` → `maria`) ou clicar em *Encerrar* (com foco restaurado em `#login-token-input`), e mantém `#public-banner-wrap` sem `aria-live` aninhado nem sobreposição ao header sticky.
+  - Links `Ir para login` nos estados `401` preservam `?next=<view>` e `#session-home-link` (`Início`) no modal de sessão retorna para `#home`.
+  - No `#assistant`, o banner de exclusão LGPD (`.agent-delete-confirm.hidden`) começa oculto e botões de prévia substituída (`"Prévia substituída"`) não são reabilitados após erro `409` ou abort.
 
 ---
 
 ## 5. Checklist de Reavaliação Pré-Merge (`pr-auditor`)
 
 - Sem Lombok (`record` para DTOs), sem `System.out.println` (SLF4J), sem entidades JPA no `controller/`.
-- Migrations Flyway `V1..V14` intactas (evolução só via `Vn+1`).
+- Migrations Flyway `V1..V15` intactas (evolução só via `Vn+1`).
 - Regras financeiras/alçada/fornecedor/SoD determinísticas no backend (`BigDecimal`).
 - Nenhum `@ToolParam` expõe identidade, `Idempotency-Key` ou valor calculado.
 - Testes unitários não mascaram pipelines reais (`CatalogLookupService.normalizeSearchTerm`, etc.) com mock identidade.
