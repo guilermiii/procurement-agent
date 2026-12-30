@@ -51,7 +51,7 @@ Este ADR registra **retrospectivamente** as decisões já implementadas no backe
 - **Logging estruturado via SLF4J** (com `traceId`/`spanId` via MDC), sem `System.out.println`.
 
 ### 4.2 Persistência, Migrations e Concorrência
-- **PostgreSQL 17 (`pgvector/pgvector:pg17`)** com **Flyway** (`ddl-auto: validate`) — migrations imutáveis (`V1..V15`); toda evolução entra como nova migration `Vn+1`.
+- **PostgreSQL 17 (`pgvector/pgvector:pg17`)** com **Flyway** (`ddl-auto: validate`) — migrations imutáveis (`V1..V16`); toda evolução entra como nova migration `Vn+1`.
 - **Ordem canônica de locks** para eliminar deadlocks: `purchase_orders` (`FOR NO KEY UPDATE` / `FOR UPDATE SKIP LOCKED`) → `budgets` (`PESSIMISTIC_WRITE`), mais `pg_advisory_xact_lock` para anti-split 24h por solicitante.
 - **Expiração de *Budget Hold* (TTL)** via `@Scheduled` nativo + `FOR UPDATE SKIP LOCKED`, evitando introduzir ShedLock, Quartz ou Kafka.
 - **Relógio injetável (`Clock` UTC)** para testes determinísticos de expiração e validade InfoSec.

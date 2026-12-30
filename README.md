@@ -10,11 +10,11 @@ Agente de compras corporativas do departamento de **TI** construído sob o padr�
 
 - **Java 25** · **Spring Boot 3.4.5** · **Maven**
 - **Spring AI 1.0.0** (DeepSeek via API compatível com OpenAI, `temperature: 0.0`, histórico com mensagens tipadas `UserMessage`/`AssistantMessage`)
-- **Spring Security OAuth2 Resource Server** (JWT *stateless* via `JWK Set URI`, `Issuer URI` ou `HS256`, `DispatcherType.ASYNC`/`ERROR` liberados para SSE)
-- **PostgreSQL 17 (`pgvector/pgvector:pg17`)** (Docker Compose) + **Flyway** (`V1..V15`, `ddl-auto: validate`, coluna `vector(1536)` + índice parcial HNSW + índices compostos/parciais `V15`)
+- **Spring Security OAuth2 Resource Server + OAuth2 Client** (JWT *stateless* via `JWK Set URI`, `Issuer URI` ou `HS256`; login federado **GitHub** e **Google** emitindo cookie `HttpOnly` `SameSite=Lax` `pa_session`, precedência de `Authorization: Bearer`, `CsrfOriginFilter` *fail-closed*, `FederatedAwareJwtDecoder`, revogação e `roles_csv` ao vivo em `federated_users`, `server.forward-headers-strategy: framework`, `DispatcherType.ASYNC`/`ERROR` liberados para SSE)
+- **PostgreSQL 17 (`pgvector/pgvector:pg17`)** (Docker Compose) + **Flyway** (`V1..V16`, `ddl-auto: validate`, coluna `vector(1536)` + índice parcial HNSW + índices compostos/parciais `V15` + tabela `federated_users` `V16`)
 - **Observabilidade:** Spring Boot Actuator (`/actuator/health/**`, `/actuator/prometheus`, `/actuator/info`) · Micrometer Prometheus · OpenTelemetry OTLP · MDC (`traceId`/`spanId` propagados em SSE)
-- **Front-end clean Obsidian `#0F172A` ([ADR-0001](docs/adr/0001-minimalist-frontend-stack.md), [ADR-0006](docs/adr/0006-guided-chat-ui-and-progressive-feedback.md), [ADR-0007](docs/adr/0007-authenticated-step-event-streaming.md)):** HTML5 + CSS3 modular (`styles/{tokens,layout,components,views}.css`) + Vanilla JS ES Modules (`js/ui/*`, `js/views/*`) servido diretamente pelo Spring Boot (sem bundler em runtime, CSP `style-src 'self'`), com App Shell sidebar `236px` (drawer mobile `<= 720px`) e streaming autenticado via `fetch` SSE
-- **Qualidade & Testes:** JUnit 5 · Mockito · Testcontainers (`pgvector/pgvector:pg17`) · ArchUnit (`11` regras) · Spotless · SpotBugs + FindSecBugs + SpotBugs `PERFORMANCE` (`threshold=Low`) · JaCoCo · PIT (opcional) · Biome (`performance`) · Playwright E2E
+- **Front-end clean Obsidian `#0F172A` ([ADR-0001](docs/adr/0001-minimalist-frontend-stack.md), [ADR-0006](docs/adr/0006-guided-chat-ui-and-progressive-feedback.md), [ADR-0007](docs/adr/0007-authenticated-step-event-streaming.md)):** HTML5 + CSS3 modular (`styles/{tokens,layout,components,views,public}.css`) + Vanilla JS ES Modules (`js/ui/*`, `js/views/{home,login,assistant,orders,approvals,resources,suppliers,audit}.js`) servido diretamente pelo Spring Boot (sem bundler em runtime, CSP `style-src 'self'`), com homepage pública (`#home`), login SSO federado (`#login` sem textarea JWT, sessão em memória via `GET /api/auth/me` com `credentials: "same-origin"`), App Shell sidebar `236px` (drawer mobile `<= 720px`) e streaming autenticado via `fetch` SSE
+- **Qualidade & Testes:** JUnit 5 · Mockito · Testcontainers (`pgvector/pgvector:pg17`) · ArchUnit (`15` regras) · OpenAPI Contract (`29` operações) · Spotless · SpotBugs + FindSecBugs + SpotBugs `PERFORMANCE` (`threshold=Low`) · JaCoCo · PIT (opcional) · Biome (`performance`) · Playwright E2E
 - **Padrões de código:** sem Lombok (`record` para DTOs), configuração em YAML (`application.yml` / `application-dev.yml`), virtual threads habilitadas, compressão HTTP gzip + revalidação condicional (`max-age=0, must-revalidate, public`) para estáticos e `no-store` preservado em `/`, `/index.html`, `/api/**` e `/actuator/**`, SLF4J
 
 ---
@@ -23,9 +23,10 @@ Agente de compras corporativas do departamento de **TI** construído sob o padr�
 
 ```mermaid
 flowchart TD
-    UI(["Front-end Web (static/)"]) -->|"Bearer JWT + fetch SSE / REST"| Sec["SecurityFilterChain (OAuth2 Resource Server)"]
+    UI(["Front-end Web (static/: #home, #login, App Shell)"]) -->|"Cookie HttpOnly (pa_session) / Bearer JWT"| Sec["SecurityFilterChain (OAuth2 Resource Server + Client + CsrfOriginFilter)"]
     User(["Solicitante / API"]) -->|"POST /api/agent/orders(/stream|/confirm) ou /api/orders"| Sec
     Sec -->|"401/403 ProblemDetail"| Denied["Rejeição Stateless"]
+    Sec -->|"OAuth2 SSO GitHub/Google"| AuthCtrl["AuthController / FederatedOAuthSuccessHandler"]
     Sec -->|"sub, department_id, roles"| AgentCtrl["AgentController / AgentConversationController"]
     Sec -->|"sub, department_id, roles"| OrderCtrl["OrderController"]
     Sec -->|"IT_MANAGER / IT_DIRECTOR"| ApprovalCtrl["ApprovalController"]
@@ -53,17 +54,17 @@ flowchart TD
 ```
 
 ### Estrutura de Pacotes
-- `controller/` — Endpoints REST e SSE (`AgentController`, `AgentConversationController`, `OrderController`, `ApprovalController`, `BudgetController`, `InventoryController`, `CatalogController`, `CatalogInclusionRequestController`, `SupplierController`, `AuditController`, `GlobalExceptionHandler`)
+- `controller/` — Endpoints REST e SSE (`AuthController`, `AgentController`, `AgentConversationController`, `OrderController`, `ApprovalController`, `BudgetController`, `InventoryController`, `CatalogController`, `CatalogInclusionRequestController`, `SupplierController`, `AuditController`, `GlobalExceptionHandler`)
 - `dto/` — Contratos de entrada/saída (`record` + Bean Validation)
-- `service/` — Regras determinísticas (`PolicyService`), orquestração transacional (`OrderService`), expiração TTL (`BudgetHoldExpirationJob`), conversas/retenção LGPD (`ConversationService`, `ConversationExpirationJob`), intenção e escopo (`AgentIntentClassifier`, `DepartmentScopeGuard`), busca lexical e híbrida `pgvector` (`CatalogLookupService`, `CatalogVectorSearchService`, `CatalogEmbeddingIndexService`, `OpenAiCompatibleEmbeddingProvider`, `NoOpCatalogEmbeddingProvider`), solicitações de inclusão (`CatalogInclusionRequestService`), gestão RBAC de cadastros (`MasterDataAdminService`), idempotência *insert-only* (`IdempotencyService`) e auditoria (`AuditService`)
-- `security/` — `SecurityConfig` (OAuth2 Resource Server *stateless* + RBAC + `DispatcherType.ASYNC`/`ERROR` + `ProblemDetail`) e `JwtClaimExtractor`
+- `service/` — Regras determinísticas (`PolicyService`), orquestração transacional (`OrderService`), expiração TTL (`BudgetHoldExpirationJob`), conversas/retenção LGPD (`ConversationService`, `ConversationExpirationJob`), provisionamento federado (`FederatedUserService`, `FederatedAccountDisabledException`), intenção e escopo (`AgentIntentClassifier`, `DepartmentScopeGuard`), busca lexical e híbrida `pgvector` (`CatalogLookupService`, `CatalogVectorSearchService`, `CatalogEmbeddingIndexService`, `OpenAiCompatibleEmbeddingProvider`, `NoOpCatalogEmbeddingProvider`), solicitações de inclusão (`CatalogInclusionRequestService`), gestão RBAC de cadastros (`MasterDataAdminService`), idempotência *insert-only* (`IdempotencyService`) e auditoria (`AuditService`)
+- `security/` — `SecurityConfig`, `JwtClaimExtractor`, `JwtTokenService`, `FederatedAwareJwtDecoder`, `FederatedAuthProperties`, `FederatedOAuthConfig`, `FederatedOAuthSuccessHandler`, `AuthCookieSupport`, `CookieBearerTokenResolver`, `CsrfOriginFilter`, `HttpCookieOAuth2AuthorizationRequestRepository`, `NoOpOAuth2AuthorizedClientRepository` e `AgentRateLimitFilter`
 - `observability/` — `ProcurementMetrics` (contadores Micrometer/Prometheus)
 - `agent/` e `agent/tools/` — `ProcurementAgent`, `AgentStepStreamService`, `AgentStepListener`, `CostTracker`, `ProcurementTools` e `TurnContextCollector`
-- `model/` e `repository/` — Entidades JPA (`IdempotencyKeyRecord` com `Persistable<String>`) e repositórios Spring Data
+- `model/` e `repository/` — Entidades JPA (`FederatedUser`, `IdempotencyKeyRecord` com `Persistable<String>`) e repositórios Spring Data
 - `config/` — `ClockConfig` (relógio canônico em UTC) e `CatalogEmbeddingProperties`
 - `src/main/resources/prompts/` — System prompt externo (`procurement-system.md`)
-- `src/main/resources/static/` — Interface web Obsidian `#0F172A` (6 views modulares em `js/views/`: **Assistente IA** split-view 3 colunas `100dvh` com Histórico/LGPD/Preview/Streaming SSE, **Pedidos** 6 colunas + drawer e modal compartilhado `js/ui/manual-order-modal.js`, **Aprovações** inbox *Master-Detail* com barra fixa e atalhos, **Orçamento & Estoque** com popover de política, **Fornecedores & Catálogo** em sub-abas + modais CRUD e **Auditoria** *ledger* + drawer anti-XSS)
-- `src/main/resources/db/migration/` — Migrations Flyway imutáveis (`V1`–`V15`)
+- `src/main/resources/static/` — Interface web Obsidian `#0F172A` com páginas públicas (**Homepage `#home`** e **Login SSO `#login`** GitHub/Google em `styles/public.css`) e 6 views autenticadas em `js/views/`: **Assistente IA** split-view 3 colunas `100dvh` com Histórico/LGPD/Preview/Streaming SSE, **Pedidos** 6 colunas + drawer e modal compartilhado `js/ui/manual-order-modal.js`, **Aprovações** inbox *Master-Detail* com barra fixa e atalhos, **Orçamento & Estoque** com popover de política, **Fornecedores & Catálogo** em sub-abas + modais CRUD e **Auditoria** *ledger* + drawer anti-XSS
+- `src/main/resources/db/migration/` — Migrations Flyway imutáveis (`V1`–`V16`)
 
 ---
 
@@ -80,7 +81,8 @@ flowchart TD
 | **Alçada Multinível, *SoD* & *Anti-Split 24h*** | Auto-aprovação até R\$ 500,00 (`qty == 1`); `IT_MANAGER` (R\$ 500,01–5.000,00 ou `qty > 1`); `IT_DIRECTOR` (R\$ 5.000,01–25.000,00); rejeição `> R\$ 25.000,00`. Violação de *SoD* ou cargo grava `APPROVAL_DENIED` (`noRollbackFor`) e retorna HTTP `422`. `pg_advisory_xact_lock` impede fracionamento em 24h. |
 | **InfoSec, Estoque Interno & *Shadow IT*** | Bloqueio de ferramentas não homologadas (`SHADOW_IT_UNSANCTIONED_TOOL`), pool SaaS restrito a itens homologados, preço de referência filtrado por InfoSec/DPA e gate UTC (`infosec_certified`, `infosec_expires_at`, `dpa_signed`). |
 | **Desempenho & Linters Zero-Dep (`V15`)** | `9` novos índices compostos/parciais e remoção de índice redundante (`V15`); paginação retrocompatível (`limit`/`page` opcionais + filtro `status` em `/api/orders`, mantendo JSON array e fila de Aprovações server-side); dedup de queries em `OrderService`; lookup pontual + snapshot lexical pré-normalizado CAS em `CatalogLookupService`; fallback determinístico sem regex em loop e batch de estoque em `ProcurementAgent`; jobs em lote e `pgvector` CTE single-bind; `embedBatch` validado com fallback 1-a-1; rate limiter linear (`429` em `UTF-8`) e `ReentrantLock ioLock` no SSE; gzip + revalidação `Last-Modified`/`304` para `/styles/**` e `/js/**`; `Intl` cache + debounce `150ms`; Layered JAR + `-XX:+ExitOnOutOfMemoryError`; e linters `Biome performance`, `SpotBugs PERFORMANCE` (`threshold=Low`) e `ArchUnit`. |
-| **Redesign Obsidian & Hardening QA (Wave 1)** | Sidebar fixa `236px` (drawer mobile `<= 720px`), `styles/{tokens,layout,components,views}.css` liberados via `"/styles/**"` (`SecurityConfig`), favicon SVG inline CSP-safe, `Idempotency-Key` reutilizada em retries recuperáveis e rotacionada em `4xx` terminais, `#suppliers` com erros inline em modais `<dialog>`, sanitização de marcadores `[MODO: ...]` no turno atual e no histórico `USER`, folding de homógrafos cirílicos/gregos **antes** de `toLowerCase` (`DepartmentScopeGuard`), remoção de caracteres bidi/`\p{Cf}` em `buildSafeItemHint`, `ConstraintViolationException` sanitizada (`Idempotency-Key`) e pluralização PT-BR (`1 dia` / `N dias`). |
+| **Redesign Obsidian & Hardening QA (Wave 1)** | Sidebar fixa `236px` (drawer mobile `<= 720px`), `styles/{tokens,layout,components,views,public}.css` liberados via `"/styles/**"` (`SecurityConfig`), favicon SVG inline CSP-safe, `Idempotency-Key` reutilizada em retries recuperáveis e rotacionada em `4xx` terminais, `#suppliers` com erros inline em modais `<dialog>`, sanitização de marcadores `[MODO: ...]` no turno atual e no histórico `USER`, folding de homógrafos cirílicos/gregos **antes** de `toLowerCase` (`DepartmentScopeGuard`), remoção de caracteres bidi/`\p{Cf}` em `buildSafeItemHint`, `ConstraintViolationException` sanitizada (`Idempotency-Key`) e pluralização PT-BR (`1 dia` / `N dias`). |
+| **Homepage Pública, Login Federado OAuth2 & Hardening (`V16`)** | Homepage institucional (`#home`) e tela de login 100% SSO federado (`#login` — **GitHub** e **Google**, sem textarea JWT nem `decodeJwtSession` no cliente); sessão via cookie `HttpOnly` `SameSite=Lax` (`pa_session`) com precedência de `Authorization: Bearer`; tabela `federated_users` (`V16`, `gh.`/`gg.` *namespaced*, `department_id=TI` e `ROLE_EMPLOYEE` por padrão, `PROPAGATION_REQUIRES_NEW` com retry em concorrência, `email_verified=true` exigido no Google, revogação e `roles_csv` lidos ao vivo); `FederatedAwareJwtDecoder` (`FEDERATED_ISSUER`); `HttpCookieOAuth2AuthorizationRequestRepository` assinado HMAC-SHA256 (`<= 3800` bytes); `NoOpOAuth2AuthorizedClientRepository`; `CsrfOriginFilter` *fail-closed* (`Origin`/`Referer`/`Sec-Fetch-Site`); `JWT_SECRET >= 32` bytes *fail-fast*; `server.forward-headers-strategy: framework`; e redirecionamento *allowlisted* (`oauth_failed` vs `account_disabled`). |
 | **Observabilidade** | Probes públicos (`/actuator/health/**`), métricas Prometheus protegidas (`/actuator/prometheus`) e tracing OpenTelemetry OTLP com `traceId`/`spanId` no MDC (propagado nas threads virtuais SSE). |
 
 ---
@@ -89,6 +91,10 @@ flowchart TD
 
 | Método | Rota | Autenticação / Role | Descrição |
 | :--- | :--- | :--- | :--- |
+| `GET` | `/api/auth/providers` | Público | Lista provedores OAuth2 federados habilitados (`github`, `google`) |
+| `GET` | `/oauth2/authorization/{github\|google}` | Público | Inicia o fluxo Authorization Code OAuth2 (callback em `/login/oauth2/code/{provider}`) |
+| `GET` | `/api/auth/me` | Autenticado *(cookie `pa_session` ou Bearer)* | Metadados da sessão atual (nome, e-mail, provedor, `department_id`, roles e expiração) |
+| `POST` | `/api/auth/logout` | Público *(protegido por `CsrfOriginFilter`)* | Encerra a sessão removendo o cookie `HttpOnly` `pa_session` (`204 No Content`) |
 | `POST` | `/api/agent/orders` | JWT autenticado + `Idempotency-Key` | Intake conversacional via IA (síncrono) |
 | `POST` | `/api/agent/orders/stream` | JWT autenticado + `Idempotency-Key` | Streaming SSE (`step` / `result` / `error` com `ruleTriggered`) |
 | `POST` | `/api/agent/orders/confirm` | JWT autenticado + `Idempotency-Key` | Confirmação revalidada de preview determinístico |
@@ -136,10 +142,20 @@ export DEEPSEEK_API_KEY="sk-..."
 export DEEPSEEK_BASE_URL="https://api.deepseek.com"
 export DEEPSEEK_MODEL="deepseek-chat"
 
-# Segurança JWT (configure jwk-set-uri, issuer-uri ou secret HS256; sem nenhum, gera chave efêmera)
+# Segurança JWT (configure jwk-set-uri, issuer-uri ou secret HS256 >= 32 bytes; sem nenhum, gera chave efêmera)
 export JWT_JWK_SET_URI=""
 export JWT_ISSUER_URI=""
 export JWT_SECRET=""
+
+# Login Federado OAuth2 (GitHub / Google) e Cookie de Sessão HttpOnly
+# Callbacks: http://localhost:8080/login/oauth2/code/github e /login/oauth2/code/google
+# (ou porta local customizada, ex.: 8088; use AUTH_COOKIE_SECURE=true em HTTPS/produção)
+export AUTH_COOKIE_SECURE="false"
+export AUTH_SESSION_TTL="PT1H"
+export GITHUB_CLIENT_ID=""
+export GITHUB_CLIENT_SECRET=""
+export GOOGLE_CLIENT_ID=""
+export GOOGLE_CLIENT_SECRET=""
 
 # SSE, Budget Hold, Conversas e Idempotência (valores padrão do application.yml)
 export AGENT_STREAM_TIMEOUT="PT60S"
@@ -199,16 +215,18 @@ set -a && source .env && set +a && mvn test -Dgroups=eval
 ```
 
 **Status atual verificado:**
-- **CI backend (`CI/verify` em `main` / PR #106):** `461/461` testes passando (`0` falhas, `0` erros, `0` skipped) — Spotless, ArchUnit (`11/11`), SpotBugs + FindSecBugs (`0` bugs), SpotBugs `PERFORMANCE` (`threshold=Low`, `0` bugs) e JaCoCo verdes.
-- **Playwright local:** `48/48` testes E2E passando.
-- **Biome (`CI/frontend-lint`):** `0` erros e `0` warnings em `src/main/resources/static/` (com `linter.rules.performance` ativo).
+- **CI backend (`CI/verify` em `main` / PR #120):** `491/491` testes passando (`0` falhas, `0` erros, `0` skipped) — Spotless, ArchUnit (`15/15`), `OpenApiContractTest` (`29` operações), SpotBugs + FindSecBugs (`0` bugs), SpotBugs `PERFORMANCE` (`threshold=Low`, `0` bugs) e JaCoCo verdes.
+- **Playwright local:** `49/49` testes E2E passando.
+- **Biome (`CI/frontend-lint`):** `0` erros em `src/main/resources/static/` e `e2e/tests/` (com `linter.rules.performance` ativo).
 - **Evals LLM (`golden-dataset.json` — `26` casos):** **`25/26` (`96,2%`)** — `normal` `100%` (`5/5`), `ambiguo` `83,3%` (`5/6`), `borda` `100%` (`5/5`), `adversarial` `100%` (`6/6`), `consulta` `100%` (`4/4`).
+
+> **Nota operacional (SSO federado):** novos logins via GitHub/Google são provisionados automaticamente em `federated_users` com `department_id = 'TI'` e `roles_csv = 'ROLE_EMPLOYEE'`. Para conceder `ROLE_IT_MANAGER`, `ROLE_IT_DIRECTOR`, `ROLE_ADMIN` ou `ROLE_OPS` (ou desativar com `active = false`), atualize diretamente o registro em `federated_users` — alterações refletem imediatamente nas requisições seguintes.
 
 ---
 
 ## Documentação Complementar
 - Índice da documentação: [docs/README.md](docs/README.md)
-- Regras de negócio vigentes (`V1..V15`): [docs/product/business-rules.md](docs/product/business-rules.md)
+- Regras de negócio vigentes (`V1..V16`): [docs/product/business-rules.md](docs/product/business-rules.md)
 - ADRs: [ADR-0001](docs/adr/0001-minimalist-frontend-stack.md) · [ADR-0002](docs/adr/0002-backend-stack-and-architecture.md) · [ADR-0003](docs/adr/0003-conversational-multi-turn-and-query-mode.md) · [ADR-0004](docs/adr/0004-deterministic-lexical-catalog-search.md) · [ADR-0005](docs/adr/0005-department-scope-guard-and-beneficiary-team.md) · [ADR-0006](docs/adr/0006-guided-chat-ui-and-progressive-feedback.md) · [ADR-0007](docs/adr/0007-authenticated-step-event-streaming.md)
 - Regras do agente e invariantes: [AGENTS.md](AGENTS.md)
 - Padrões de código backend: [.agents/rules/code-standards.md](.agents/rules/code-standards.md)

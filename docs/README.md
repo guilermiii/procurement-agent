@@ -10,7 +10,7 @@ Mapa central da documentação de produto, arquitetura e especificações técni
 docs/
 ├── README.md        # Este índice
 ├── adr/             # Architecture Decision Records (decisões e trade-offs duráveis)
-├── architecture/    # Modelo de dados, ERD (V1..V15) e ordem de locks
+├── architecture/    # Modelo de dados, ERD (V1..V16) e ordem de locks
 ├── prd/             # Product Requirements Documents (problema, KPIs, MoSCoW, jornadas)
 ├── specs/           # Specs técnicas locais (local-only, ignoradas no .gitignore)
 └── product/         # Regras de negócio, catálogo vivo gerado, matrizes, tools, fluxos e glossário
@@ -37,7 +37,7 @@ docs/
 
 | Documento | Descrição |
 | :--- | :--- |
-| [data-model.md](architecture/data-model.md) | ERD completo, constraints, índices e ordem canônica de locks do schema `V1..V15` (PostgreSQL 17 + `pgvector`). |
+| [data-model.md](architecture/data-model.md) | ERD completo, constraints, índices e ordem canônica de locks do schema `V1..V16` (PostgreSQL 17 + `pgvector`). |
 
 ---
 

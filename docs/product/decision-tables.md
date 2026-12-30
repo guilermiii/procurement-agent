@@ -1,6 +1,6 @@
 # Tabelas de Decisão — Procurement Agent
 
-Matrizes determinísticas *as-built* extraídas diretamente de `PolicyService`, `OrderService`, `DepartmentScopeGuard` e `AgentIntentClassifier` (schema `V1..V15`). Complementam [business-rules.md](business-rules.md) e o catálogo gerado [rule-catalog.md](rule-catalog.md).
+Matrizes determinísticas *as-built* extraídas diretamente de `PolicyService`, `OrderService`, `DepartmentScopeGuard` e `AgentIntentClassifier` (schema `V1..V16`). Complementam [business-rules.md](business-rules.md) e o catálogo gerado [rule-catalog.md](rule-catalog.md).
 
 ---
 

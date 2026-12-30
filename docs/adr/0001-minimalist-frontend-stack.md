@@ -57,24 +57,27 @@ src/main/resources/static/
     └── views.js     # Renderização de Pedidos, Aprovações, Orçamento/Estoque e Auditoria
 ```
 
-> **Nota de evolução (*as-built*, pós-redesign Obsidian `#0F172A` — PR #103/#104):** a stack permanece 100% vanilla e sem build Node, mas o monólito `views.js` (4.533 linhas) e `styles.css` (1.881 linhas) foram substituídos por CSS/ES Modules coesos e `SecurityConfig` passou a liberar `"/styles/**"` (`GET`/`HEAD`):
+> **Nota de evolução (*as-built*, pós-redesign Obsidian `#0F172A` e login federado OAuth2 — PR #103/#104 e PR #117–#120):** a stack permanece 100% vanilla e sem build Node, mas o monólito `views.js` (4.533 linhas) e `styles.css` (1.881 linhas) foram substituídos por CSS/ES Modules coesos (`"/styles/**"` liberado via `GET`/`HEAD` em `SecurityConfig`). A interface passou a oferecer homepage pública (`#home`) e login 100% SSO federado (`#login` GitHub/Google), sem textarea nem decodificação local de JWT (`decodeJwtSession` removido): a sessão é mantida via cookie `HttpOnly` `pa_session` e carregada em memória via `GET /api/auth/me` (`credentials: "same-origin"`):
 > ```text
 > src/main/resources/static/
-> ├── index.html                    # App Shell (sidebar 236px + mobile drawer + session dialog RN-08)
+> ├── index.html                    # App Shell (sidebar 236px + mobile drawer + views públicas)
 > ├── styles/
 > │   ├── tokens.css                # Neutros + paleta Obsidian (#0F172A)
 > │   ├── layout.css                # Shell, sidebar, responsivo e utilitários
 > │   ├── components.css            # Botões, pills, tabelas, KPIs, modais e drawers
-> │   └── views.css                 # Split-view Assistente, Inbox Aprovações, Suppliers e Audit
+> │   ├── views.css                 # Split-view Assistente, Inbox Aprovações, Suppliers e Audit
+> │   └── public.css                # Homepage pública (#home) e Login SSO (#login)
 > └── js/
->     ├── api.js                    # Wrapper fetch, SSE, AbortSignal, storage e Idempotency-Key
->     ├── domain.js                 # Dicionário PT-BR, decodeJwtSession e segmentos orçamentários
->     ├── app.js                    # Router hash, shell mobile, banner global e session dialog
+>     ├── api.js                    # Wrapper fetch (credentials: same-origin), SSE, AbortSignal, /api/auth/me e Idempotency-Key
+>     ├── domain.js                 # Dicionário PT-BR e segmentos orçamentários
+>     ├── app.js                    # Router hash (#home, #login + 6 views), shell mobile e banner global
 >     ├── ui/
 >     │   ├── dom.js                # Helpers anti-XSS (el/textContent), formatadores e statusBadge
 >     │   ├── feedback.js           # Banner persistente com ruleTriggered
 >     │   └── manual-order-modal.js # Modal compartilhado (#manual-order-dialog) entre #assistant e #orders
 >     └── views/
+>         ├── home.js               # #home (homepage pública institucional + CTA para #login)
+>         ├── login.js              # #login (SSO federado GitHub/Google via /api/auth/providers)
 >         ├── assistant.js          # #assistant (split-view 3 colunas 100dvh, SSE, prévia, empty state)
 >         ├── orders.js             # #orders (tabela 6 colunas, filtros e #order-drawer)
 >         ├── approvals.js          # #approvals (inbox master-detail, sticky bar, atalhos J/K/A/R)
