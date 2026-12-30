@@ -17,6 +17,7 @@ Orquestra QA exaustivo do chat do **Procurement Agent** (conversas contínuas de
 - **Playwright local-only e Pitest sob demanda:** execute `cd e2e && npx playwright test` apenas localmente ao alterar UI (`src/main/resources/static/`), e `mvn test-compile pitest:mutationCoverage -Pmutation-testing` apenas quando solicitado ou ao endurecer regras financeiras.
 - **Segredos protegidos:** nunca imprima, grave em JSON ou ecoe `JWT_SECRET`, `DEEPSEEK_API_KEY`, `CATALOG_EMBEDDINGS_API_KEY` ou JWTs completos. Use `scripts/run_qa_session.py` para mintar tokens efêmeros em memória.
 - **Fronteira de ambiente:** no host local, o app responde em `http://localhost:8088/` (`procurement-agent`) e o banco em `5432` (`procurement-postgres`). A porta `8080` pertence ao proxy do Plane — nunca confunda as duas.
+- **Entrada da UI (pós Homepage/Login):** `/` sem sessão exibe a **Homepage pública** (`#home`, sem sidebar); a autenticação JWT ocorre em **`/#login`** (com `?next=<view>`, validação inline e prévia de claims) ou via `#session-chip` ao abrir um deep link direto (`/#assistant`, `/#orders`, etc.). `/` com JWT válido abre diretamente `/#assistant`.
 - **Escopo excluído:** não altere Cloud CD (`PROCU-16`) nem edite migrations Flyway já existentes (`V1..V15`).
 - **Modo somente relatório:** se o usuário pedir explicitamente *"apenas testar"* ou *"sem alterar código"*, execute os Passos 1–3 e entregue o relatório sem abrir branch, subagente engenheiro ou PR.
 
@@ -126,11 +127,11 @@ Resultado: tabela com veredito por variante (`PASS`/`WARN`/`BUG`), `conversation
 
 ### Erro: `401 Unauthorized` no navegador ou probe inicial
 Causa: JWT expirado após o container reiniciar ou passar mais de 1h (`exp`).
-Solução: em scripts, `run_qa_session.py` gera novo JWT com `iat/exp` atual usando `JWT_SECRET` em UTF-8 (mesmo padrão de `SecurityConfig`); no Chromium, faça novo login na UI após reload.
+Solução: em scripts, `run_qa_session.py` gera novo JWT com `iat/exp` atual usando `JWT_SECRET` em UTF-8 (mesmo padrão de `SecurityConfig`); no Chromium, navegue para `/#login` (ou use `#session-chip` em `/#assistant`) e faça novo login na UI após reload.
 
 ### Erro: `409 STALE_CONFIRMATION_PREVIEW` inesperado em `U-T10`
 Causa: payload de `/api/agent/orders/confirm` omitiu campos obrigatórios para `matchesPreview` (como `maxDeliveryDays` ou `beneficiaryTeam`), ou realmente existe prévia mais recente na conversa.
-Solução: compare o payload enviado com `views.js` (`conversationId`, `itemName`, `quantity`, `supplierId`, `maxDeliveryDays`, `expectedUnitPrice`, `expectedTotalAmount`, `beneficiaryTeam`, `justification`, `expectedExpenseType`, `expectedApproverRole`, `expectedPredictedStatus`, `expectedDeliveryDays`).
+Solução: compare o payload enviado com `src/main/resources/static/js/views/assistant.js` (`conversationId`, `itemName`, `quantity`, `supplierId`, `maxDeliveryDays`, `expectedUnitPrice`, `expectedTotalAmount`, `beneficiaryTeam`, `justification`, `expectedExpenseType`, `expectedApproverRole`, `expectedPredictedStatus`, `expectedDeliveryDays`).
 
 ### Erro: `INSUFFICIENT_BUDGET` em pedidos de `CAPEX`
 Causa: testes anteriores consumiram/reservaram o bucket `TI/CAPEX` (ex.: vários notebooks).

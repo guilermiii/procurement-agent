@@ -18,7 +18,7 @@ body.is-public-route .public-root {
 
 .public-banner-wrap {
   position: fixed;
-  top: 1rem;
+  top: 4.75rem;
   right: 1rem;
   z-index: 60;
   width: min(440px, calc(100vw - 2rem));
@@ -41,6 +41,7 @@ body.is-public-route .public-root {
   top: 0;
   z-index: 40;
   background: rgba(250, 250, 250, 0.88);
+  -webkit-backdrop-filter: blur(10px);
   backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--border);
 }
@@ -96,6 +97,9 @@ body.is-public-route .public-root {
 .home-session-pill {
   display: inline-flex;
   align-items: center;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 0.28rem 0.65rem;
   border-radius: 999px;
   background: var(--ok-bg);
@@ -319,6 +323,10 @@ body.is-public-route .public-root {
   border-color: var(--accent-border);
 }
 
+.home-preview-bubble--user .home-preview-bubble-label {
+  color: var(--text-secondary);
+}
+
 .home-preview-bubble--steps {
   background: var(--surface);
   display: flex;
@@ -418,7 +426,7 @@ body.is-public-route .public-root {
 .home-preview-rule {
   margin-top: auto;
   font-size: 0.68rem;
-  color: var(--muted);
+  color: var(--text-secondary);
   padding: 0.32rem 0.5rem;
   border-radius: var(--radius-sm);
   background: var(--surface-subtle);
@@ -1070,7 +1078,7 @@ body.is-public-route .public-root {
   font-size: 0.78rem;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  color: var(--muted);
+  color: var(--text-secondary);
 }
 
 .login-claims-chips {
@@ -1188,6 +1196,13 @@ body.is-public-route .public-root {
 }
 
 @media (max-width: 680px) {
+  .public-banner-wrap {
+    top: 4.5rem;
+    left: 0.75rem;
+    right: 0.75rem;
+    width: auto;
+  }
+
   .home-container {
     width: calc(100% - 1.5rem);
   }

@@ -59,6 +59,17 @@ function createBrandMark() {
   return el("span", { class: "brand-mark", "aria-hidden": "true" }, [svg]);
 }
 
+function formatExpirationClaim(expSeconds) {
+  if (expSeconds === null) {
+    return "Sem claim exp";
+  }
+  const expDate = new Date(expSeconds * 1000);
+  if (Number.isNaN(expDate.getTime())) {
+    return "Data inválida";
+  }
+  return formatDateTime(expDate.toISOString());
+}
+
 function buildPreviewContent(tokenValue) {
   const clean = String(tokenValue || "").trim();
   if (!clean) {
@@ -82,7 +93,7 @@ function buildPreviewContent(tokenValue) {
     ["Usuário (sub)", session.sub],
     ["Papel principal", session.role !== "-" ? `${roleDesc} (${session.role})` : "Autenticado padrão"],
     ["Departamento", session.departmentId],
-    ["Expiração", session.exp !== null ? formatDateTime(new Date(session.exp * 1000).toISOString()) : "Sem claim exp"],
+    ["Expiração", formatExpirationClaim(session.exp)],
   ];
   if (session.isExpired) {
     return {
@@ -229,11 +240,12 @@ export function renderLoginView(container, notify, _openSessionDialog, options =
           return;
         }
         const prevSub = decodeJwtSession(getToken())?.sub;
-        if (prevSub && prevSub !== session.sub) {
+        const subjectChanged = Boolean(prevSub && prevSub !== session.sub);
+        if (subjectChanged) {
           clearConversationStorageForSubject(prevSub);
         }
         setToken(raw);
-        onSessionChange();
+        onSessionChange({ subjectChanged });
         notify(`Sessão iniciada como ${session.sub}.`, "ok");
         navigate(nextRoute);
       },
@@ -290,9 +302,10 @@ export function renderLoginView(container, notify, _openSessionDialog, options =
             onclick: () => {
               clearConversationStorageForSubject(currentSession.sub);
               setToken("");
-              onSessionChange();
+              onSessionChange({ subjectChanged: true });
               notify("Sessão encerrada.", "ok");
               renderLoginView(container, notify, _openSessionDialog, options);
+              document.getElementById("login-token-input")?.focus();
             },
           }),
         ]),
