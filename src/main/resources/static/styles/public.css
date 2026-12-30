@@ -1170,6 +1170,67 @@ body.is-public-route .public-root {
   flex-wrap: wrap;
 }
 
+/* Federated SSO Buttons */
+.sso-providers {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  margin: 0.25rem 0 0.75rem;
+}
+
+.sso-btn {
+  width: 100%;
+  min-height: 46px;
+  padding: 0.65rem 1rem;
+  border-radius: var(--radius-md);
+  font-size: 0.92rem;
+  font-weight: 600;
+  text-decoration: none;
+  justify-content: center;
+  gap: 0.65rem;
+  box-shadow: var(--shadow-xs);
+}
+
+.sso-btn--github {
+  background: var(--accent);
+  color: var(--accent-fg);
+  border-color: var(--accent);
+}
+
+.sso-btn--github:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.sso-btn--google {
+  background: var(--surface);
+  color: var(--text);
+  border-color: var(--border);
+}
+
+.sso-btn--google:hover {
+  background: var(--surface-hover);
+  border-color: var(--accent-border);
+}
+
+.sso-btn--disabled {
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  border-color: var(--border);
+  opacity: 0.78;
+  cursor: not-allowed;
+}
+
+.sso-btn-label {
+  display: inline-flex;
+  align-items: center;
+}
+
+.sso-btn-status {
+  margin-left: auto;
+  font-size: 0.7rem;
+}
+
 /* Responsive Breakpoints */
 @media (max-width: 960px) {
   .home-preview-grid {

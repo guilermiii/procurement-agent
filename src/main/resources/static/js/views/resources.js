@@ -1,5 +1,5 @@
-import { api, getToken } from "../api.js";
-import { computeBudgetSegments, decodeJwtSession, describeExpenseType, describeInventoryType } from "../domain.js";
+import { api, getCurrentSession } from "../api.js";
+import { computeBudgetSegments, describeExpenseType, describeInventoryType } from "../domain.js";
 import { buildTable, el, emptyRow, errorOrAuthBlock, formatMoney, skeletonLoader } from "../ui/dom.js";
 
 const ORDERS_DEFAULT_LIMIT = 100;
@@ -204,7 +204,7 @@ export async function renderResourcesView(root, _notify, onOpenSession, options 
 
   async function loadAll() {
     const seq = ++resourcesSeq;
-    const session = decodeJwtSession(getToken());
+    const session = getCurrentSession();
     const department = session?.validFormat && session.departmentId !== "-" ? session.departmentId : undefined;
 
     kpiHost.replaceChildren(

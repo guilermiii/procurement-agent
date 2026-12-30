@@ -1,5 +1,12 @@
-import { clearConversationStorageForSubject, getToken, setToken } from "./api.js";
-import { decodeJwtSession, describeApproverRole } from "./domain.js";
+import {
+  api,
+  clearConversationStorageForSubject,
+  clearSession,
+  getCurrentSession,
+  hasActiveSession,
+  refreshSession,
+} from "./api.js";
+import { describeApproverRole } from "./domain.js";
 import { el } from "./ui/dom.js";
 import { createBannerController } from "./ui/feedback.js";
 import { createManualOrderModal } from "./ui/manual-order-modal.js";
@@ -14,6 +21,7 @@ import { cleanupSuppliersListeners, renderSuppliersView } from "./views/supplier
 
 const DT_FORMATTER = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "medium" });
 const LEADING_HASH_RE = /^#/;
+const WHITESPACE_RE = /\s+/;
 const PUBLIC_VIEWS = new Set(["home", "login"]);
 const HOME_SECTION_ANCHORS = new Set(["como-funciona", "recursos", "governanca"]);
 const VIEW_TITLES = {
@@ -42,12 +50,10 @@ const sessionAvatarText = document.getElementById("session-avatar-text");
 const sessionChipLabel = document.getElementById("session-chip-label");
 const sessionChipSub = document.getElementById("session-chip-sub");
 const sessionDialog = document.getElementById("session-dialog");
-const sessionForm = document.getElementById("session-form");
-const sessionAdvancedDetails = document.getElementById("session-advanced-details");
-const sessionTokenInput = document.getElementById("session-token-input");
-const sessionClearBtn = document.getElementById("session-clear-btn");
 const sessionCloseBtn = document.getElementById("session-close-btn");
 const sessionHomeLink = document.getElementById("session-home-link");
+const sessionLoginLink = document.getElementById("session-login-link");
+const sessionLogoutBtn = document.getElementById("session-logout-btn");
 const sessionPreview = document.getElementById("session-preview");
 const approvalsBadge = document.getElementById("approvals-badge");
 const navButtons = Array.from(document.querySelectorAll(".nav-btn"));
@@ -79,79 +85,76 @@ function setMobileSidebarOpen(open) {
   }
 }
 
-function avatarInitials(subject) {
-  const clean = String(subject || "").trim();
+function avatarInitials(displayName, subject) {
+  const clean = String(displayName || subject || "").trim();
   if (!clean || clean === "-") return "?";
+  const parts = clean.split(WHITESPACE_RE).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  }
   return clean.slice(0, 2).toUpperCase();
 }
 
-function syncAdvancedDetails(session) {
-  if (!sessionAdvancedDetails) return;
-  const needsTokenEntry = !session?.validFormat || session.isExpired;
-  sessionAdvancedDetails.open = needsTokenEntry;
+function formatProviderLabel(provider) {
+  const code = String(provider || "").toUpperCase();
+  if (code === "GITHUB") return "GitHub";
+  if (code === "GOOGLE") return "Google";
+  return code || "Federado";
 }
 
 function updateSessionUi() {
-  const token = getToken();
-  const session = decodeJwtSession(token);
+  const session = getCurrentSession();
   sessionChip.classList.remove("session-chip--empty", "session-chip--active", "session-chip--expired");
 
-  if (!session) {
+  if (!session || session.isExpired) {
     sessionChip.classList.add("session-chip--empty");
     if (sessionAvatarText) sessionAvatarText.textContent = "?";
-    sessionChipLabel.textContent = "Conectar sessão";
-    if (sessionChipSub) sessionChipSub.textContent = "Token JWT ausente";
+    sessionChipLabel.textContent = "Entrar";
+    if (sessionChipSub) sessionChipSub.textContent = "GitHub ou Google";
     sessionPreview.classList.add("hidden");
     sessionPreview.replaceChildren();
-    syncAdvancedDetails(null);
+    sessionLoginLink?.classList.remove("hidden");
+    sessionLogoutBtn?.classList.add("hidden");
     return;
   }
 
-  const roleLabel = session.role && session.role !== "-" ? describeApproverRole(session.role).label : "Sessão";
+  const roleLabel = session.role && session.role !== "-" ? describeApproverRole(session.role).label : "Autenticado";
   const subParts = [roleLabel];
   if (session.departmentId && session.departmentId !== "-") {
     subParts.push(session.departmentId);
   }
+  subParts.push(formatProviderLabel(session.provider));
 
-  if (!session.validFormat) {
-    sessionChip.classList.add("session-chip--expired");
-    if (sessionAvatarText) sessionAvatarText.textContent = "!";
-    sessionChipLabel.textContent = "Token inválido";
-    if (sessionChipSub) sessionChipSub.textContent = "Revise o JWT";
-  } else if (session.isExpired) {
-    sessionChip.classList.add("session-chip--expired");
-    if (sessionAvatarText) sessionAvatarText.textContent = avatarInitials(session.sub);
-    sessionChipLabel.textContent = session.sub;
-    subParts.push("Expirada");
-    if (sessionChipSub) sessionChipSub.textContent = subParts.join(" · ");
-  } else {
-    sessionChip.classList.add("session-chip--active");
-    if (sessionAvatarText) sessionAvatarText.textContent = avatarInitials(session.sub);
-    sessionChipLabel.textContent = session.sub;
-    subParts.push("Ativa");
-    if (sessionChipSub) sessionChipSub.textContent = subParts.join(" · ");
-  }
+  sessionChip.classList.add("session-chip--active");
+  if (sessionAvatarText) sessionAvatarText.textContent = avatarInitials(session.displayName, session.sub);
+  sessionChipLabel.textContent = session.displayName || session.sub;
+  if (sessionChipSub) sessionChipSub.textContent = subParts.join(" · ");
+
+  sessionLoginLink?.classList.add("hidden");
+  sessionLogoutBtn?.classList.remove("hidden");
 
   sessionPreview.classList.remove("hidden");
   sessionPreview.replaceChildren();
   const items = [
+    ["Nome", session.displayName || session.sub],
     ["Usuário", session.sub],
-    ["Papel", session.role !== "-" ? `${roleLabel} (${session.role})` : "-"],
+    ["Provedor", formatProviderLabel(session.provider)],
+    ["Papel", session.role !== "-" ? `${roleLabel} (${session.role})` : "Autenticado"],
     ["Depto", session.departmentId],
-    ["Status", session.isExpired ? "Expirado" : session.validFormat ? "Ativo" : "Formato inválido"],
   ];
-  if (session.validFormat && session.exp !== null) {
+  if (session.email) {
+    items.push(["E-mail", session.email]);
+  }
+  if (session.exp !== null) {
     const expDate = new Date(session.exp * 1000);
     items.push(["Expira em", Number.isNaN(expDate.getTime()) ? "Data inválida" : DT_FORMATTER.format(expDate)]);
   }
   for (const [k, v] of items) {
     sessionPreview.append(el("span", {}, [el("strong", { text: `${k}: ` }), document.createTextNode(String(v))]));
   }
-  syncAdvancedDetails(session);
 }
 
 function openSessionDialog() {
-  sessionTokenInput.value = getToken();
   updateSessionUi();
   if (typeof sessionDialog.showModal === "function") {
     if (!sessionDialog.open) sessionDialog.showModal();
@@ -168,9 +171,20 @@ function closeSessionDialog() {
   }
 }
 
-function hasActiveSession() {
-  const session = decodeJwtSession(getToken());
-  return Boolean(session?.validFormat && !session.isExpired);
+async function performLogout() {
+  const prevSub = getCurrentSession()?.sub;
+  try {
+    await api.logout();
+  } catch {
+    // Always clear local state even if network fails.
+  }
+  clearSession();
+  clearConversationStorageForSubject(prevSub);
+  updateApprovalsBadge(0);
+  updateSessionUi();
+  closeSessionDialog();
+  notify("Sessão encerrada.", "ok");
+  navigate("home");
 }
 
 const currentHashView = () => {
@@ -211,12 +225,8 @@ const VIEWS = {
     renderLoginView(publicRoot, notify, openSessionDialog, {
       navigate: (route) => navigate(route),
       nextRoute: ctx.query.get("next") || "",
-      onSessionChange: ({ subjectChanged = false } = {}) => {
-        updateSessionUi();
-        if (!hasActiveSession() || subjectChanged) {
-          updateApprovalsBadge(0);
-        }
-      },
+      errorCode: ctx.query.get("error") || "",
+      onLogout: performLogout,
     }),
   assistant: (ctx) =>
     renderAssistantView(root, notify, openSessionDialog, {
@@ -345,35 +355,19 @@ if (sessionHomeLink) {
     navigate("home");
   });
 }
+if (sessionLoginLink) {
+  sessionLoginLink.addEventListener("click", (e) => {
+    e.preventDefault();
+    closeSessionDialog();
+    navigate("login");
+  });
+}
+if (sessionLogoutBtn) {
+  sessionLogoutBtn.addEventListener("click", performLogout);
+}
 
-sessionForm.addEventListener("submit", (e) => {
-  e.preventDefault();
-  const prevSub = decodeJwtSession(getToken())?.sub;
-  const value = sessionTokenInput.value.trim();
-  const nextSub = decodeJwtSession(value)?.sub;
-  const subjectChanged = Boolean(prevSub && prevSub !== nextSub);
-  setToken(value);
-  if (!value || subjectChanged) {
-    clearConversationStorageForSubject(prevSub);
-    updateApprovalsBadge(0);
-  }
+(async () => {
+  await refreshSession();
   updateSessionUi();
-  closeSessionDialog();
-  notify(value ? "Sessão JWT salva." : "Sessão JWT removida.", "ok");
-  navigate(location.hash || currentHashView(), false);
-});
-
-sessionClearBtn.addEventListener("click", () => {
-  const prevSub = decodeJwtSession(getToken())?.sub;
-  sessionTokenInput.value = "";
-  setToken("");
-  clearConversationStorageForSubject(prevSub);
-  updateApprovalsBadge(0);
-  updateSessionUi();
-  closeSessionDialog();
-  notify("Sessão JWT removida.", "ok");
   navigate(currentHashView(), false);
-});
-
-updateSessionUi();
-navigate(currentHashView(), false);
+})();

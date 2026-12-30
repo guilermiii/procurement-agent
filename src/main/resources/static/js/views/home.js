@@ -1,5 +1,5 @@
-import { getToken } from "../api.js";
-import { decodeJwtSession, describeApproverRole } from "../domain.js";
+import { getCurrentSession, hasActiveSession } from "../api.js";
+import { describeApproverRole } from "../domain.js";
 import { el } from "../ui/dom.js";
 
 const TRUST_METRICS = [
@@ -250,8 +250,8 @@ export function renderHomeView(container, _notify, _openSessionDialog, options =
     ((view) => {
       location.hash = view;
     });
-  const session = decodeJwtSession(getToken());
-  const isAuthenticated = Boolean(session?.validFormat && !session.isExpired);
+  const session = getCurrentSession();
+  const isAuthenticated = hasActiveSession();
   const roleLabel =
     isAuthenticated && session.role && session.role !== "-" ? describeApproverRole(session.role).label : "";
   const primaryRoute = isAuthenticated ? "assistant" : "login";

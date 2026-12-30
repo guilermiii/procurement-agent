@@ -27,21 +27,78 @@ const SINGULAR_ROLE_JWT = makeJwt({
   exp: Math.floor(Date.now() / 1000) + 3600,
 });
 
-async function connectSession(page, token) {
-  await page.click("#session-chip");
-  const tokenInput = page.locator("#session-token-input");
-  if (!(await tokenInput.isVisible())) {
-    await page.click("#session-advanced-details > summary");
+function jwtToSessionPayload(token) {
+  const parts = String(token || "").split(".");
+  if (parts.length !== 3) {
+    return null;
   }
-  await tokenInput.fill(token);
-  await page.click("#session-save-btn");
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf-8"));
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      return null;
+    }
+    const exp = typeof payload.exp === "number" ? payload.exp : null;
+    if (exp !== null && exp * 1000 <= Date.now()) {
+      return null;
+    }
+    const rawRoles = Array.isArray(payload.roles)
+      ? payload.roles
+      : typeof payload.scope === "string"
+        ? payload.scope.split(/[\s,]+/)
+        : [];
+    const roles = rawRoles
+      .map((r) =>
+        String(r)
+          .trim()
+          .toUpperCase()
+          .replace(/^ROLE_/, ""),
+      )
+      .filter(Boolean);
+    const primaryRole = roles.includes("IT_DIRECTOR")
+      ? "IT_DIRECTOR"
+      : roles.includes("IT_MANAGER")
+        ? "IT_MANAGER"
+        : roles[0] || "-";
+    return {
+      authenticated: true,
+      sub: payload.sub || "-",
+      displayName: payload.name || payload.sub || "-",
+      email: payload.email || "",
+      provider: payload.provider || "GITHUB",
+      departmentId: payload.department_id || "-",
+      roles,
+      primaryRole,
+      expiresAt: exp !== null ? new Date(exp * 1000).toISOString() : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function connectSession(page, token) {
+  const session = jwtToSessionPayload(token);
+  await page.route("**/api/auth/me", (route) => {
+    if (!session) {
+      return route.fulfill({
+        status: 401,
+        contentType: "application/problem+json",
+        body: JSON.stringify({ status: 401, detail: "Sessão expirada" }),
+      });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(session),
+    });
+  });
+  await page.route("**/api/auth/logout", (route) => route.fulfill({ status: 204 }));
+  await page.reload();
 }
 
 const PUBLIC_ROUTE_CLASS_RE = /is-public-route/;
 const LOGIN_HASH_RE = /#login$/;
 const LOGIN_ORDERS_HASH_RE = /#login\?next=orders$/;
 const ASSISTANT_HASH_RE = /#assistant$/;
-const ORDERS_HASH_RE = /#orders$/;
 const HOME_HASH_RE = /#home$/;
 
 const MARIA_USER_JWT = makeJwt({
@@ -51,71 +108,45 @@ const MARIA_USER_JWT = makeJwt({
   exp: Math.floor(Date.now() / 1000) + 3600,
 });
 
-const EXTREME_EXP_JWT = makeJwt({
-  sub: "joao",
-  roles: ["ROLE_IT_MANAGER"],
-  department_id: "TI",
-  exp: 9999999999999,
-});
-
 test.describe("Procurement Agent Minimalist Frontend E2E", () => {
-  test("1. JWT session chip: displays claims, expiry state, saves and clears token", async ({ page }) => {
+  test("1. Federated session chip: displays server session metadata, hides JWT inputs, and logs out via POST /api/auth/logout", async ({
+    page,
+  }) => {
+    let logoutCalls = 0;
     await page.route("**/api/**", (route) =>
       route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
     );
+    await page.route("**/api/auth/me", (route) =>
+      route.fulfill({
+        status: 401,
+        contentType: "application/problem+json",
+        body: JSON.stringify({ status: 401, detail: "Não autenticado" }),
+      }),
+    );
 
     await page.goto("/#assistant");
-    await expect(page.locator("#session-chip")).toContainText("Conectar sessão");
+    await expect(page.locator("#session-chip")).toContainText("Entrar");
+    await expect(page.locator("#session-token-input")).toHaveCount(0);
 
     await connectSession(page, SAMPLE_JWT);
-    const stored = await page.evaluate(() => sessionStorage.getItem("procurement_jwt"));
-    expect(stored).toBe(SAMPLE_JWT);
+    await page.route("**/api/auth/logout", (route) => {
+      logoutCalls += 1;
+      return route.fulfill({ status: 204 });
+    });
     await expect(page.locator("#session-chip")).toContainText("joao");
     await expect(page.locator("#session-chip")).toContainText("Gestor de TI");
     await expect(page.locator("#session-chip")).toContainText("TI");
-    await expect(page.locator("#session-chip")).toContainText("Ativa");
+    await expect(page.locator("#session-chip")).toContainText("GitHub");
 
     await page.click("#session-chip");
     await expect(page.locator("#session-preview")).toContainText("Expira em:");
-    await expect(page.locator("#session-advanced-details")).not.toHaveAttribute("open", "");
-    await expect(page.locator("#session-token-input")).toBeHidden();
-    await page.click("#session-advanced-details > summary");
-    await expect(page.locator("#session-token-input")).toBeVisible();
-    await page.click("#session-close-btn");
+    await expect(page.locator("#session-preview")).toContainText("GitHub");
+    await expect(page.locator("#session-token-input")).toHaveCount(0);
+    await page.click("#session-logout-btn");
 
-    for (const badToken of [
-      "not-a-jwt",
-      SAMPLE_JWT.split(".").slice(0, 2).join("."),
-      `${SAMPLE_JWT}.extra`,
-      `e30.${Buffer.from('"not-an-object"').toString("base64url")}.sig`,
-      `e30.${Buffer.from("[1,2,3]").toString("base64url")}.sig`,
-    ]) {
-      await connectSession(page, badToken);
-      await expect(page.locator("#session-chip")).toContainText("Token inválido");
-      await expect(page.locator("#session-chip")).toHaveClass(/session-chip--expired/);
-      await page.click("#session-chip");
-      await expect(page.locator("#session-advanced-details")).toHaveAttribute("open", "");
-      await expect(page.locator("#session-token-input")).toBeVisible();
-      await page.click("#session-close-btn");
-    }
-
-    await connectSession(page, EXPIRED_JWT);
-    await expect(page.locator("#session-chip")).toContainText("Expirada");
-    await page.click("#session-chip");
-    await expect(page.locator("#session-advanced-details")).toHaveAttribute("open", "");
-    await page.click("#session-close-btn");
-
-    // Singular "role" and "department" claims are ignored to stay aligned with backend JwtClaimExtractor
-    await connectSession(page, SINGULAR_ROLE_JWT);
-    await expect(page.locator("#session-chip")).not.toContainText("Diretor de TI");
-    await expect(page.locator("#session-chip")).not.toContainText("FINANCEIRO");
-    await expect(page.locator("#session-chip")).toContainText("patricia");
-
-    await page.click("#session-chip");
-    await page.click("#session-clear-btn");
-    const cleared = await page.evaluate(() => sessionStorage.getItem("procurement_jwt"));
-    expect(cleared).toBeNull();
-    await expect(page.locator("#session-chip")).toContainText("Conectar sessão");
+    expect(logoutCalls).toBe(1);
+    await expect(page).toHaveURL(HOME_HASH_RE);
+    await expect(page.locator("body")).toHaveClass(PUBLIC_ROUTE_CLASS_RE);
   });
 
   test("2. Hash navigation supports deep-link, aria-current, and browser back/forward", async ({ page }) => {
@@ -168,15 +199,19 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     expect(accent).toBe("#0f172a");
   });
 
-  test("2c. Session dialog opens advanced JWT section automatically when disconnected (RN-08)", async ({ page }) => {
+  test("2c. Session dialog shows federated login link when disconnected (no JWT input)", async ({ page }) => {
     await page.route("**/api/**", (route) =>
       route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/auth/me", (route) =>
+      route.fulfill({ status: 401, contentType: "application/problem+json", body: "{}" }),
     );
 
     await page.goto("/#assistant");
     await page.click("#session-chip");
-    await expect(page.locator("#session-advanced-details")).toHaveAttribute("open", "");
-    await expect(page.locator("#session-token-input")).toBeVisible();
+    await expect(page.locator("#session-login-link")).toBeVisible();
+    await expect(page.locator("#session-logout-btn")).toBeHidden();
+    await expect(page.locator("#session-token-input")).toHaveCount(0);
     await page.click("#session-close-btn");
   });
 
@@ -643,7 +678,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     for (const view of ["assistant", "orders", "approvals", "resources", "suppliers", "audit"]) {
       await page.goto(`/#${view}`);
       await expect(page.locator("body")).toContainText("Sessão necessária (401)");
-      await expect(page.getByRole("button", { name: "Conectar sessão" }).first()).toBeVisible();
+      await expect(page.getByRole("link", { name: "Ir para login" }).first()).toBeVisible();
     }
   });
 
@@ -1013,7 +1048,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
 
     await page.goto("/#resources");
     await connectSession(page, SAMPLE_JWT);
-    expect(budgetsUrl).toContain("department=TI");
+    await expect.poll(() => budgetsUrl).toContain("department=TI");
 
     // Hero KPIs above the fold
     await expect(page.locator('[data-kpi="available-budget"]')).toContainText("89.600,00");
@@ -2410,7 +2445,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator(".chat-bubble--progress")).toHaveCount(0);
 
     const headers = await page.evaluate(() => window.__streamHeaders);
-    expect(headers.authorization).toBe(`Bearer ${SAMPLE_JWT}`);
+    expect(headers.authorization).toBeUndefined();
     expect(headers["idempotency-key"]).toBeTruthy();
     expect(headers.accept).toBe("text/event-stream");
   });
@@ -2840,8 +2875,9 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator('#agent-order-form button[type="submit"]')).toBeDisabled();
 
     // Disconnect clears scoped conversation key from localStorage/sessionStorage
+    await page.route("**/api/auth/logout", (route) => route.fulfill({ status: 204 }));
     await page.click("#session-chip");
-    await page.click("#session-clear-btn");
+    await page.click("#session-logout-btn");
     const remainingKeys = await page.evaluate(() =>
       Object.keys(localStorage).filter((k) => k.startsWith("procurement_agent_conversation_id")),
     );
@@ -4422,189 +4458,129 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(emptyState).toBeHidden();
   });
 
-  test("Homepage and Login: public landing page, JWT validation, preview, deep-link redirect, and authenticated root", async ({
+  test("Homepage and Federated Login: public landing page, GitHub/Google SSO buttons, errors, open-redirect guard, and logout", async ({
     page,
   }) => {
-    await page.route("**/api/**", (route) => {
-      if (route.request().url().includes("/api/orders")) {
+    let meAuthenticated = false;
+    let providersPayload = { github: true, google: true };
+    let logoutCalls = 0;
+
+    await page.route("**/api/**", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/auth/providers", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(providersPayload) }),
+    );
+    await page.route("**/api/auth/me", (route) => {
+      if (!meAuthenticated) {
         return route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify([
-            {
-              id: 901,
-              requester: "alice",
-              department: "TI",
-              itemName: "Monitor",
-              quantity: 1,
-              unitPrice: 1200,
-              totalAmount: 1200,
-              expenseType: "CAPEX",
-              status: "PENDING_APPROVAL",
-              budgetState: "RESERVED",
-              requiredApproverRole: "IT_MANAGER",
-              createdAt: "2026-12-28T10:00:00Z",
-              updatedAt: "2026-12-28T10:00:00Z",
-            },
-          ]),
+          status: 401,
+          contentType: "application/problem+json",
+          body: JSON.stringify({ status: 401, detail: "Sessão ausente" }),
         });
       }
-      return route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          authenticated: true,
+          sub: "joao.corp.com",
+          displayName: "João Silva",
+          email: "joao@corp.com",
+          provider: "GITHUB",
+          departmentId: "TI",
+          roles: ["IT_MANAGER"],
+          primaryRole: "IT_MANAGER",
+          expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+        }),
+      });
+    });
+    await page.route("**/api/auth/logout", (route) => {
+      logoutCalls += 1;
+      meAuthenticated = false;
+      return route.fulfill({ status: 204 });
     });
 
-    // 1. Unauthenticated root renders public Homepage without app sidebar
+    // 1. Unauthenticated root renders public Homepage without sidebar
     await page.goto("/");
     await expect(page.locator("body")).toHaveClass(PUBLIC_ROUTE_CLASS_RE);
     await expect(page.locator("#home-hero-title")).toContainText("Compras de TI com IA e regras que nunca alucinam.");
     await expect(page.locator("#sidebar")).toBeHidden();
     await expect(page.locator(".home-module-card")).toHaveCount(6);
     await expect(page.locator(".home-doa-row")).toHaveCount(4);
-    // Ensure no nested aria-live region on public banner wrapper
     await expect(page.locator("#public-banner-wrap")).not.toHaveAttribute("aria-live");
 
-    // Homepage section links work without hijacking router
-    await page.locator('.home-nav a[href="#recursos"]').click();
-    await expect(page.locator("#home-hero-title")).toBeVisible();
-    await expect(page.locator("body")).toHaveClass(PUBLIC_ROUTE_CLASS_RE);
-
-    // Direct anchor deep link renders Homepage and keeps section visible
-    await page.goto("/#governanca");
-    await expect(page.locator("body")).toHaveClass(PUBLIC_ROUTE_CLASS_RE);
-    await expect(page.locator("#governanca")).toBeVisible();
-
-    // Mobile layout sanity (390x844) without horizontal overflow on #home and #login
-    await page.setViewportSize({ width: 390, height: 844 });
-    const homeHasOverflow = await page.evaluate(
-      () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
-    );
-    expect(homeHasOverflow).toBe(false);
-
-    // 2. Navigate from Homepage CTA to Login screen
-    await page.goto("/#home");
+    // 2. Navigate to #login and verify GitHub & Google SSO buttons (zero JWT textarea!)
     await page.click("#home-primary-cta");
     await expect(page).toHaveURL(LOGIN_HASH_RE);
-    await expect(page.locator("#login-title")).toContainText("Acesse sua área de compras");
-    const loginHasOverflow = await page.evaluate(
+    await expect(page.locator("#login-token-input")).toHaveCount(0);
+    await expect(page.locator("#login-github-btn")).toHaveAttribute(
+      "href",
+      "/oauth2/authorization/github?next=assistant",
+    );
+    await expect(page.locator("#login-google-btn")).toHaveAttribute(
+      "href",
+      "/oauth2/authorization/google?next=assistant",
+    );
+
+    // Mobile layout sanity (390x844) without horizontal overflow
+    await page.setViewportSize({ width: 390, height: 844 });
+    const loginOverflow = await page.evaluate(
       () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
     );
-    expect(loginHasOverflow).toBe(false);
+    expect(loginOverflow).toBe(false);
     await page.setViewportSize({ width: 1280, height: 800 });
 
-    // 3. Validation blocks empty, malformed, and expired tokens with inline role="alert"
-    await page.click("#login-submit-btn");
-    await expect(page.locator("#login-error")).toBeVisible();
-    await expect(page.locator("#login-error")).toContainText("Cole um token Bearer JWT");
-
-    await page.fill("#login-token-input", "invalid-token");
-    await expect(page.locator("#login-token-preview")).toContainText("Formato inválido");
-    await page.click("#login-submit-btn");
-    await expect(page.locator("#login-error")).toContainText("formato inválido");
-
-    await page.fill("#login-token-input", EXPIRED_JWT);
-    await expect(page.locator("#login-token-preview")).toContainText("Token expirado");
-    await page.click("#login-submit-btn");
-    await expect(page.locator("#login-error")).toContainText("já expirou");
-
-    // Extreme exp claim must not throw RangeError
-    await page.fill("#login-token-input", EXTREME_EXP_JWT);
-    await expect(page.locator("#login-token-preview")).toContainText("Data inválida");
-
-    // 4. Valid JWT displays live claims preview and signs into App Shell (#assistant)
-    await page.fill("#login-token-input", SAMPLE_JWT);
-    await expect(page.locator("#login-token-preview")).toContainText("Formato válido · Ativo");
-    await expect(page.locator("#login-token-preview")).toContainText("joao");
-    await expect(page.locator("#login-token-preview")).toContainText("Gestor de TI");
-    await expect(page.locator("#login-token-preview")).toContainText("TI");
-    await page.click("#login-submit-btn");
-
-    await expect(page).toHaveURL(ASSISTANT_HASH_RE);
-    await expect(page.locator("body")).not.toHaveClass(PUBLIC_ROUTE_CLASS_RE);
-    await expect(page.locator("#session-chip")).toContainText("joao");
-
-    // 5. Authenticated root (/) lands directly inside App Shell (#assistant)
-    await page.goto("/");
-    await expect(page.locator("body")).not.toHaveClass(PUBLIC_ROUTE_CLASS_RE);
-    await expect(page.locator("#assistant-workspace")).toBeVisible();
-
-    // 6. Populate approvals badge via #orders, seed conversation key for joao, and test direct user switch resets both
-    await page.goto("/#orders");
-    await expect(page.locator("#approvals-badge")).toHaveText("1");
-    await page.evaluate(() => {
-      sessionStorage.setItem("procurement_agent_conversation_id:joao", "conv-joao-1");
-    });
-    await page.goto("/#login?next=suppliers");
-    await page.fill("#login-token-input", MARIA_USER_JWT);
-    await page.click("#login-submit-btn");
-    await expect(page.locator("#session-chip")).toContainText("maria");
-    await expect(page.locator("#approvals-badge")).toBeHidden();
-    const joaoConvAfterSwitch = await page.evaluate(() =>
-      sessionStorage.getItem("procurement_agent_conversation_id:joao"),
-    );
-    expect(joaoConvAfterSwitch).toBeNull();
-
-    // 7. Visiting #login while authenticated shows active session banner & logout restores focus + cleans storage
-    await page.evaluate(() => {
-      sessionStorage.setItem("procurement_agent_conversation_id:maria", "conv-maria-1");
-    });
+    // 3. Open-redirect guard on ?next=
     for (const unsafeNext of [
       "https://evil.example",
       "//evil.example",
       "javascript:alert(1)",
       "orders/extra",
       "home",
-      "login",
     ]) {
       await page.goto(`/#login?next=${encodeURIComponent(unsafeNext)}`);
-      await expect(page.locator("#login-active-session")).toBeVisible();
-      await page.getByRole("button", { name: "Continuar como maria" }).click();
-      await expect(page).toHaveURL(ASSISTANT_HASH_RE);
+      await expect(page.locator("#login-github-btn")).toHaveAttribute(
+        "href",
+        "/oauth2/authorization/github?next=assistant",
+      );
     }
 
-    // Logout clears storage, shows toast in #public-banner-wrap, and focuses token input
-    await page.goto("/#login?next=orders");
-    await page.locator("#login-active-session").getByRole("button", { name: "Encerrar" }).click();
-    await expect(page.locator("#login-active-session")).toHaveCount(0);
-    await expect(page.locator("#login-token-input")).toBeFocused();
-    await expect(page.locator("#public-banner-wrap #banner")).toBeVisible();
-    const mariaConvAfterLogout = await page.evaluate(() =>
-      sessionStorage.getItem("procurement_agent_conversation_id:maria"),
-    );
-    expect(mariaConvAfterLogout).toBeNull();
+    // 4. Disabled providers render clear status pills
+    providersPayload = { github: false, google: false };
+    await page.goto("/#login?error=oauth_failed");
+    await expect(page.locator("#login-error")).toContainText("Não foi possível concluir a autenticação");
+    await expect(page.locator("#login-github-btn")).toBeDisabled();
+    await expect(page.locator("#login-google-btn")).toBeDisabled();
 
-    // Expired/invalid token on root (/) lands on public Homepage
-    await page.evaluate((tok) => sessionStorage.setItem("procurement_jwt", tok), EXPIRED_JWT);
-    await page.goto("/");
-    await expect(page.locator("body")).toHaveClass(PUBLIC_ROUTE_CLASS_RE);
-    await expect(page.locator("#home-hero-title")).toBeVisible();
+    providersPayload = { github: true, google: false };
+    await page.goto("/#login?error=account_disabled");
+    await expect(page.locator("#login-error")).toContainText("conta federada está desativada");
+    await expect(page.locator("#login-github-btn")).toBeEnabled();
+    await expect(page.locator("#login-google-btn")).toBeDisabled();
 
-    // Unauthorized 401 CTA in #orders preserves ?next=orders
-    await page.evaluate(() => sessionStorage.removeItem("procurement_jwt"));
+    // 5. Unauthorized 401 CTA in #orders preserves ?next=orders
+    providersPayload = { github: true, google: true };
     await page.route("**/api/orders*", (route) =>
-      route.fulfill({
-        status: 401,
-        contentType: "application/problem+json",
-        body: JSON.stringify({ detail: "JWT ausente" }),
-      }),
+      route.fulfill({ status: 401, contentType: "application/problem+json", body: JSON.stringify({ detail: "Auth" }) }),
     );
     await page.goto("/#orders");
     await page.getByRole("link", { name: "Ir para login" }).click();
     await expect(page).toHaveURL(LOGIN_ORDERS_HASH_RE);
+    await expect(page.locator("#login-github-btn")).toHaveAttribute("href", "/oauth2/authorization/github?next=orders");
 
-    // Safe ?next=orders redirect after login + browser back/forward
-    await page.fill("#login-token-input", SAMPLE_JWT);
-    await page.click("#login-submit-btn");
-    await expect(page).toHaveURL(ORDERS_HASH_RE);
+    // 6. Authenticated root (/) lands directly in #assistant and logout clears cookie session
+    meAuthenticated = true;
+    await page.goto("/");
     await expect(page.locator("body")).not.toHaveClass(PUBLIC_ROUTE_CLASS_RE);
+    await expect(page.locator("#assistant-workspace")).toBeVisible();
+    await expect(page.locator("#session-chip")).toContainText("João Silva");
 
-    // Session dialog "Início" link and Homepage authenticated CTA
-    await page.click("#session-chip");
-    await page.click("#session-home-link");
+    await page.goto("/#login");
+    await expect(page.locator("#login-active-session")).toBeVisible();
+    await page.locator("#login-active-session").getByRole("button", { name: "Sair" }).click();
+    expect(logoutCalls).toBe(1);
     await expect(page).toHaveURL(HOME_HASH_RE);
-    await expect(page.locator("#home-primary-cta")).toContainText("Abrir produto");
-    await expect(page.locator('.home-footer a[href="#assistant"]')).toBeVisible();
-
-    // Browser back returns to #orders
-    await page.goBack();
-    await expect(page).toHaveURL(ORDERS_HASH_RE);
+    await expect(page.locator("body")).toHaveClass(PUBLIC_ROUTE_CLASS_RE);
   });
 });
