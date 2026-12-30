@@ -35,7 +35,7 @@ class OpenApiContractTest extends AbstractPostgresIntegrationTest {
     }
 
     @Test
-    void authenticatedApiDocsExposesAll26OperationsAndBearerScheme() throws Exception {
+    void authenticatedApiDocsExposesAll29OperationsAndBearerScheme() throws Exception {
         String json =
                 mockMvc.perform(
                                 get("/v3/api-docs")
@@ -70,7 +70,10 @@ class OpenApiContractTest extends AbstractPostgresIntegrationTest {
             JsonNode pathItem = pathNodes.next();
             operationCount += pathItem.size();
         }
-        assertThat(operationCount).isEqualTo(26);
+        assertThat(operationCount).isEqualTo(29);
+        assertThat(paths.has("/api/auth/providers")).isTrue();
+        assertThat(paths.has("/api/auth/me")).isTrue();
+        assertThat(paths.has("/api/auth/logout")).isTrue();
         assertThat(paths.has("/api/orders")).isTrue();
         assertThat(paths.has("/api/agent/orders/stream")).isTrue();
         assertThat(paths.has("/api/agent/orders/confirm")).isTrue();

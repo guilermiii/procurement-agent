@@ -10,6 +10,7 @@
 
 | Regra | Fase | Título | Origem | Códigos Associados | Resumo |
 | :--- | :--- | :--- | :--- | :--- | :--- |
+| `RN-00` | `SECURITY` | Provisionamento deterministico de usuarios federados (GitHub/Google) | `FederatedUserService` | — | Provisiona usuarios autenticados via GitHub/Google em federated_users com department_id=TI e ROLE_EMPLOYEE por padrao. |
 | `RN-00` | `SECURITY` | Extracao de identidade e papeis exclusivamente do JWT | `JwtClaimExtractor` | — | Extrai requester (sub), department (department_id) e roles/scope/scp exclusivamente do token JWT. |
 | `RN-00` | `SECURITY` | Autenticacao OAuth2/JWT stateless e RBAC | `SecurityConfig` | — | Exige JWT valido em /api/**, aplica RBAC para aprovacoes, cadastros e Prometheus, e mantem CSP restritiva. |
 | `RN-01` | `PRE_QUOTE` | Restricao de departamento TI | `PolicyService#evaluateWithDoA` | `DEPARTMENT_NOT_ALLOWED` | Somente departamento TI (case-insensitive) e permitido. |
