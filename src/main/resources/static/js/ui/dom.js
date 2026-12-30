@@ -111,14 +111,34 @@ export function skeletonLoader() {
   ]);
 }
 
-export function unauthorizedEmptyState(err, onOpenSession) {
+const LOGIN_NEXT_ALLOWLIST = new Set(["assistant", "orders", "approvals", "resources", "suppliers", "audit"]);
+const LEADING_HASH_RE = /^#/;
+
+function resolveLoginHref(nextView) {
+  const raw =
+    nextView ||
+    String(location.hash || "")
+      .replace(LEADING_HASH_RE, "")
+      .split("?")[0]
+      .split("/")[0]
+      .trim()
+      .toLowerCase();
+  if (LOGIN_NEXT_ALLOWLIST.has(raw) && raw !== "assistant") {
+    return `#login?next=${raw}`;
+  }
+  return "#login";
+}
+
+export function unauthorizedEmptyState(err, onOpenSession, options = {}) {
   const actionButtons = [];
   if (typeof onOpenSession === "function") {
     actionButtons.push(
       el("button", { type: "button", class: "btn btn-primary", text: "Conectar sessão", onclick: onOpenSession }),
     );
   }
-  actionButtons.push(el("a", { href: "#login", class: "btn btn-secondary btn-link", text: "Ir para login" }));
+  actionButtons.push(
+    el("a", { href: resolveLoginHref(options.nextView), class: "btn btn-secondary btn-link", text: "Ir para login" }),
+  );
   return el("div", { class: "empty-state" }, [
     el("h3", { text: "Sessão necessária (401)" }),
     el("p", {

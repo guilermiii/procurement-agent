@@ -225,6 +225,10 @@ function buildProductPreview() {
   return el("div", { class: "home-preview-wrap" }, [preview]);
 }
 
+function preferredScrollBehavior() {
+  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+}
+
 function buildSectionLink(targetId, label) {
   return el("a", {
     href: `#${targetId}`,
@@ -234,7 +238,7 @@ function buildSectionLink(targetId, label) {
       e.preventDefault();
       const target = document.getElementById(targetId);
       if (target) {
-        target.scrollIntoView({ behavior: "smooth", block: "start" });
+        target.scrollIntoView({ behavior: preferredScrollBehavior(), block: "start" });
       }
     },
   });
@@ -262,7 +266,7 @@ export function renderHomeView(container, _notify, _openSessionDialog, options =
           class: "brand home-brand-link",
           onclick: (e) => {
             e.preventDefault();
-            window.scrollTo({ top: 0, behavior: "smooth" });
+            window.scrollTo({ top: 0, behavior: preferredScrollBehavior() });
           },
         },
         [createBrandMark(), el("span", { class: "brand-title", text: "Procurement Agent" })],
@@ -323,7 +327,7 @@ export function renderHomeView(container, _notify, _openSessionDialog, options =
             text: "Ver como funciona",
             onclick: () => {
               const target = document.getElementById("como-funciona");
-              if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+              if (target) target.scrollIntoView({ behavior: preferredScrollBehavior(), block: "start" });
             },
           }),
         ]),
@@ -507,7 +511,7 @@ export function renderHomeView(container, _notify, _openSessionDialog, options =
         text: "Front-end HTML5/CSS/ES Modules · Spring Boot OAuth2 Resource Server · CSP estrita sem dependências externas.",
       }),
       el("a", {
-        href: "#login",
+        href: isAuthenticated ? "#assistant" : "#login",
         class: "home-nav-link",
         text: isAuthenticated ? "Gerenciar sessão" : "Entrar",
         onclick: (e) => {
@@ -525,4 +529,10 @@ export function renderHomeView(container, _notify, _openSessionDialog, options =
   ]);
 
   container.replaceChildren(page);
+  if (options.initialSection) {
+    const section = document.getElementById(options.initialSection);
+    if (section) {
+      section.scrollIntoView({ behavior: preferredScrollBehavior(), block: "start" });
+    }
+  }
 }
