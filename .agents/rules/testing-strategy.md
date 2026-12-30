@@ -3,7 +3,7 @@
 Todo código e agente deste projeto deve seguir a separação em **3 camadas de teste** e o fluxo **TDD (Test-First)**:
 
 ## 0. Fluxo Autônomo e TDD Rigoroso (Obrigatório)
-- **Ciclo padrão de desenvolvimento:** ler a spec em `docs/` → implementar slice por slice → escrever **primeiro** os testes cobrindo todo o slice (unitários + E2E) (*Red*) → implementar código de produção (*Green*) → refatorar (*Refactor*) → **ficar em loop corrigindo e re-executando até `mvn verify -DexcludedGroups=eval` passar** → commitar, dar push e abrir Pull Request para `develop` sem aguardar confirmação intermediária.
+- **Ciclo padrão de desenvolvimento:** ler a spec em `docs/specs/` → implementar slice por slice → escrever **primeiro** os testes cobrindo todo o slice (unitários + E2E) (*Red*) → implementar código de produção (*Green*) → refatorar (*Refactor*) → **ficar em loop corrigindo e re-executando até `mvn verify -DexcludedGroups=eval` passar** → commitar, dar push e abrir Pull Request para `develop` sem aguardar confirmação intermediária.
 - **Critério de aceite:** nenhum slice ou feature pode ser entregue apenas com testes unitários mockados; os testes devem cobrir também o fluxo E2E/integração (endpoint REST, serviço, Flyway/PostgreSQL 17 via Testcontainers e auditoria) com **0 falhas e 0 skipped**, passando pelos quality gates (`Spotless`, `ArchUnit`, `SpotBugs + FindSecBugs` e `JaCoCo`).
 - Nenhuma regra de negócio ou feature entra sem cobertura de teste correspondente.
 
@@ -14,7 +14,7 @@ Todo código e agente deste projeto deve seguir a separação em **3 camadas de 
 
 ## 2. Testes de Integração, Concorrência e E2E (`src/test/java/com/portfolio/procurement/integration/`)
 - **Ferramentas:** Spring Boot Test + Testcontainers (`pgvector/pgvector:pg17`) + `TestJwtHelper` (reusar em vez de criar mocks JWT paralelos).
-- **Suítes de referência:** `ProcurementE2EIntegrationTest`, `ProcurementConcurrencyIntegrationTest`, `SecurityJwtIntegrationTest`, `FederatedAuthIntegrationTest`, `BudgetHoldExpirationIntegrationTest`, `ObservabilityIntegrationTest`, `CatalogAndSupplierLookupIntegrationTest`, `MasterDataManagementIntegrationTest`, `AgentQueryModeIntegrationTest`, `AgentConversationIntegrationTest`, `CatalogInclusionRequestIntegrationTest`, `AgentConfirmationPreviewIntegrationTest`, `AgentStepStreamIntegrationTest`, `CatalogEmbeddingIntegrationTest`, `Wave1SecurityConcurrencyIntegrationTest`, `PerformanceIndexesAndPaginationIntegrationTest`, `ReadScopingAndHeadersIntegrationTest`, `StaticAssetHttpCachingIntegrationTest` e `OpenApiContractTest` (`29` operações).
+- **Descoberta:** consultar diretamente as suítes `*IntegrationTest` e `OpenApiContractTest` em `src/test/java/com/portfolio/procurement/integration/` (evitar listar nomes/contagens fixas nesta regra para não gerar *drift*).
 - **Escopo obrigatório:**
   - **Idempotência:** requisições repetidas ou simultâneas com a mesma `Idempotency-Key` devem gerar no máximo **1 pedido**.
   - **Payload divergente:** mesma `Idempotency-Key` com dados diferentes deve retornar `409 Conflict`.
@@ -29,7 +29,7 @@ Todo código e agente deste projeto deve seguir a separação em **3 camadas de 
 
 ## 2.2. Arquitetura, Cobertura e Mutation Testing
 - **ArchUnit (`ArchitectureTest.java`):** roda automaticamente no Maven garantindo invariantes do `AGENTS.md` (sem `System.out`/`System.err`, sem Lombok, DTOs em `record`, `controller` sem expor `@Entity` JPA, `controller` e `agent.tools` sem mutação direta em `repository`, `service` sem depender de `controller`, sem `Pattern.compile` fora de `<clinit>` / allowlist, sem `findAll()` irrestrito em `service`/`agent` fora da allowlist, sem `ChatClient`/`RestClient` dentro de `@Transactional`, `@Tag`/`@Operation` nos controllers, `@BusinessRule` em `PolicyService` e convenção `RN-XX` com unwrap de `@BusinessRules`).
-- **Documentação viva (`RuleCodeTest` e `BusinessRuleCatalogTest`):** validam unicidade/paridade de `RuleCode` (incluindo *allowlist* de `reportPolicyRejection`), cobertura de `RN-00..RN-27` e ausência de drift em `docs/product/rule-catalog.md` (com `'docs/**'` fora de `paths-ignore` no `ci.yml`).
+- **Documentação viva (`RuleCodeTest` e `BusinessRuleCatalogTest`):** validam unicidade/paridade de `RuleCode` (incluindo *allowlist* de `reportPolicyRejection`), cobertura das regras `RN-*` registradas e ausência de drift em `docs/product/rule-catalog.md` (com `'docs/**'` fora de `paths-ignore` no `ci.yml`).
 - **SpotBugs + FindSecBugs + `PERFORMANCE`:** análise estática de bytecode e segurança na fase `verify` (falha em `Medium`/`High` no gate global e em `Low`/`Medium`/`High` na categoria `PERFORMANCE` via `spotbugs-perf-check` / `target/spotbugs-perf.xml`).
 - **Biome (`performance`):** no job `frontend-lint`, aplica `linter.rules.performance` com `useTopLevelRegex: "error"` em `src/main/resources/static/js/`.
 - **JaCoCo:** gera relatório em `target/site/jacoco/` e impõe piso mínimo de cobertura em `service` e `security` na fase `verify`.
