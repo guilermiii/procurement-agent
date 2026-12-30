@@ -6,14 +6,30 @@ import { createManualOrderModal } from "./ui/manual-order-modal.js";
 import { cleanupApprovalsListeners, renderApprovalsView } from "./views/approvals.js";
 import { cleanupAssistantListeners, renderAssistantView } from "./views/assistant.js";
 import { renderAuditView } from "./views/audit.js";
+import { renderHomeView } from "./views/home.js";
+import { renderLoginView } from "./views/login.js";
 import { cleanupOrdersListeners, renderOrdersView } from "./views/orders.js";
 import { renderResourcesView } from "./views/resources.js";
 import { cleanupSuppliersListeners, renderSuppliersView } from "./views/suppliers.js";
 
 const DT_FORMATTER = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "medium" });
 const LEADING_HASH_RE = /^#/;
+const PUBLIC_VIEWS = new Set(["home", "login"]);
+const VIEW_TITLES = {
+  home: "Procurement Agent — Compras de TI com IA e Governança",
+  login: "Entrar · Procurement Agent",
+  assistant: "Assistente IA · Procurement Agent",
+  orders: "Pedidos · Procurement Agent",
+  approvals: "Aprovações · Procurement Agent",
+  resources: "Orçamento & Estoque · Procurement Agent",
+  suppliers: "Fornecedores & Catálogo · Procurement Agent",
+  audit: "Auditoria · Procurement Agent",
+};
 
 const root = document.getElementById("app-root");
+const publicRoot = document.getElementById("public-root");
+const publicBannerWrap = document.getElementById("public-banner-wrap");
+const banner = document.getElementById("banner");
 const mainContent = document.querySelector(".main-content");
 const sidebar = document.getElementById("sidebar");
 const sidebarBackdrop = document.getElementById("sidebar-backdrop");
@@ -30,17 +46,19 @@ const sessionAdvancedDetails = document.getElementById("session-advanced-details
 const sessionTokenInput = document.getElementById("session-token-input");
 const sessionClearBtn = document.getElementById("session-clear-btn");
 const sessionCloseBtn = document.getElementById("session-close-btn");
+const sessionHomeLink = document.getElementById("session-home-link");
 const sessionPreview = document.getElementById("session-preview");
 const approvalsBadge = document.getElementById("approvals-badge");
 const navButtons = Array.from(document.querySelectorAll(".nav-btn"));
 
 const { notify } = createBannerController({
-  banner: document.getElementById("banner"),
+  banner,
   bannerContent: document.getElementById("banner-content"),
   bannerDismiss: document.getElementById("banner-dismiss"),
 });
 
 let navigationSeq = 0;
+let pendingProgrammaticHash = null;
 
 function updateApprovalsBadge(count) {
   if (!approvalsBadge) return;
@@ -148,10 +166,16 @@ function closeSessionDialog() {
   }
 }
 
+function hasActiveSession() {
+  const session = decodeJwtSession(getToken());
+  return Boolean(session?.validFormat && !session.isExpired);
+}
+
 const currentHashView = () => {
   const raw = location.hash.replace(LEADING_HASH_RE, "").trim();
   const base = raw.split("?")[0].split("/")[0];
-  return base || "assistant";
+  if (base) return base;
+  return hasActiveSession() ? "assistant" : "home";
 };
 
 const currentHashQuery = () => {
@@ -160,12 +184,37 @@ const currentHashQuery = () => {
   return qIdx >= 0 ? new URLSearchParams(raw.slice(qIdx + 1)) : new URLSearchParams();
 };
 
+function parseRouteInput(rawRoute) {
+  const clean = String(rawRoute || "")
+    .replace(LEADING_HASH_RE, "")
+    .trim();
+  const qIdx = clean.indexOf("?");
+  const view = (qIdx >= 0 ? clean.slice(0, qIdx) : clean).split("/")[0];
+  const queryString = qIdx >= 0 ? clean.slice(qIdx + 1) : "";
+  return { view, queryString, query: new URLSearchParams(queryString) };
+}
+
 const manualOrderModal = createManualOrderModal({
   notify,
   navigate: (route) => navigate(route),
 });
 
 const VIEWS = {
+  home: () =>
+    renderHomeView(publicRoot, notify, openSessionDialog, {
+      navigate: (route) => navigate(route),
+    }),
+  login: (ctx) =>
+    renderLoginView(publicRoot, notify, openSessionDialog, {
+      navigate: (route) => navigate(route),
+      nextRoute: ctx.query.get("next") || "",
+      onSessionChange: () => {
+        updateSessionUi();
+        if (!hasActiveSession()) {
+          updateApprovalsBadge(0);
+        }
+      },
+    }),
   assistant: (ctx) =>
     renderAssistantView(root, notify, openSessionDialog, {
       onPendingCountChange: updateApprovalsBadge,
@@ -201,8 +250,11 @@ const VIEWS = {
     }),
 };
 
-async function navigate(view, updateHash = true) {
-  const target = VIEWS[view] ? view : "assistant";
+async function navigate(route, updateHash = true) {
+  const parsed = parseRouteInput(route);
+  const fallback = hasActiveSession() ? "assistant" : "home";
+  const target = VIEWS[parsed.view] ? parsed.view : fallback;
+  const isPublic = PUBLIC_VIEWS.has(target);
   const seq = ++navigationSeq;
   const isActive = () => seq === navigationSeq;
   cleanupAssistantListeners();
@@ -210,12 +262,21 @@ async function navigate(view, updateHash = true) {
   cleanupOrdersListeners();
   cleanupSuppliersListeners();
   setMobileSidebarOpen(false);
+  document.body.classList.toggle("is-public-route", isPublic);
+  if (banner) {
+    if (isPublic && publicBannerWrap && banner.parentElement !== publicBannerWrap) {
+      publicBannerWrap.append(banner);
+    } else if (!isPublic && mainContent && root && banner.parentElement !== mainContent) {
+      mainContent.insertBefore(banner, root);
+    }
+  }
   if (mainContent) {
     mainContent.classList.toggle("main-content--assistant", target === "assistant");
   }
+  document.title = VIEW_TITLES[target] || "Procurement Agent";
 
   navButtons.forEach((btn) => {
-    const active = btn.dataset.view === target;
+    const active = !isPublic && btn.dataset.view === target;
     btn.classList.toggle("active", active);
     if (active) {
       btn.setAttribute("aria-current", "page");
@@ -223,10 +284,12 @@ async function navigate(view, updateHash = true) {
       btn.removeAttribute("aria-current");
     }
   });
-  if (updateHash && location.hash !== `#${target}`) {
-    location.hash = target;
+  const targetHash = parsed.queryString ? `#${target}?${parsed.queryString}` : `#${target}`;
+  if (updateHash && location.hash !== targetHash) {
+    pendingProgrammaticHash = targetHash;
+    location.hash = targetHash;
   }
-  const query = currentHashQuery();
+  const query = updateHash ? parsed.query : currentHashQuery();
   try {
     await VIEWS[target]({ isActive, query });
   } catch (err) {
@@ -256,11 +319,23 @@ if (sidebarBackdrop) {
 }
 
 window.addEventListener("hashchange", () => {
+  if (pendingProgrammaticHash && location.hash === pendingProgrammaticHash) {
+    pendingProgrammaticHash = null;
+    return;
+  }
+  pendingProgrammaticHash = null;
   navigate(currentHashView(), false);
 });
 
 sessionChip.addEventListener("click", openSessionDialog);
 sessionCloseBtn.addEventListener("click", closeSessionDialog);
+if (sessionHomeLink) {
+  sessionHomeLink.addEventListener("click", (e) => {
+    e.preventDefault();
+    closeSessionDialog();
+    navigate("home");
+  });
+}
 
 sessionForm.addEventListener("submit", (e) => {
   e.preventDefault();

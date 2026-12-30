@@ -43,7 +43,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
     );
 
-    await page.goto("/");
+    await page.goto("/#assistant");
     await expect(page.locator("#session-chip")).toContainText("Conectar sessão");
 
     await connectSession(page, SAMPLE_JWT);
@@ -127,7 +127,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
     );
 
-    await page.goto("/");
+    await page.goto("/#assistant");
     const sidebar = page.locator("#sidebar");
     const menuBtn = page.locator("#mobile-menu-btn");
     await expect(menuBtn).toBeVisible();
@@ -152,7 +152,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
     );
 
-    await page.goto("/");
+    await page.goto("/#assistant");
     await page.click("#session-chip");
     await expect(page.locator("#session-advanced-details")).toHaveAttribute("open", "");
     await expect(page.locator("#session-token-input")).toBeVisible();
@@ -1859,7 +1859,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       });
     });
 
-    await page.goto("/");
+    await page.goto("/#assistant");
     await connectSession(page, SAMPLE_JWT);
 
     await page.fill("#agent-message", "Consulta inicial");
@@ -1970,7 +1970,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       }),
     );
 
-    await page.goto("/");
+    await page.goto("/#assistant");
     await connectSession(page, SAMPLE_JWT);
 
     await page.fill("#agent-message", `User ${xss}`);
@@ -2015,7 +2015,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       });
     });
 
-    await page.goto("/");
+    await page.goto("/#assistant");
     await connectSession(page, SAMPLE_JWT);
 
     await page.fill("#agent-message", "teste 404");
@@ -2088,7 +2088,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
       return route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
     });
 
-    await page.goto("/");
+    await page.goto("/#assistant");
     await connectSession(page, SAMPLE_JWT);
     await page.fill("#agent-message", "preciso de licencas de windows-server");
     await page.click('#agent-order-form button[type="submit"]');
@@ -4399,5 +4399,87 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await page.click('#agent-order-form button[type="submit"]');
     await expect(page.locator("#agent-chat-thread")).toContainText("Resposta do teste.");
     await expect(emptyState).toBeHidden();
+  });
+
+  test("Homepage and Login: public landing page, JWT validation, preview, deep-link redirect, and authenticated root", async ({
+    page,
+  }) => {
+    await page.route("**/api/**", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+
+    // 1. Unauthenticated root renders public Homepage without app sidebar
+    await page.goto("/");
+    await expect(page.locator("body")).toHaveClass(/is-public-route/);
+    await expect(page.locator("#home-hero-title")).toContainText("Compras de TI com IA e regras que nunca alucinam.");
+    await expect(page.locator("#sidebar")).toBeHidden();
+    await expect(page.locator(".home-module-card")).toHaveCount(6);
+    await expect(page.locator(".home-doa-row")).toHaveCount(4);
+
+    // Mobile layout sanity (390x844) without horizontal overflow
+    await page.setViewportSize({ width: 390, height: 844 });
+    const hasOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+    );
+    expect(hasOverflow).toBe(false);
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    // 2. Navigate from Homepage CTA to Login screen
+    await page.click("#home-primary-cta");
+    await expect(page).toHaveURL(/#login$/);
+    await expect(page.locator("#login-title")).toContainText("Acesse sua área de compras");
+
+    // 3. Validation blocks empty, malformed, and expired tokens with inline role="alert"
+    await page.click("#login-submit-btn");
+    await expect(page.locator("#login-error")).toBeVisible();
+    await expect(page.locator("#login-error")).toContainText("Cole um token Bearer JWT");
+
+    await page.fill("#login-token-input", "invalid-token");
+    await expect(page.locator("#login-token-preview")).toContainText("Formato inválido");
+    await page.click("#login-submit-btn");
+    await expect(page.locator("#login-error")).toContainText("formato inválido");
+
+    await page.fill("#login-token-input", EXPIRED_JWT);
+    await expect(page.locator("#login-token-preview")).toContainText("Token expirado");
+    await page.click("#login-submit-btn");
+    await expect(page.locator("#login-error")).toContainText("já expirou");
+
+    // 4. Valid JWT displays live claims preview and signs into App Shell (#assistant)
+    await page.fill("#login-token-input", SAMPLE_JWT);
+    await expect(page.locator("#login-token-preview")).toContainText("Formato válido · Ativo");
+    await expect(page.locator("#login-token-preview")).toContainText("joao");
+    await expect(page.locator("#login-token-preview")).toContainText("Gestor de TI");
+    await expect(page.locator("#login-token-preview")).toContainText("TI");
+    await page.click("#login-submit-btn");
+
+    await expect(page).toHaveURL(/#assistant$/);
+    await expect(page.locator("body")).not.toHaveClass(/is-public-route/);
+    await expect(page.locator("#session-chip")).toContainText("joao");
+
+    // 5. Authenticated root (/) lands directly inside App Shell (#assistant)
+    await page.goto("/");
+    await expect(page.locator("body")).not.toHaveClass(/is-public-route/);
+    await expect(page.locator("#assistant-workspace")).toBeVisible();
+
+    // 6. Visiting #login while authenticated shows active session banner & logout button
+    await page.goto("/#login?next=https://evil.example");
+    await expect(page.locator("#login-active-session")).toBeVisible();
+    await expect(page.locator("#login-active-session")).toContainText("joao");
+    // Open-redirect guard sends back to #assistant
+    await page.getByRole("button", { name: "Continuar como joao" }).click();
+    await expect(page).toHaveURL(/#assistant$/);
+
+    // 7. Safe ?next=orders redirect after login
+    await page.goto("/#login?next=orders");
+    await page.locator("#login-active-session").getByRole("button", { name: "Encerrar" }).click();
+    await expect(page.locator("#login-active-session")).toHaveCount(0);
+    await page.fill("#login-token-input", SAMPLE_JWT);
+    await page.click("#login-submit-btn");
+    await expect(page).toHaveURL(/#orders$/);
+    await expect(page.locator("body")).not.toHaveClass(/is-public-route/);
+
+    // 8. Homepage CTA updates for authenticated user
+    await page.goto("/#home");
+    await expect(page.locator("#home-primary-cta")).toContainText("Abrir produto");
   });
 });
