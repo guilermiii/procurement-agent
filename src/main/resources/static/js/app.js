@@ -15,6 +15,7 @@ import { cleanupSuppliersListeners, renderSuppliersView } from "./views/supplier
 const DT_FORMATTER = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "medium" });
 const LEADING_HASH_RE = /^#/;
 const PUBLIC_VIEWS = new Set(["home", "login"]);
+const HOME_SECTION_ANCHORS = new Set(["como-funciona", "recursos", "governanca"]);
 const VIEW_TITLES = {
   home: "Procurement Agent — Compras de TI com IA e Governança",
   login: "Entrar · Procurement Agent",
@@ -58,7 +59,7 @@ const { notify } = createBannerController({
 });
 
 let navigationSeq = 0;
-let pendingProgrammaticHash = null;
+let lastRenderedHash = null;
 
 function updateApprovalsBadge(count) {
   if (!approvalsBadge) return;
@@ -140,7 +141,8 @@ function updateSessionUi() {
     ["Status", session.isExpired ? "Expirado" : session.validFormat ? "Ativo" : "Formato inválido"],
   ];
   if (session.validFormat && session.exp !== null) {
-    items.push(["Expira em", DT_FORMATTER.format(new Date(session.exp * 1000))]);
+    const expDate = new Date(session.exp * 1000);
+    items.push(["Expira em", Number.isNaN(expDate.getTime()) ? "Data inválida" : DT_FORMATTER.format(expDate)]);
   }
   for (const [k, v] of items) {
     sessionPreview.append(el("span", {}, [el("strong", { text: `${k}: ` }), document.createTextNode(String(v))]));
@@ -200,17 +202,18 @@ const manualOrderModal = createManualOrderModal({
 });
 
 const VIEWS = {
-  home: () =>
+  home: (ctx) =>
     renderHomeView(publicRoot, notify, openSessionDialog, {
       navigate: (route) => navigate(route),
+      initialSection: ctx.initialSection || "",
     }),
   login: (ctx) =>
     renderLoginView(publicRoot, notify, openSessionDialog, {
       navigate: (route) => navigate(route),
       nextRoute: ctx.query.get("next") || "",
-      onSessionChange: () => {
+      onSessionChange: ({ subjectChanged = false } = {}) => {
         updateSessionUi();
-        if (!hasActiveSession()) {
+        if (!hasActiveSession() || subjectChanged) {
           updateApprovalsBadge(0);
         }
       },
@@ -252,8 +255,9 @@ const VIEWS = {
 
 async function navigate(route, updateHash = true) {
   const parsed = parseRouteInput(route);
+  const initialSection = HOME_SECTION_ANCHORS.has(parsed.view) ? parsed.view : "";
   const fallback = hasActiveSession() ? "assistant" : "home";
-  const target = VIEWS[parsed.view] ? parsed.view : fallback;
+  const target = initialSection ? "home" : VIEWS[parsed.view] ? parsed.view : fallback;
   const isPublic = PUBLIC_VIEWS.has(target);
   const seq = ++navigationSeq;
   const isActive = () => seq === navigationSeq;
@@ -284,14 +288,20 @@ async function navigate(route, updateHash = true) {
       btn.removeAttribute("aria-current");
     }
   });
-  const targetHash = parsed.queryString ? `#${target}?${parsed.queryString}` : `#${target}`;
+  const targetHash = initialSection
+    ? `#${initialSection}`
+    : parsed.queryString
+      ? `#${target}?${parsed.queryString}`
+      : `#${target}`;
   if (updateHash && location.hash !== targetHash) {
-    pendingProgrammaticHash = targetHash;
+    lastRenderedHash = targetHash;
     location.hash = targetHash;
+  } else {
+    lastRenderedHash = location.hash || "";
   }
   const query = updateHash ? parsed.query : currentHashQuery();
   try {
-    await VIEWS[target]({ isActive, query });
+    await VIEWS[target]({ isActive, query, initialSection });
   } catch (err) {
     if (isActive()) {
       notify(err?.message || "Erro inesperado ao carregar a tela.", "error");
@@ -319,12 +329,11 @@ if (sidebarBackdrop) {
 }
 
 window.addEventListener("hashchange", () => {
-  if (pendingProgrammaticHash && location.hash === pendingProgrammaticHash) {
-    pendingProgrammaticHash = null;
+  const currentHash = location.hash || "";
+  if (currentHash === lastRenderedHash) {
     return;
   }
-  pendingProgrammaticHash = null;
-  navigate(currentHashView(), false);
+  navigate(currentHash, false);
 });
 
 sessionChip.addEventListener("click", openSessionDialog);
@@ -341,15 +350,17 @@ sessionForm.addEventListener("submit", (e) => {
   e.preventDefault();
   const prevSub = decodeJwtSession(getToken())?.sub;
   const value = sessionTokenInput.value.trim();
+  const nextSub = decodeJwtSession(value)?.sub;
+  const subjectChanged = Boolean(prevSub && prevSub !== nextSub);
   setToken(value);
-  if (!value) {
+  if (!value || subjectChanged) {
     clearConversationStorageForSubject(prevSub);
     updateApprovalsBadge(0);
   }
   updateSessionUi();
   closeSessionDialog();
   notify(value ? "Sessão JWT salva." : "Sessão JWT removida.", "ok");
-  navigate(currentHashView(), false);
+  navigate(location.hash || currentHashView(), false);
 });
 
 sessionClearBtn.addEventListener("click", () => {

@@ -37,6 +37,27 @@ async function connectSession(page, token) {
   await page.click("#session-save-btn");
 }
 
+const PUBLIC_ROUTE_CLASS_RE = /is-public-route/;
+const LOGIN_HASH_RE = /#login$/;
+const LOGIN_ORDERS_HASH_RE = /#login\?next=orders$/;
+const ASSISTANT_HASH_RE = /#assistant$/;
+const ORDERS_HASH_RE = /#orders$/;
+const HOME_HASH_RE = /#home$/;
+
+const MARIA_USER_JWT = makeJwt({
+  sub: "maria",
+  roles: ["ROLE_EMPLOYEE"],
+  department_id: "TI",
+  exp: Math.floor(Date.now() / 1000) + 3600,
+});
+
+const EXTREME_EXP_JWT = makeJwt({
+  sub: "joao",
+  roles: ["ROLE_IT_MANAGER"],
+  department_id: "TI",
+  exp: 9999999999999,
+});
+
 test.describe("Procurement Agent Minimalist Frontend E2E", () => {
   test("1. JWT session chip: displays claims, expiry state, saves and clears token", async ({ page }) => {
     await page.route("**/api/**", (route) =>
@@ -4404,30 +4425,70 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
   test("Homepage and Login: public landing page, JWT validation, preview, deep-link redirect, and authenticated root", async ({
     page,
   }) => {
-    await page.route("**/api/**", (route) =>
-      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
-    );
+    await page.route("**/api/**", (route) => {
+      if (route.request().url().includes("/api/orders")) {
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify([
+            {
+              id: 901,
+              requester: "alice",
+              department: "TI",
+              itemName: "Monitor",
+              quantity: 1,
+              unitPrice: 1200,
+              totalAmount: 1200,
+              expenseType: "CAPEX",
+              status: "PENDING_APPROVAL",
+              budgetState: "RESERVED",
+              requiredApproverRole: "IT_MANAGER",
+              createdAt: "2026-12-28T10:00:00Z",
+              updatedAt: "2026-12-28T10:00:00Z",
+            },
+          ]),
+        });
+      }
+      return route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+    });
 
     // 1. Unauthenticated root renders public Homepage without app sidebar
     await page.goto("/");
-    await expect(page.locator("body")).toHaveClass(/is-public-route/);
+    await expect(page.locator("body")).toHaveClass(PUBLIC_ROUTE_CLASS_RE);
     await expect(page.locator("#home-hero-title")).toContainText("Compras de TI com IA e regras que nunca alucinam.");
     await expect(page.locator("#sidebar")).toBeHidden();
     await expect(page.locator(".home-module-card")).toHaveCount(6);
     await expect(page.locator(".home-doa-row")).toHaveCount(4);
+    // Ensure no nested aria-live region on public banner wrapper
+    await expect(page.locator("#public-banner-wrap")).not.toHaveAttribute("aria-live");
 
-    // Mobile layout sanity (390x844) without horizontal overflow
+    // Homepage section links work without hijacking router
+    await page.locator('.home-nav a[href="#recursos"]').click();
+    await expect(page.locator("#home-hero-title")).toBeVisible();
+    await expect(page.locator("body")).toHaveClass(PUBLIC_ROUTE_CLASS_RE);
+
+    // Direct anchor deep link renders Homepage and keeps section visible
+    await page.goto("/#governanca");
+    await expect(page.locator("body")).toHaveClass(PUBLIC_ROUTE_CLASS_RE);
+    await expect(page.locator("#governanca")).toBeVisible();
+
+    // Mobile layout sanity (390x844) without horizontal overflow on #home and #login
     await page.setViewportSize({ width: 390, height: 844 });
-    const hasOverflow = await page.evaluate(
+    const homeHasOverflow = await page.evaluate(
       () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
     );
-    expect(hasOverflow).toBe(false);
-    await page.setViewportSize({ width: 1280, height: 800 });
+    expect(homeHasOverflow).toBe(false);
 
     // 2. Navigate from Homepage CTA to Login screen
+    await page.goto("/#home");
     await page.click("#home-primary-cta");
-    await expect(page).toHaveURL(/#login$/);
+    await expect(page).toHaveURL(LOGIN_HASH_RE);
     await expect(page.locator("#login-title")).toContainText("Acesse sua área de compras");
+    const loginHasOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+    );
+    expect(loginHasOverflow).toBe(false);
+    await page.setViewportSize({ width: 1280, height: 800 });
 
     // 3. Validation blocks empty, malformed, and expired tokens with inline role="alert"
     await page.click("#login-submit-btn");
@@ -4444,6 +4505,10 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await page.click("#login-submit-btn");
     await expect(page.locator("#login-error")).toContainText("já expirou");
 
+    // Extreme exp claim must not throw RangeError
+    await page.fill("#login-token-input", EXTREME_EXP_JWT);
+    await expect(page.locator("#login-token-preview")).toContainText("Data inválida");
+
     // 4. Valid JWT displays live claims preview and signs into App Shell (#assistant)
     await page.fill("#login-token-input", SAMPLE_JWT);
     await expect(page.locator("#login-token-preview")).toContainText("Formato válido · Ativo");
@@ -4452,34 +4517,94 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator("#login-token-preview")).toContainText("TI");
     await page.click("#login-submit-btn");
 
-    await expect(page).toHaveURL(/#assistant$/);
-    await expect(page.locator("body")).not.toHaveClass(/is-public-route/);
+    await expect(page).toHaveURL(ASSISTANT_HASH_RE);
+    await expect(page.locator("body")).not.toHaveClass(PUBLIC_ROUTE_CLASS_RE);
     await expect(page.locator("#session-chip")).toContainText("joao");
 
     // 5. Authenticated root (/) lands directly inside App Shell (#assistant)
     await page.goto("/");
-    await expect(page.locator("body")).not.toHaveClass(/is-public-route/);
+    await expect(page.locator("body")).not.toHaveClass(PUBLIC_ROUTE_CLASS_RE);
     await expect(page.locator("#assistant-workspace")).toBeVisible();
 
-    // 6. Visiting #login while authenticated shows active session banner & logout button
-    await page.goto("/#login?next=https://evil.example");
-    await expect(page.locator("#login-active-session")).toBeVisible();
-    await expect(page.locator("#login-active-session")).toContainText("joao");
-    // Open-redirect guard sends back to #assistant
-    await page.getByRole("button", { name: "Continuar como joao" }).click();
-    await expect(page).toHaveURL(/#assistant$/);
+    // 6. Populate approvals badge via #orders, seed conversation key for joao, and test direct user switch resets both
+    await page.goto("/#orders");
+    await expect(page.locator("#approvals-badge")).toHaveText("1");
+    await page.evaluate(() => {
+      sessionStorage.setItem("procurement_agent_conversation_id:joao", "conv-joao-1");
+    });
+    await page.goto("/#login?next=suppliers");
+    await page.fill("#login-token-input", MARIA_USER_JWT);
+    await page.click("#login-submit-btn");
+    await expect(page.locator("#session-chip")).toContainText("maria");
+    await expect(page.locator("#approvals-badge")).toBeHidden();
+    const joaoConvAfterSwitch = await page.evaluate(() =>
+      sessionStorage.getItem("procurement_agent_conversation_id:joao"),
+    );
+    expect(joaoConvAfterSwitch).toBeNull();
 
-    // 7. Safe ?next=orders redirect after login
+    // 7. Visiting #login while authenticated shows active session banner & logout restores focus + cleans storage
+    await page.evaluate(() => {
+      sessionStorage.setItem("procurement_agent_conversation_id:maria", "conv-maria-1");
+    });
+    for (const unsafeNext of [
+      "https://evil.example",
+      "//evil.example",
+      "javascript:alert(1)",
+      "orders/extra",
+      "home",
+      "login",
+    ]) {
+      await page.goto(`/#login?next=${encodeURIComponent(unsafeNext)}`);
+      await expect(page.locator("#login-active-session")).toBeVisible();
+      await page.getByRole("button", { name: "Continuar como maria" }).click();
+      await expect(page).toHaveURL(ASSISTANT_HASH_RE);
+    }
+
+    // Logout clears storage, shows toast in #public-banner-wrap, and focuses token input
     await page.goto("/#login?next=orders");
     await page.locator("#login-active-session").getByRole("button", { name: "Encerrar" }).click();
     await expect(page.locator("#login-active-session")).toHaveCount(0);
+    await expect(page.locator("#login-token-input")).toBeFocused();
+    await expect(page.locator("#public-banner-wrap #banner")).toBeVisible();
+    const mariaConvAfterLogout = await page.evaluate(() =>
+      sessionStorage.getItem("procurement_agent_conversation_id:maria"),
+    );
+    expect(mariaConvAfterLogout).toBeNull();
+
+    // Expired/invalid token on root (/) lands on public Homepage
+    await page.evaluate((tok) => sessionStorage.setItem("procurement_jwt", tok), EXPIRED_JWT);
+    await page.goto("/");
+    await expect(page.locator("body")).toHaveClass(PUBLIC_ROUTE_CLASS_RE);
+    await expect(page.locator("#home-hero-title")).toBeVisible();
+
+    // Unauthorized 401 CTA in #orders preserves ?next=orders
+    await page.evaluate(() => sessionStorage.removeItem("procurement_jwt"));
+    await page.route("**/api/orders*", (route) =>
+      route.fulfill({
+        status: 401,
+        contentType: "application/problem+json",
+        body: JSON.stringify({ detail: "JWT ausente" }),
+      }),
+    );
+    await page.goto("/#orders");
+    await page.getByRole("link", { name: "Ir para login" }).click();
+    await expect(page).toHaveURL(LOGIN_ORDERS_HASH_RE);
+
+    // Safe ?next=orders redirect after login + browser back/forward
     await page.fill("#login-token-input", SAMPLE_JWT);
     await page.click("#login-submit-btn");
-    await expect(page).toHaveURL(/#orders$/);
-    await expect(page.locator("body")).not.toHaveClass(/is-public-route/);
+    await expect(page).toHaveURL(ORDERS_HASH_RE);
+    await expect(page.locator("body")).not.toHaveClass(PUBLIC_ROUTE_CLASS_RE);
 
-    // 8. Homepage CTA updates for authenticated user
-    await page.goto("/#home");
+    // Session dialog "Início" link and Homepage authenticated CTA
+    await page.click("#session-chip");
+    await page.click("#session-home-link");
+    await expect(page).toHaveURL(HOME_HASH_RE);
     await expect(page.locator("#home-primary-cta")).toContainText("Abrir produto");
+    await expect(page.locator('.home-footer a[href="#assistant"]')).toBeVisible();
+
+    // Browser back returns to #orders
+    await page.goBack();
+    await expect(page).toHaveURL(ORDERS_HASH_RE);
   });
 });
