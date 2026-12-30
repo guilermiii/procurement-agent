@@ -5,9 +5,9 @@ Agente de compras corporativas com IA, regras de negócio determinísticas, apro
 ## Invariantes Inegociáveis
 - **Regras determinísticas no backend:** dinheiro, alçada, fornecedor e SoD vivem em `service/` (com `BigDecimal`), nunca apenas no prompt ou no cliente.
 - **Fronteira *untrusted* do LLM:** nunca expor identidade, `Idempotency-Key` ou valores financeiros calculados como `@ToolParam`, nem derivar status transacional de texto livre do modelo.
-- **Migrations imutáveis:** nunca editar migrations Flyway já existentes (`V1..V16`); evoluir sempre via nova migration `Vn+1`.
+- **Migrations imutáveis:** nunca editar migrations Flyway já existentes; evoluir sempre via nova migration `Vn+1`.
 - **Padrões de código:** sem Lombok (`record` para DTOs), sem `System.out.println` (usar SLF4J) e nunca expor entidades JPA no `controller/`.
-- **Entrega & TDD:** spec em `docs/` → 1 slice vertical por vez → testes unitários + E2E primeiro (*Red → Green → Refactor*) → `mvn verify -DexcludedGroups=eval` verde → commit/push/PR para `develop`.
+- **Entrega & TDD:** spec em `docs/specs/` (*local-only*) → 1 slice vertical por vez → testes unitários + E2E primeiro (*Red → Green → Refactor*) → `mvn verify -DexcludedGroups=eval` verde → commit/push/PR para `develop`.
 
 ## Referências (ler sob demanda)
 - Padrões de backend e API: `.agents/rules/code-standards.md`
