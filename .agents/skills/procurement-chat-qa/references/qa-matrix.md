@@ -109,7 +109,7 @@ Validar com personas distintas (`USER` `TI`, outro `USER` `TI`, `USER` `Financei
 ## 5. Checklist de Reavaliação Pré-Merge (`pr-auditor`)
 
 - Sem Lombok (`record` para DTOs), sem `System.out.println` (SLF4J), sem entidades JPA no `controller/`.
-- Migrations Flyway `V1..V15` intactas (evolução só via `Vn+1`).
+- Migrations Flyway `V1..V16` intactas (evolução só via `Vn+1`).
 - Regras financeiras/alçada/fornecedor/SoD determinísticas no backend (`BigDecimal`).
 - Nenhum `@ToolParam` expõe identidade, `Idempotency-Key` ou valor calculado.
 - Testes unitários não mascaram pipelines reais (`CatalogLookupService.normalizeSearchTerm`, etc.) com mock identidade.

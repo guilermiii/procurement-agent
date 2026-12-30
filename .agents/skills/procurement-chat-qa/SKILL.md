@@ -18,7 +18,7 @@ Orquestra QA exaustivo do chat do **Procurement Agent** (conversas contínuas de
 - **Segredos protegidos:** nunca imprima, grave em JSON ou ecoe `JWT_SECRET`, `DEEPSEEK_API_KEY`, `CATALOG_EMBEDDINGS_API_KEY` ou JWTs completos. Use `scripts/run_qa_session.py` para mintar tokens efêmeros em memória.
 - **Fronteira de ambiente:** no host local, o app responde em `http://localhost:8088/` (`procurement-agent`) e o banco em `5432` (`procurement-postgres`). A porta `8080` pertence ao proxy do Plane — nunca confunda as duas.
 - **Entrada da UI (pós Homepage/Login):** `/` sem sessão exibe a **Homepage pública** (`#home`, sem sidebar); a autenticação JWT ocorre em **`/#login`** (com `?next=<view>`, validação inline e prévia de claims) ou via `#session-chip` ao abrir um deep link direto (`/#assistant`, `/#orders`, etc.). `/` com JWT válido abre diretamente `/#assistant`.
-- **Escopo excluído:** não altere Cloud CD (`PROCU-16`) nem edite migrations Flyway já existentes (`V1..V15`).
+- **Escopo excluído:** não altere Cloud CD (`PROCU-16`) nem edite migrations Flyway já existentes (`V1..V16`).
 - **Modo somente relatório:** se o usuário pedir explicitamente *"apenas testar"* ou *"sem alterar código"*, execute os Passos 1–3 e entregue o relatório sem abrir branch, subagente engenheiro ou PR.
 
 ## Recursos da Skill (carregar sob demanda)

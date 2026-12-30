@@ -1,6 +1,6 @@
 # Personas, Papéis RBAC e Matriz de Permissões
 
-Mapeamento entre as **personas de produto** ([conversational-agent.md](../prd/conversational-agent.md)) e os **papéis técnicos do JWT** aplicados por `SecurityConfig` e `JwtClaimExtractor`.
+Mapeamento entre as **personas de produto** ([conversational-agent.md](../prd/conversational-agent.md)) e os **papéis técnicos do JWT / usuários federados** aplicados por `SecurityConfig`, `JwtClaimExtractor` e `FederatedUserService` (`federated_users`, `V16`). Novos logins via GitHub/Google recebem por padrão `department_id = 'TI'` e `ROLE_EMPLOYEE`, e alterações de `roles_csv` ou `active = false` entram em vigor imediatamente nas requisições seguintes.
 
 ---
 
@@ -22,6 +22,8 @@ Mapeamento entre as **personas de produto** ([conversational-agent.md](../prd/co
 | Endpoint / Ação | Público | Autenticado (`EMPLOYEE`) | `IT_MANAGER` | `IT_DIRECTOR` | `ADMIN` | `OPS` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | Assets da UI (`/`, `/index.html`, `/styles/**`, `/js/**`) | Sim | Sim | Sim | Sim | Sim | Sim |
+| `GET /api/auth/providers`, `POST /api/auth/logout`, `/oauth2/**`, `/login/oauth2/**` | Sim | Sim | Sim | Sim | Sim | Sim |
+| `GET /api/auth/me` *(cookie `pa_session` ou `Authorization: Bearer`)* | Não (`401`) | Sim | Sim | Sim | Sim | Sim |
 | `/actuator/health`, `/liveness`, `/readiness` | Sim | Sim | Sim | Sim | Sim | Sim |
 | `/actuator/prometheus`, `/actuator/info` | Não (`401`) | Não (`403`) | Não (`403`) | Não (`403`) | Sim | Sim |
 | `POST /api/orders`, `POST /api/agent/orders`, `/stream`, `/confirm` | Não (`401`) | Sim | Sim | Sim | Sim | Sim |
@@ -39,13 +41,15 @@ Mapeamento entre as **personas de produto** ([conversational-agent.md](../prd/co
 
 ## 3. Matriz de Permissões por View da UI (`src/main/resources/static/`)
 
-| View (hash) | Autenticado comum | `IT_MANAGER` | `IT_DIRECTOR` | `ADMIN` |
-| :--- | :---: | :---: | :---: | :---: |
-| **Assistente IA (`#assistant`, default)** | Leitura + criação *(split-view 3 colunas)* | Leitura + criação | Leitura + criação | Leitura + criação |
-| **Pedidos (`#orders`)** | Leitura + criação *(tabela 6 colunas + modal)* | Leitura + criação | Leitura + criação | Leitura + criação |
-| **Aprovações (`#approvals`)** | Somente aviso `403` no backend | Decidir até N1 | Decidir N1 e N2 | Somente aviso `403` no backend |
-| **Orçamento & Estoque (`#resources`)** | Leitura | Leitura | Leitura | Leitura |
-| **Fornecedores & Catálogo (`#suppliers`)** | Somente leitura *(botões ocultos na UX)* | Somente leitura | Leitura + mutação *(modais CRUD)* | Leitura + mutação *(modais CRUD)* |
-| **Auditoria (`#audit`)** | Leitura *(ledger + drawer)* | Leitura | Leitura | Leitura |
+| View (hash) | Público | Autenticado comum | `IT_MANAGER` | `IT_DIRECTOR` | `ADMIN` |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Homepage (`#home`, default público)** | Sim | Sim | Sim | Sim | Sim |
+| **Login SSO (`#login` — GitHub / Google)** | Sim | Redireciona | Redireciona | Redireciona | Redireciona |
+| **Assistente IA (`#assistant`, default autenticado)** | Redireciona `#login` | Leitura + criação *(split-view 3 colunas)* | Leitura + criação | Leitura + criação | Leitura + criação |
+| **Pedidos (`#orders`)** | Redireciona `#login` | Leitura + criação *(tabela 6 colunas + modal)* | Leitura + criação | Leitura + criação | Leitura + criação |
+| **Aprovações (`#approvals`)** | Redireciona `#login` | Somente aviso `403` no backend | Decidir até N1 | Decidir N1 e N2 | Somente aviso `403` no backend |
+| **Orçamento & Estoque (`#resources`)** | Redireciona `#login` | Leitura | Leitura | Leitura | Leitura |
+| **Fornecedores & Catálogo (`#suppliers`)** | Redireciona `#login` | Somente leitura *(botões ocultos na UX)* | Somente leitura | Leitura + mutação *(modais CRUD)* | Leitura + mutação *(modais CRUD)* |
+| **Auditoria (`#audit`)** | Redireciona `#login` | Leitura *(ledger + drawer)* | Leitura | Leitura | Leitura |
 
-> **Regra de frontend:** a decodificação local do JWT na UI (`js/domain.js`) serve **exclusivamente para UX** (exibir sessão, aviso de SoD e ocultar botões admin). Toda autorização real ocorre no backend via Spring Security e `service/`.
+> **Regra de frontend:** a UI não armazena nem decodifica JWT no cliente (`HttpOnly` `pa_session`). Os metadados de sessão retornados por `GET /api/auth/me` (mantidos apenas em memória em `js/api.js`) servem **exclusivamente para UX** (exibir sessão, aviso de SoD e ocultar botões admin). Toda autorização real ocorre no backend via Spring Security, `FederatedUserService` e `service/`.

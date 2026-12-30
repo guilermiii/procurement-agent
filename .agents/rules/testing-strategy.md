@@ -9,12 +9,12 @@ Todo código e agente deste projeto deve seguir a separação em **3 camadas de 
 
 ## 1. Testes Unitários (`src/test/java/com/portfolio/procurement/service/`, `security/`, `observability/`)
 - **Ferramentas:** JUnit 5 + Mockito.
-- **Escopo:** Regras de negócio determinísticas (orçamento, alçadas de aprovação, transições de status, validações de fornecedor, extração de claims JWT e métricas).
+- **Escopo:** Regras de negócio determinísticas (orçamento, alçadas de aprovação, transições de status, validações de fornecedor, provisionamento federado, extração de claims JWT, segurança CSRF/cookie OAuth2 e métricas).
 - **Restrição:** Nunca chamar LLM nem subir banco de dados.
 
 ## 2. Testes de Integração, Concorrência e E2E (`src/test/java/com/portfolio/procurement/integration/`)
 - **Ferramentas:** Spring Boot Test + Testcontainers (`pgvector/pgvector:pg17`) + `TestJwtHelper` (reusar em vez de criar mocks JWT paralelos).
-- **Suítes de referência:** `ProcurementE2EIntegrationTest`, `ProcurementConcurrencyIntegrationTest`, `SecurityJwtIntegrationTest`, `BudgetHoldExpirationIntegrationTest`, `ObservabilityIntegrationTest`, `CatalogAndSupplierLookupIntegrationTest`, `MasterDataManagementIntegrationTest`, `AgentQueryModeIntegrationTest`, `AgentConversationIntegrationTest`, `CatalogInclusionRequestIntegrationTest`, `AgentConfirmationPreviewIntegrationTest`, `AgentStepStreamIntegrationTest`, `CatalogEmbeddingIntegrationTest`, `Wave1SecurityConcurrencyIntegrationTest` e `OpenApiContractTest`.
+- **Suítes de referência:** `ProcurementE2EIntegrationTest`, `ProcurementConcurrencyIntegrationTest`, `SecurityJwtIntegrationTest`, `FederatedAuthIntegrationTest`, `BudgetHoldExpirationIntegrationTest`, `ObservabilityIntegrationTest`, `CatalogAndSupplierLookupIntegrationTest`, `MasterDataManagementIntegrationTest`, `AgentQueryModeIntegrationTest`, `AgentConversationIntegrationTest`, `CatalogInclusionRequestIntegrationTest`, `AgentConfirmationPreviewIntegrationTest`, `AgentStepStreamIntegrationTest`, `CatalogEmbeddingIntegrationTest`, `Wave1SecurityConcurrencyIntegrationTest`, `PerformanceIndexesAndPaginationIntegrationTest`, `ReadScopingAndHeadersIntegrationTest`, `StaticAssetHttpCachingIntegrationTest` e `OpenApiContractTest` (`29` operações).
 - **Escopo obrigatório:**
   - **Idempotência:** requisições repetidas ou simultâneas com a mesma `Idempotency-Key` devem gerar no máximo **1 pedido**.
   - **Payload divergente:** mesma `Idempotency-Key` com dados diferentes deve retornar `409 Conflict`.
