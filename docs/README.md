@@ -46,6 +46,7 @@ docs/
 | Documento | Status | Resumo |
 | :--- | :--- | :--- |
 | [conversational-agent.md](prd/conversational-agent.md) | Approved v1 | Evolução *one-shot* → copiloto conversacional (*multi-turn*, modo consulta sem efeitos colaterais, busca flexível, itens fora do catálogo e chat guiado). |
+| [role-based-platform-and-executive-agent.md](prd/role-based-platform-and-executive-agent.md) | Approved v1 | Identidade Opção A (Plataforma com IA Embutida), entrada *Agent-First* + Backoffice sob demanda, RBAC estrito (Operacional vs Gestão), Agente Executivo com autonomia segura e evolução de Estoque, Fornecedores/Catálogo e Auditoria. |
 
 ---
 
