@@ -52,7 +52,8 @@ class AgentStepStreamingTest {
                         anyString(),
                         any(),
                         anyBoolean(),
-                        any()))
+                        any(),
+                        anyBoolean()))
                 .thenAnswer(
                         inv -> {
                             workerTraceId.set(MDC.get("traceId"));
@@ -125,7 +126,8 @@ class AgentStepStreamingTest {
                         anyString(),
                         any(),
                         anyBoolean(),
-                        any()))
+                        any(),
+                        anyBoolean()))
                 .thenAnswer(
                         inv -> {
                             workerTraceId.set(MDC.get("traceId"));
@@ -474,7 +476,8 @@ class AgentStepStreamingTest {
                         anyString(),
                         any(),
                         anyBoolean(),
-                        any()))
+                        any(),
+                        anyBoolean()))
                 .thenAnswer(
                         inv -> {
                             invocations.incrementAndGet();

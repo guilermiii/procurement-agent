@@ -1,8 +1,11 @@
 package com.portfolio.procurement.controller;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.portfolio.procurement.dto.ConversationDetailResponse;
+import com.portfolio.procurement.dto.ConversationMessageResponse;
 import com.portfolio.procurement.dto.ConversationSummaryResponse;
 import com.portfolio.procurement.security.JwtClaimExtractor;
+import com.portfolio.procurement.security.OperationalRedactionSupport;
 import com.portfolio.procurement.service.ConversationService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
@@ -30,11 +33,15 @@ public class AgentConversationController {
 
     private final ConversationService conversationService;
     private final JwtClaimExtractor jwtClaimExtractor;
+    private final ObjectMapper objectMapper;
 
     public AgentConversationController(
-            ConversationService conversationService, JwtClaimExtractor jwtClaimExtractor) {
+            ConversationService conversationService,
+            JwtClaimExtractor jwtClaimExtractor,
+            ObjectMapper objectMapper) {
         this.conversationService = conversationService;
         this.jwtClaimExtractor = jwtClaimExtractor;
+        this.objectMapper = objectMapper;
     }
 
     @GetMapping
@@ -66,7 +73,44 @@ public class AgentConversationController {
     public ConversationDetailResponse getConversation(
             @PathVariable UUID conversationId, JwtAuthenticationToken authentication) {
         String ownerSub = jwtClaimExtractor.extractSubject(authentication.getToken());
-        return conversationService.getConversationDetail(conversationId, ownerSub);
+        ConversationDetailResponse detail =
+                conversationService.getConversationDetail(conversationId, ownerSub);
+        if (jwtClaimExtractor.hasPrivilegedReadAccess(authentication)) {
+            return detail;
+        }
+        List<ConversationMessageResponse> redactedMessages =
+                detail.messages().stream()
+                        .map(
+                                m -> {
+                                    String ruleTriggered =
+                                            OperationalRedactionSupport.extractRuleTriggered(
+                                                    m.structuredPayload(), objectMapper);
+                                    String redactedContent =
+                                            OperationalRedactionSupport.redactRejectionReason(
+                                                    ruleTriggered, m.content());
+                                    return new ConversationMessageResponse(
+                                            m.id(),
+                                            m.idempotencyKey(),
+                                            m.role(),
+                                            redactedContent,
+                                            m.responseMode(),
+                                            m.purchaseOrderId(),
+                                            OperationalRedactionSupport.redactStructuredPayloadJson(
+                                                    m.structuredPayload(), objectMapper),
+                                            m.promptTokens(),
+                                            m.completionTokens(),
+                                            m.estimatedCostUsd(),
+                                            m.createdAt());
+                                })
+                        .toList();
+        return new ConversationDetailResponse(
+                detail.conversationId(),
+                detail.department(),
+                detail.status(),
+                detail.expiresAt(),
+                detail.createdAt(),
+                detail.updatedAt(),
+                redactedMessages);
     }
 
     @DeleteMapping("/{conversationId}")

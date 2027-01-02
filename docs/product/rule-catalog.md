@@ -46,6 +46,9 @@
 | `RN-25` | `SSE` | Classificacao de falhas upstream de IA | `UpstreamAiFailureSupport` | `LLM_TIMEOUT`, `LLM_UNAVAILABLE` | Mapeia timeouts de LLM para 504 LLM_TIMEOUT e indisponibilidade transitoria para 502 LLM_UNAVAILABLE. |
 | `RN-26` | `CATALOG_INCLUSION` | Solicitacao, deduplicacao e triagem de inclusao no catalogo | `CatalogInclusionRequestService` | `CATALOG_INCLUSION_ALREADY_PENDING`, `CATALOG_INCLUSION_APPROVED`, `CATALOG_INCLUSION_REJECTED`, `CATALOG_INCLUSION_REQUESTED`, `CATALOG_ITEM_ALREADY_EXISTS`, `INVALID_HOMOLOGATION_DATA`, `INVALID_TRIAGE_DECISION` | Deduplica PENDING_TRIAGE por item normalizado (409), exige FOR UPDATE na triagem e sanctioned=true explicito ao aprovar. |
 | `RN-27` | `LGPD` | Retencao e expurgo LGPD automatico em 3 estagios | `ConversationExpirationJob#expireAndPurgeConversations` | — | Expira conversas ACTIVE vencidas (P30D), purga EXPIRED apos P7D preservando POs/audit_logs e remove chaves idempotentes sem PO apos P37D. |
+| `RN-28` | `SECURITY` | Bloqueio estrito de endpoints gerenciais para perfil operacional | `SecurityConfig` | — | Restringe GET /api/budgets/**, /api/inventory/**, /api/suppliers/** e /api/audit/** a papeis privilegiados (403 para operacional). |
+| `RN-29` | `AGENT_BOUNDARY` | Segregacao de tools e contexto do agente (operacional vs privilegiado) | `ProcurementTools#searchCatalog` | — | Exige CTX_PRIVILEGED_READ para getDepartmentBudgets e listQuotesForItem (fail-closed) e redige dados gerenciais de catalogo/estoque para perfil operacional. |
+| `RN-30` | `SECURITY` | Projecao sanitizada de GET /api/catalog para perfil operacional | `CatalogController#listCatalog` | — | Redige referenceUnitPrice, expenseType, availableInternalQuantity e activeQuotesCount como null para usuarios sem papel privilegiado. |
 
 ---
 

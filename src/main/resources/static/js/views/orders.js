@@ -1,5 +1,11 @@
-import { api } from "../api.js";
-import { describeApproverRole, describeBudgetState, describeExpenseType, describeRuleTriggered } from "../domain.js";
+import { api, getCurrentSession } from "../api.js";
+import {
+  describeApproverRole,
+  describeBudgetState,
+  describeExpenseType,
+  describeRuleTriggered,
+  isPrivilegedSession,
+} from "../domain.js";
 import {
   buildActorBadge,
   buildOrderStepper,
@@ -102,7 +108,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
       ]),
       order.rejectionReason ? el("p", { class: "result-reason", text: order.rejectionReason }) : null,
       ruleDesc?.code ? el("span", { class: "code-hint", text: `Regra: ${ruleDesc.label} (${ruleDesc.code})` }) : null,
-      order.id != null
+      order.id != null && isPrivilegedSession(getCurrentSession())
         ? el("div", { class: "actions orders-result-actions" }, [
             el("a", {
               class: "btn btn-secondary btn-link",
@@ -214,7 +220,11 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     }
     loadingCloseBtn.focus();
 
-    const [orderRes, auditRes] = await Promise.allSettled([api.getOrder(orderId), api.listOrderAudit(orderId)]);
+    const privileged = isPrivilegedSession(getCurrentSession());
+    const [orderRes, auditRes] = await Promise.allSettled([
+      api.getOrder(orderId),
+      privileged ? api.listOrderAudit(orderId) : Promise.resolve([]),
+    ]);
     if (!isActive() || seq !== detailSeq) return;
 
     if (orderRes.status !== "fulfilled") {
@@ -302,7 +312,7 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
     }
 
     const techDetails = el("details", { id: "order-tech-details", class: "disclosure drawer-section" }, [
-      el("summary", { text: "Detalhes técnicos e auditoria" }),
+      el("summary", { text: privileged ? "Detalhes técnicos e auditoria" : "Detalhes do pedido" }),
       el("div", { class: "disclosure-body" }, [
         el("div", { class: "detail-grid" }, [
           el("div", {}, [
@@ -312,37 +322,45 @@ export async function renderOrdersView(root, notify, onOpenSession, options = {}
               text: ruleDesc.code ? `${ruleDesc.label} (${ruleDesc.code})` : "-",
             }),
           ]),
-          el("div", {}, [
-            el("div", { class: "detail-field-label", text: "Códigos técnicos" }),
-            el("div", {
-              class: "detail-field-value mono",
-              text: [expenseDesc.code, budgetDesc.code].filter(Boolean).join(" · ") || "-",
-            }),
-          ]),
-          el("div", {}, [
-            el("div", { class: "detail-field-label", text: "Tokens" }),
-            el("div", { class: "detail-field-value tabular-nums", text: String(totalTokensSummary) }),
-          ]),
-          el("div", {}, [
-            el("div", { class: "detail-field-label", text: "Custo estimado (USD)" }),
-            el("div", { class: "detail-field-value tabular-nums", text: formatUsd(totalCostSummary) }),
-          ]),
+          privileged
+            ? el("div", {}, [
+                el("div", { class: "detail-field-label", text: "Códigos técnicos" }),
+                el("div", {
+                  class: "detail-field-value mono",
+                  text: [expenseDesc.code, budgetDesc.code].filter(Boolean).join(" · ") || "-",
+                }),
+              ])
+            : null,
+          privileged
+            ? el("div", {}, [
+                el("div", { class: "detail-field-label", text: "Tokens" }),
+                el("div", { class: "detail-field-value tabular-nums", text: String(totalTokensSummary) }),
+              ])
+            : null,
+          privileged
+            ? el("div", {}, [
+                el("div", { class: "detail-field-label", text: "Custo estimado (USD)" }),
+                el("div", { class: "detail-field-value tabular-nums", text: formatUsd(totalCostSummary) }),
+              ])
+            : null,
           el("div", {}, [
             el("div", { class: "detail-field-label", text: "Atualizado em" }),
             el("div", { class: "detail-field-value tabular-nums", text: formatDateTime(order.updatedAt) }),
           ]),
         ]),
-        el("div", { class: "drawer-section" }, [
-          el("div", { class: "card-header" }, [
-            el("h3", { text: "Histórico de auditoria" }),
-            el("a", {
-              class: "btn btn-secondary btn-link",
-              href: `#audit?orderId=${encodeURIComponent(order.id)}`,
-              text: "Ver trilha de auditoria",
-            }),
-          ]),
-          auditSectionBody,
-        ]),
+        privileged
+          ? el("div", { class: "drawer-section" }, [
+              el("div", { class: "card-header" }, [
+                el("h3", { text: "Histórico de auditoria" }),
+                el("a", {
+                  class: "btn btn-secondary btn-link",
+                  href: `#audit?orderId=${encodeURIComponent(order.id)}`,
+                  text: "Ver trilha de auditoria",
+                }),
+              ]),
+              auditSectionBody,
+            ])
+          : null,
       ]),
     ]);
 

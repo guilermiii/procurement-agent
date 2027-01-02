@@ -194,7 +194,7 @@ class ProcurementAgentTest {
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
         when(reqSpec.messages(anyList())).thenReturn(reqSpec);
-        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolCallbacks(any(ToolCallback[].class))).thenReturn(reqSpec);
         when(reqSpec.toolContext(any())).thenReturn(reqSpec);
         when(reqSpec.call()).thenReturn(callSpec);
         when(callSpec.chatResponse()).thenReturn(null);
@@ -278,7 +278,7 @@ class ProcurementAgentTest {
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
         when(reqSpec.messages(anyList())).thenReturn(reqSpec);
-        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolCallbacks(any(ToolCallback[].class))).thenReturn(reqSpec);
         when(reqSpec.toolContext(any())).thenReturn(reqSpec);
         when(reqSpec.call()).thenReturn(callSpec);
         when(callSpec.chatResponse()).thenReturn(null);
@@ -333,7 +333,7 @@ class ProcurementAgentTest {
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
         when(reqSpec.messages(anyList())).thenReturn(reqSpec);
-        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolCallbacks(any(ToolCallback[].class))).thenReturn(reqSpec);
         when(reqSpec.toolContext(any())).thenReturn(reqSpec);
         when(reqSpec.call()).thenReturn(callSpec);
         when(callSpec.chatResponse()).thenReturn(null);
@@ -433,7 +433,7 @@ class ProcurementAgentTest {
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
         when(reqSpec.messages(anyList())).thenReturn(reqSpec);
-        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolCallbacks(any(ToolCallback[].class))).thenReturn(reqSpec);
         when(reqSpec.toolContext(any())).thenReturn(reqSpec);
         when(reqSpec.call()).thenReturn(callSpec);
         when(callSpec.chatResponse()).thenReturn(null);
@@ -497,7 +497,7 @@ class ProcurementAgentTest {
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
         when(reqSpec.messages(anyList())).thenReturn(reqSpec);
-        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolCallbacks(any(ToolCallback[].class))).thenReturn(reqSpec);
         when(reqSpec.toolContext(any())).thenReturn(reqSpec);
         when(reqSpec.call()).thenReturn(callSpec);
         when(callSpec.chatResponse()).thenReturn(null);
@@ -640,7 +640,8 @@ class ProcurementAgentTest {
             when(idempotencyService.computeAgentHash("gui", "TI", query)).thenReturn(hash);
             when(idempotencyService.findAndValidate(key, hash)).thenReturn(Optional.empty());
 
-            AgentOrderResponse resp = agent.handleRequest(key, "gui", "TI", query);
+            AgentOrderResponse resp =
+                    agent.handleRequest(key, "gui", "TI", query, null, false, true);
 
             assertThat(resp.responseMode()).isEqualTo(AgentResponseMode.QUERY);
             assertThat(resp.status()).isNull();
@@ -844,7 +845,7 @@ class ProcurementAgentTest {
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
         when(reqSpec.messages(anyList())).thenReturn(reqSpec);
-        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolCallbacks(any(ToolCallback[].class))).thenReturn(reqSpec);
         when(reqSpec.toolContext(any())).thenReturn(reqSpec);
         when(reqSpec.call()).thenReturn(callSpec);
         when(callSpec.chatResponse()).thenReturn(null);
@@ -951,7 +952,7 @@ class ProcurementAgentTest {
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
         when(reqSpec.messages(anyList())).thenReturn(reqSpec);
-        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolCallbacks(any(ToolCallback[].class))).thenReturn(reqSpec);
         when(reqSpec.toolContext(any())).thenReturn(reqSpec);
         when(reqSpec.call()).thenReturn(callSpec);
         when(callSpec.chatResponse()).thenReturn(null);
@@ -1104,7 +1105,7 @@ class ProcurementAgentTest {
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
         when(reqSpec.messages(anyList())).thenReturn(reqSpec);
-        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolCallbacks(any(ToolCallback[].class))).thenReturn(reqSpec);
         when(reqSpec.toolContext(any())).thenReturn(reqSpec);
         when(reqSpec.call()).thenReturn(callSpec);
         when(callSpec.chatResponse()).thenReturn(null);
@@ -1283,7 +1284,7 @@ class ProcurementAgentTest {
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
         when(reqSpec.messages(anyList())).thenReturn(reqSpec);
-        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolCallbacks(any(ToolCallback[].class))).thenReturn(reqSpec);
         ArgumentCaptor<java.util.Map<String, Object>> ctxCaptor =
                 ArgumentCaptor.forClass(java.util.Map.class);
         when(reqSpec.toolContext(ctxCaptor.capture())).thenReturn(reqSpec);
@@ -1311,7 +1312,7 @@ class ProcurementAgentTest {
                                             new BigDecimal("1000.00"),
                                             ExpenseType.OPEX,
                                             0,
-                                            3));
+                                            3L));
                             return new org.springframework.ai.chat.model.ChatResponse(
                                     List.of(
                                             new org.springframework.ai.chat.model.Generation(
@@ -1386,7 +1387,7 @@ class ProcurementAgentTest {
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
         when(reqSpec.messages(anyList())).thenReturn(reqSpec);
-        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolCallbacks(any(ToolCallback[].class))).thenReturn(reqSpec);
         when(reqSpec.toolContext(any())).thenReturn(reqSpec);
         when(reqSpec.call()).thenReturn(callSpec);
         when(callSpec.chatResponse())
@@ -1477,7 +1478,7 @@ class ProcurementAgentTest {
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
         when(reqSpec.messages(anyList())).thenReturn(reqSpec);
-        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolCallbacks(any(ToolCallback[].class))).thenReturn(reqSpec);
         ArgumentCaptor<java.util.Map<String, Object>> ctxCaptor =
                 ArgumentCaptor.forClass(java.util.Map.class);
         when(reqSpec.toolContext(ctxCaptor.capture())).thenReturn(reqSpec);
@@ -1539,7 +1540,7 @@ class ProcurementAgentTest {
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
         when(reqSpec.messages(anyList())).thenReturn(reqSpec);
-        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolCallbacks(any(ToolCallback[].class))).thenReturn(reqSpec);
         when(reqSpec.toolContext(any())).thenReturn(reqSpec);
         when(reqSpec.call()).thenReturn(callSpec);
         when(callSpec.chatResponse())
@@ -1594,7 +1595,7 @@ class ProcurementAgentTest {
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
         when(reqSpec.messages(anyList())).thenReturn(reqSpec);
-        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolCallbacks(any(ToolCallback[].class))).thenReturn(reqSpec);
         ArgumentCaptor<java.util.Map<String, Object>> ctxCaptor =
                 ArgumentCaptor.forClass(java.util.Map.class);
         when(reqSpec.toolContext(ctxCaptor.capture())).thenReturn(reqSpec);
@@ -1673,7 +1674,7 @@ class ProcurementAgentTest {
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
         when(reqSpec.messages(anyList())).thenReturn(reqSpec);
-        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolCallbacks(any(ToolCallback[].class))).thenReturn(reqSpec);
         when(reqSpec.toolContext(any())).thenReturn(reqSpec);
         when(reqSpec.call()).thenReturn(callSpec);
         when(callSpec.chatResponse()).thenReturn(null);
@@ -1736,7 +1737,7 @@ class ProcurementAgentTest {
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
         when(reqSpec.messages(anyList())).thenReturn(reqSpec);
-        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolCallbacks(any(ToolCallback[].class))).thenReturn(reqSpec);
         when(reqSpec.toolContext(any())).thenReturn(reqSpec);
         when(reqSpec.call()).thenReturn(callSpec);
         when(callSpec.chatResponse()).thenReturn(null);
@@ -1811,7 +1812,7 @@ class ProcurementAgentTest {
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
         when(reqSpec.messages(anyList())).thenReturn(reqSpec);
-        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolCallbacks(any(ToolCallback[].class))).thenReturn(reqSpec);
         when(reqSpec.toolContext(any())).thenReturn(reqSpec);
         when(reqSpec.call()).thenReturn(callSpec);
         when(callSpec.chatResponse()).thenReturn(null);
@@ -1889,7 +1890,7 @@ class ProcurementAgentTest {
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
         when(reqSpec.messages(anyList())).thenReturn(reqSpec);
-        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolCallbacks(any(ToolCallback[].class))).thenReturn(reqSpec);
         when(reqSpec.toolContext(any())).thenReturn(reqSpec);
         when(reqSpec.call()).thenReturn(callSpec);
         when(callSpec.chatResponse()).thenReturn(null);
@@ -1983,7 +1984,7 @@ class ProcurementAgentTest {
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
         when(reqSpec.messages(anyList())).thenReturn(reqSpec);
-        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolCallbacks(any(ToolCallback[].class))).thenReturn(reqSpec);
         when(reqSpec.toolContext(any())).thenReturn(reqSpec);
         when(reqSpec.call()).thenReturn(callSpec);
         when(callSpec.chatResponse()).thenReturn(null);
@@ -2088,7 +2089,7 @@ class ProcurementAgentTest {
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
         when(reqSpec.messages(anyList())).thenReturn(reqSpec);
-        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolCallbacks(any(ToolCallback[].class))).thenReturn(reqSpec);
         when(reqSpec.toolContext(any())).thenReturn(reqSpec);
         when(reqSpec.call()).thenReturn(callSpec);
         when(callSpec.chatResponse()).thenReturn(null);
@@ -2180,7 +2181,7 @@ class ProcurementAgentTest {
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
         when(reqSpec.messages(anyList())).thenReturn(reqSpec);
-        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolCallbacks(any(ToolCallback[].class))).thenReturn(reqSpec);
         @SuppressWarnings("unchecked")
         ArgumentCaptor<java.util.Map<String, Object>> ctxCaptor =
                 ArgumentCaptor.forClass(java.util.Map.class);
@@ -2301,7 +2302,7 @@ class ProcurementAgentTest {
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
         when(reqSpec.messages(anyList())).thenReturn(reqSpec);
-        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolCallbacks(any(ToolCallback[].class))).thenReturn(reqSpec);
         @SuppressWarnings("unchecked")
         ArgumentCaptor<java.util.Map<String, Object>> ctxCaptor =
                 ArgumentCaptor.forClass(java.util.Map.class);
@@ -2386,7 +2387,7 @@ class ProcurementAgentTest {
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
         when(reqSpec.messages(anyList())).thenReturn(reqSpec);
-        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolCallbacks(any(ToolCallback[].class))).thenReturn(reqSpec);
         @SuppressWarnings("unchecked")
         ArgumentCaptor<java.util.Map<String, Object>> ctxCaptor =
                 ArgumentCaptor.forClass(java.util.Map.class);
@@ -2562,7 +2563,7 @@ class ProcurementAgentTest {
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
         when(reqSpec.messages(anyList())).thenReturn(reqSpec);
-        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolCallbacks(any(ToolCallback[].class))).thenReturn(reqSpec);
         when(reqSpec.toolContext(any()))
                 .thenAnswer(
                         inv -> {
@@ -2634,7 +2635,7 @@ class ProcurementAgentTest {
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
         when(reqSpec.messages(anyList())).thenReturn(reqSpec);
-        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolCallbacks(any(ToolCallback[].class))).thenReturn(reqSpec);
         when(reqSpec.toolContext(any())).thenReturn(reqSpec);
         when(reqSpec.call()).thenReturn(callSpec);
         when(callSpec.chatResponse()).thenReturn(null);
@@ -2745,7 +2746,7 @@ class ProcurementAgentTest {
         when(chatClient.prompt()).thenReturn(reqSpec);
         when(reqSpec.system(anyString())).thenReturn(reqSpec);
         when(reqSpec.messages(anyList())).thenReturn(reqSpec);
-        when(reqSpec.tools(any(Object.class))).thenReturn(reqSpec);
+        when(reqSpec.toolCallbacks(any(ToolCallback[].class))).thenReturn(reqSpec);
         when(reqSpec.toolContext(any())).thenReturn(reqSpec);
         when(reqSpec.call()).thenReturn(callSpec);
         when(callSpec.chatResponse()).thenReturn(null);

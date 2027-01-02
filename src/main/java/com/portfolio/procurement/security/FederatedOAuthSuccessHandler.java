@@ -72,7 +72,7 @@ public class FederatedOAuthSuccessHandler implements AuthenticationSuccessHandle
                     user.getProvider(),
                     user.getAppSubject(),
                     user.getDepartmentId());
-            response.sendRedirect(safeRedirectTarget(nextRoute));
+            response.sendRedirect(safeRedirectTarget(nextRoute, roles));
         } catch (FederatedAccountDisabledException ex) {
             log.warn("Conta federada desativada provider={}", registrationId);
             response.addHeader(
@@ -88,7 +88,14 @@ public class FederatedOAuthSuccessHandler implements AuthenticationSuccessHandle
         }
     }
 
-    private String safeRedirectTarget(String nextRoute) {
+    private String safeRedirectTarget(String nextRoute, List<String> roles) {
+        boolean privileged =
+                roles != null
+                        && roles.stream()
+                                .anyMatch(JwtClaimExtractor.PRIVILEGED_READ_ROLES::contains);
+        if (!privileged) {
+            return "orders".equals(nextRoute) ? "/#orders" : "/#assistant";
+        }
         return switch (nextRoute) {
             case "orders" -> "/#orders";
             case "approvals" -> "/#approvals";

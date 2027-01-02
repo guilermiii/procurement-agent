@@ -73,7 +73,7 @@ class BusinessRuleCatalogTest {
     }
 
     @Test
-    void productionClassesShouldCoverAllRulesRn00ThroughRn27() {
+    void productionClassesShouldCoverAllRulesRn00ThroughRn30() {
         List<BusinessRuleCatalogGenerator.RuleEntry> entries =
                 BusinessRuleCatalogGenerator.extractFromProductionClasses();
         Set<String> coveredRuleIds =
@@ -81,7 +81,7 @@ class BusinessRuleCatalogTest {
                         .map(BusinessRuleCatalogGenerator.RuleEntry::ruleId)
                         .collect(Collectors.toSet());
 
-        for (int i = 0; i <= 27; i++) {
+        for (int i = 0; i <= 30; i++) {
             String expected = String.format("RN-%02d", i);
             assertThat(coveredRuleIds)
                     .as("Missing @BusinessRule annotation for %s", expected)

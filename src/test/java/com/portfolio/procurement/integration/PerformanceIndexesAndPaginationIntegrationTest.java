@@ -267,17 +267,9 @@ class PerformanceIndexesAndPaginationIntegrationTest extends AbstractPostgresInt
                                     .getContentAsString());
             assertThat(auditPage).hasSize(2);
 
-            JsonNode aliceAudit =
-                    readJsonArray(
-                            mockMvc.perform(
-                                            get("/api/audit?limit=1&page=0")
-                                                    .header("Authorization", aliceBearer))
-                                    .andExpect(status().isOk())
-                                    .andReturn()
-                                    .getResponse()
-                                    .getContentAsString());
-            assertThat(aliceAudit).hasSize(1);
-            assertThat(aliceAudit.get(0).get("requester").asText()).isEqualTo(alice);
+            // Non-privileged employee receives 403 on GET /api/audit (RN-28)
+            mockMvc.perform(get("/api/audit?limit=1&page=0").header("Authorization", aliceBearer))
+                    .andExpect(status().isForbidden());
 
             // GET /api/catalog/inclusion-requests pagination + status + anti-IDOR
             JsonNode incPage =

@@ -33,7 +33,7 @@ public class JwtClaimExtractor {
     public static final String ROLE_ADMIN = "ROLE_ADMIN";
     public static final String ROLE_OPS = "ROLE_OPS";
 
-    private static final Set<String> PRIVILEGED_READ_ROLES =
+    public static final Set<String> PRIVILEGED_READ_ROLES =
             Set.of(ROLE_IT_COORDINATOR, ROLE_IT_MANAGER, ROLE_IT_DIRECTOR, ROLE_ADMIN, ROLE_OPS);
 
     public String extractSubject(Jwt jwt) {

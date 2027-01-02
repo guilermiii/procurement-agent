@@ -487,4 +487,58 @@ class AgentConfirmationPreviewIntegrationTest extends AbstractPostgresIntegratio
                                     .doesNotContain("confirmOrder(");
                         });
     }
+
+    @Test
+    void confirmOrderRedactsSuboptimalQuote422ForOperationalCaller() throws Exception {
+        CatalogItem monitor =
+                catalogItemRepository
+                        .findByNormalizedItemName("monitor 27 polegadas")
+                        .orElseThrow();
+        List<Quote> activeQuotes =
+                quoteRepository.findByCatalogItemIdAndSupplierStatus(
+                        monitor.getId(), com.portfolio.procurement.model.SupplierStatus.ACTIVE);
+        Quote cheapest =
+                activeQuotes.stream()
+                        .min(java.util.Comparator.comparing(Quote::getUnitPrice))
+                        .orElseThrow();
+        Quote pricier =
+                activeQuotes.stream()
+                        .filter(q -> q.getUnitPrice().compareTo(cheapest.getUnitPrice()) > 0)
+                        .findFirst()
+                        .orElseThrow();
+
+        String requester = "subopt-" + UUID.randomUUID().toString().substring(0, 8);
+        String bearer = "Bearer " + TestJwtHelper.token(requester, "TI", List.of("EMPLOYEE"));
+        String body =
+                objectMapper.writeValueAsString(
+                        java.util.Map.of(
+                                "itemName",
+                                "monitor 27 polegadas",
+                                "quantity",
+                                1,
+                                "supplierId",
+                                pricier.getSupplier().getId(),
+                                "expectedUnitPrice",
+                                pricier.getUnitPrice(),
+                                "expectedTotalAmount",
+                                pricier.getUnitPrice(),
+                                "justification",
+                                "Monitor especifico"));
+
+        mockMvc.perform(
+                        post("/api/agent/orders/confirm")
+                                .header("Authorization", bearer)
+                                .header("Idempotency-Key", "subopt-" + UUID.randomUUID())
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(body))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(
+                        result -> {
+                            String json = result.getResponse().getContentAsString();
+                            org.assertj.core.api.Assertions.assertThat(json)
+                                    .contains("SUBOPTIMAL_QUOTE_SELECTED")
+                                    .contains("Existe cotacao elegivel mais vantajosa no catalogo.")
+                                    .doesNotContain(cheapest.getSupplier().getName());
+                        });
+    }
 }
