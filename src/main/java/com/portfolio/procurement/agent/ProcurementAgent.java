@@ -26,6 +26,7 @@ import com.portfolio.procurement.repository.InternalInventoryRepository;
 import com.portfolio.procurement.repository.PurchaseOrderRepository;
 import com.portfolio.procurement.rules.BusinessRule;
 import com.portfolio.procurement.rules.RuleCode;
+import com.portfolio.procurement.security.OperationalRedactionSupport;
 import com.portfolio.procurement.service.AgentIntentClassifier;
 import com.portfolio.procurement.service.AuditService;
 import com.portfolio.procurement.service.CatalogLookupService;
@@ -595,9 +596,20 @@ public final class ProcurementAgent {
                             request.expectedApproverRole(),
                             request.expectedPredictedStatus(),
                             request.expectedDeliveryDays());
-            OrderService.CreateOrderResult result =
-                    orderService.confirmOrderForAgent(
-                            idempotencyKey, createReq, requestHash, expectedPreview);
+            OrderService.CreateOrderResult result;
+            try {
+                result =
+                        orderService.confirmOrderForAgent(
+                                idempotencyKey, createReq, requestHash, expectedPreview);
+            } catch (UnprocessableEntityException ex) {
+                if (!privilegedRead) {
+                    throw new UnprocessableEntityException(
+                            ex.getRuleTriggered(),
+                            OperationalRedactionSupport.redactRejectionReason(
+                                    ex.getRuleTriggered(), ex.getMessage()));
+                }
+                throw ex;
+            }
             PurchaseOrder po = result.order();
             String resolvedBeneficiary =
                     po.getBeneficiaryTeam() != null
@@ -638,6 +650,10 @@ public final class ProcurementAgent {
                             0,
                             BigDecimal.ZERO);
 
+            if (!privilegedRead) {
+                confirmedResponse = confirmedResponse.redactForOperational();
+            }
+
             confirmedResponse =
                     persistConversationTurnAfterCommittedOrder(
                             conversationId,
@@ -653,7 +669,11 @@ public final class ProcurementAgent {
             if (result.created()) {
                 Optional<AgentOrderResponse> raceWinner =
                         persistIdempotencyPayloadOrReplay(
-                                idempotencyKey, requestHash, po.getId(), confirmedResponse);
+                                idempotencyKey,
+                                requestHash,
+                                po.getId(),
+                                confirmedResponse,
+                                privilegedRead);
                 if (raceWinner.isPresent()) {
                     return raceWinner.get();
                 }
@@ -671,7 +691,7 @@ public final class ProcurementAgent {
                     po.getId(),
                     po.getStatus().name(),
                     result.created());
-            return privilegedRead ? confirmedResponse : confirmedResponse.redactForOperational();
+            return confirmedResponse;
         } finally {
             if (lockAcquired) {
                 conversationService.releaseTurnLock(conversationId, idempotencyKey);
@@ -752,12 +772,17 @@ public final class ProcurementAgent {
                         completionTokens,
                         cost);
 
+        if (!privilegedRead) {
+            queryResponse = queryResponse.redactForOperational();
+        }
+
         queryResponse =
                 persistConversationTurnIfEnabled(
                         conversationId, requester, effectiveDepartment, message, queryResponse);
 
         Optional<AgentOrderResponse> raceWinner =
-                persistIdempotencyPayloadOrReplay(idempotencyKey, requestHash, queryResponse);
+                persistIdempotencyPayloadOrReplay(
+                        idempotencyKey, requestHash, null, queryResponse, privilegedRead);
         if (raceWinner.isPresent()) {
             return raceWinner.get();
         }
@@ -889,6 +914,10 @@ public final class ProcurementAgent {
                             completionTokens,
                             cost);
 
+            if (!privilegedRead) {
+                previewResponse = previewResponse.redactForOperational();
+            }
+
             previewResponse =
                     persistConversationTurnIfEnabled(
                             conversationId,
@@ -898,7 +927,8 @@ public final class ProcurementAgent {
                             previewResponse);
 
             Optional<AgentOrderResponse> raceWinner =
-                    persistIdempotencyPayloadOrReplay(idempotencyKey, requestHash, previewResponse);
+                    persistIdempotencyPayloadOrReplay(
+                            idempotencyKey, requestHash, null, previewResponse, privilegedRead);
             if (raceWinner.isPresent()) {
                 return raceWinner.get();
             }
@@ -978,6 +1008,10 @@ public final class ProcurementAgent {
                             completionTokens,
                             cost);
 
+            if (!privilegedRead) {
+                agentResponse = agentResponse.redactForOperational();
+            }
+
             agentResponse =
                     persistConversationTurnAfterCommittedOrder(
                             conversationId,
@@ -990,7 +1024,11 @@ public final class ProcurementAgent {
             if (poCreated) {
                 Optional<AgentOrderResponse> raceWinner =
                         persistIdempotencyPayloadOrReplay(
-                                idempotencyKey, requestHash, po.getId(), agentResponse);
+                                idempotencyKey,
+                                requestHash,
+                                po.getId(),
+                                agentResponse,
+                                privilegedRead);
                 if (raceWinner.isPresent()) {
                     return raceWinner.get();
                 }
@@ -1009,7 +1047,7 @@ public final class ProcurementAgent {
                 Optional<IdempotencyKeyRecord> winner =
                         idempotencyService.findAndValidate(idempotencyKey, requestHash);
                 if (winner.isPresent() && winner.get().getResponsePayload() != null) {
-                    return replayExistingResponse(idempotencyKey, winner.get());
+                    return replayExistingResponse(idempotencyKey, winner.get(), privilegedRead);
                 }
             }
 
@@ -1070,12 +1108,17 @@ public final class ProcurementAgent {
                         completionTokens,
                         cost);
 
+        if (!privilegedRead) {
+            clarifyResponse = clarifyResponse.redactForOperational();
+        }
+
         clarifyResponse =
                 persistConversationTurnIfEnabled(
                         conversationId, requester, effectiveDepartment, message, clarifyResponse);
 
         Optional<AgentOrderResponse> raceWinner =
-                persistIdempotencyPayloadOrReplay(idempotencyKey, requestHash, clarifyResponse);
+                persistIdempotencyPayloadOrReplay(
+                        idempotencyKey, requestHash, null, clarifyResponse, privilegedRead);
         if (raceWinner.isPresent()) {
             return raceWinner.get();
         }
@@ -1162,6 +1205,9 @@ public final class ProcurementAgent {
                             0,
                             0,
                             BigDecimal.ZERO);
+            if (!privilegedRead) {
+                rejected = rejected.redactForOperational();
+            }
             rejected =
                     persistConversationTurnAfterCommittedOrder(
                             conversationId,
@@ -1173,7 +1219,7 @@ public final class ProcurementAgent {
             if (result.created()) {
                 Optional<AgentOrderResponse> raceWinner =
                         persistIdempotencyPayloadOrReplay(
-                                idempotencyKey, requestHash, po.getId(), rejected);
+                                idempotencyKey, requestHash, po.getId(), rejected, privilegedRead);
                 if (raceWinner.isPresent()) {
                     return raceWinner.get();
                 }
@@ -1181,7 +1227,7 @@ public final class ProcurementAgent {
                 Optional<IdempotencyKeyRecord> winner =
                         idempotencyService.findAndValidate(idempotencyKey, requestHash);
                 if (winner.isPresent() && winner.get().getResponsePayload() != null) {
-                    return replayExistingResponse(idempotencyKey, winner.get());
+                    return replayExistingResponse(idempotencyKey, winner.get(), privilegedRead);
                 }
             }
             return rejected;
@@ -1211,11 +1257,15 @@ public final class ProcurementAgent {
                         0,
                         0,
                         BigDecimal.ZERO);
+        if (!privilegedRead) {
+            rejectedResponse = rejectedResponse.redactForOperational();
+        }
         rejectedResponse =
                 persistConversationTurnIfEnabled(
                         conversationId, requester, effectiveDepartment, message, rejectedResponse);
         Optional<AgentOrderResponse> raceWinner =
-                persistIdempotencyPayloadOrReplay(idempotencyKey, requestHash, rejectedResponse);
+                persistIdempotencyPayloadOrReplay(
+                        idempotencyKey, requestHash, null, rejectedResponse, privilegedRead);
         if (raceWinner.isPresent()) {
             return raceWinner.get();
         }
@@ -1626,15 +1676,11 @@ public final class ProcurementAgent {
     }
 
     private Optional<AgentOrderResponse> persistIdempotencyPayloadOrReplay(
-            String idempotencyKey, String requestHash, AgentOrderResponse responseToSave) {
-        return persistIdempotencyPayloadOrReplay(idempotencyKey, requestHash, null, responseToSave);
-    }
-
-    private Optional<AgentOrderResponse> persistIdempotencyPayloadOrReplay(
             String idempotencyKey,
             String requestHash,
             Long purchaseOrderId,
-            AgentOrderResponse responseToSave) {
+            AgentOrderResponse responseToSave,
+            boolean privilegedRead) {
         try {
             String payload = objectMapper.writeValueAsString(responseToSave);
             if (purchaseOrderId == null) {
@@ -1650,14 +1696,16 @@ public final class ProcurementAgent {
             Optional<IdempotencyKeyRecord> winner =
                     idempotencyService.findAndValidate(idempotencyKey, requestHash);
             if (winner.isPresent() && winner.get().getResponsePayload() != null) {
-                return Optional.of(replayExistingResponse(idempotencyKey, winner.get()));
+                return Optional.of(
+                        replayExistingResponse(idempotencyKey, winner.get(), privilegedRead));
             }
             return Optional.empty();
         } catch (DataIntegrityViolationException e) {
             Optional<IdempotencyKeyRecord> winner =
                     idempotencyService.findAndValidate(idempotencyKey, requestHash);
             if (winner.isPresent()) {
-                return Optional.of(replayExistingResponse(idempotencyKey, winner.get()));
+                return Optional.of(
+                        replayExistingResponse(idempotencyKey, winner.get(), privilegedRead));
             }
             throw e;
         } catch (JsonProcessingException e) {
@@ -2104,11 +2152,6 @@ public final class ProcurementAgent {
 
     private static String sanitizeForLog(String value) {
         return value == null ? "null" : value.replace('\r', '_').replace('\n', '_');
-    }
-
-    private AgentOrderResponse replayExistingResponse(
-            String idempotencyKey, IdempotencyKeyRecord record) {
-        return replayExistingResponse(idempotencyKey, record, false);
     }
 
     private AgentOrderResponse replayExistingResponse(

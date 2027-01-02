@@ -81,22 +81,27 @@ public class AgentConversationController {
         List<ConversationMessageResponse> redactedMessages =
                 detail.messages().stream()
                         .map(
-                                m ->
-                                        new ConversationMessageResponse(
-                                                m.id(),
-                                                m.idempotencyKey(),
-                                                m.role(),
-                                                m.content(),
-                                                m.responseMode(),
-                                                m.purchaseOrderId(),
-                                                OperationalRedactionSupport
-                                                        .redactStructuredPayloadJson(
-                                                                m.structuredPayload(),
-                                                                objectMapper),
-                                                m.promptTokens(),
-                                                m.completionTokens(),
-                                                m.estimatedCostUsd(),
-                                                m.createdAt()))
+                                m -> {
+                                    String ruleTriggered =
+                                            OperationalRedactionSupport.extractRuleTriggered(
+                                                    m.structuredPayload(), objectMapper);
+                                    String redactedContent =
+                                            OperationalRedactionSupport.redactRejectionReason(
+                                                    ruleTriggered, m.content());
+                                    return new ConversationMessageResponse(
+                                            m.id(),
+                                            m.idempotencyKey(),
+                                            m.role(),
+                                            redactedContent,
+                                            m.responseMode(),
+                                            m.purchaseOrderId(),
+                                            OperationalRedactionSupport.redactStructuredPayloadJson(
+                                                    m.structuredPayload(), objectMapper),
+                                            m.promptTokens(),
+                                            m.completionTokens(),
+                                            m.estimatedCostUsd(),
+                                            m.createdAt());
+                                })
                         .toList();
         return new ConversationDetailResponse(
                 detail.conversationId(),

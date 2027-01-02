@@ -1030,6 +1030,7 @@ export async function renderAssistantView(root, notify, onOpenSession, options =
   }
 
   function renderBudgetCards(summaries) {
+    if (!isPrivilegedSession(getCurrentSession())) return null;
     if (!Array.isArray(summaries) || summaries.length === 0) return null;
     return el("div", { class: "chat-cards-section" }, [
       el("div", { class: "chat-cards-title", text: "Resumo orçamentário" }),

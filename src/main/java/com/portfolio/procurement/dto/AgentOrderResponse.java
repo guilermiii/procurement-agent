@@ -259,6 +259,13 @@ public record AgentOrderResponse(
                 catalogOptions.stream().map(CatalogLookupResponse::redactForOperational).toList();
         String redactedJustification =
                 OperationalRedactionSupport.redactRejectionReason(ruleTriggered, justification);
+        List<QuickReplyOption> redactedQuickReplies =
+                quickReplies.stream()
+                        .filter(
+                                qr ->
+                                        !OperationalRedactionSupport.isBudgetQuickReply(
+                                                qr.label(), qr.message()))
+                        .toList();
         return new AgentOrderResponse(
                 idempotencyKey,
                 conversationId,
@@ -271,7 +278,7 @@ public record AgentOrderResponse(
                 ruleTriggered,
                 beneficiaryTeam,
                 redactedJustification,
-                quickReplies,
+                redactedQuickReplies,
                 redactedCatalog,
                 orderSummaries,
                 List.of(),

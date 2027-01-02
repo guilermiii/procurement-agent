@@ -1316,6 +1316,71 @@ class ProcurementToolsTest {
         assertThat(quoteRedacted).doesNotContain("MegaTI").doesNotContain("100.00");
     }
 
+    @Test
+    void shouldRedactSubmitPurchaseOrderResponseForOperationalCaller() {
+        PurchaseOrder stockRejectedPo =
+                new PurchaseOrder(
+                        "k-stock-op",
+                        "alice",
+                        "TI",
+                        null,
+                        "monitor 27 polegadas",
+                        1,
+                        null,
+                        null,
+                        new BigDecimal("1800.00"),
+                        new BigDecimal("1800.00"),
+                        ExpenseType.CAPEX,
+                        OrderStatus.REJECTED,
+                        "INTERNAL_STOCK_OR_LICENSE_AVAILABLE",
+                        "Saldo interno disponivel (5 unid.) para alocacao via Service Desk/ITAM. Fontes: LOT-99",
+                        null);
+        setId(stockRejectedPo, 77L);
+
+        when(orderService.createOrderForAgent(eq("k-stock-op"), any(), eq("h-stock-op")))
+                .thenReturn(new OrderService.CreateOrderResult(stockRejectedPo, true));
+
+        ToolContext opCtx =
+                new ToolContext(
+                        Map.of(
+                                ProcurementTools.CTX_IDEMPOTENCY_KEY,
+                                "k-stock-op",
+                                ProcurementTools.CTX_REQUESTER,
+                                "alice",
+                                ProcurementTools.CTX_DEPARTMENT,
+                                "TI",
+                                ProcurementTools.CTX_REQUEST_HASH,
+                                "h-stock-op",
+                                ProcurementTools.CTX_PRIVILEGED_READ,
+                                false));
+        com.portfolio.procurement.dto.OrderResponse opResp =
+                procurementTools.submitPurchaseOrder(
+                        "monitor 27 polegadas", 1, null, null, "Monitor novo", opCtx);
+        assertThat(opResp.rejectionReason())
+                .isNotBlank()
+                .doesNotContain("Fontes:")
+                .doesNotContain("LOT-99");
+
+        // Privileged caller retains source references
+        ToolContext privCtx =
+                new ToolContext(
+                        Map.of(
+                                ProcurementTools.CTX_IDEMPOTENCY_KEY,
+                                "k-stock-op",
+                                ProcurementTools.CTX_REQUESTER,
+                                "alice",
+                                ProcurementTools.CTX_DEPARTMENT,
+                                "TI",
+                                ProcurementTools.CTX_REQUEST_HASH,
+                                "h-stock-op",
+                                ProcurementTools.CTX_PRIVILEGED_READ,
+                                true));
+        com.portfolio.procurement.dto.OrderResponse privResp =
+                procurementTools.submitPurchaseOrder(
+                        "monitor 27 polegadas", 1, null, null, "Monitor novo", privCtx);
+        assertThat(privResp.rejectionReason()).contains("Fontes: LOT-99");
+    }
+
     private static List<String> readRequiredFields(ObjectMapper mapper, ToolCallback callback)
             throws Exception {
         JsonNode schema = mapper.readTree(callback.getToolDefinition().inputSchema());

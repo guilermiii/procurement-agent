@@ -843,7 +843,8 @@ public class ProcurementTools {
         if (submitCollector != null) {
             submitCollector.recordOrderSubmissionCreated(result.created());
         }
-        return OrderResponse.from(result.order());
+        OrderResponse orderResponse = OrderResponse.from(result.order());
+        return isPrivilegedRead(toolContext) ? orderResponse : orderResponse.redactForOperational();
     }
 
     private static String requireContextValue(

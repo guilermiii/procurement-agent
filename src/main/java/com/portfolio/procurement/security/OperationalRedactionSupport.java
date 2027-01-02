@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.portfolio.procurement.rules.RuleCode;
+import java.util.Locale;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -21,6 +22,28 @@ public final class OperationalRedactionSupport {
             "Existe cotacao elegivel mais vantajosa no catalogo.";
 
     private OperationalRedactionSupport() {}
+
+    public static boolean isBudgetQuickReply(String label, String message) {
+        String l = label != null ? label.toLowerCase(Locale.ROOT) : "";
+        String m = message != null ? message.toLowerCase(Locale.ROOT) : "";
+        return l.contains("orçamento")
+                || l.contains("orcamento")
+                || m.contains("orçamento")
+                || m.contains("orcamento");
+    }
+
+    public static String extractRuleTriggered(String rawJson, ObjectMapper objectMapper) {
+        if (rawJson == null || rawJson.isBlank() || objectMapper == null) {
+            return null;
+        }
+        try {
+            JsonNode root = objectMapper.readTree(rawJson);
+            JsonNode ruleNode = root != null ? root.get("ruleTriggered") : null;
+            return ruleNode != null && ruleNode.isTextual() ? ruleNode.asText() : null;
+        } catch (JsonProcessingException ex) {
+            return null;
+        }
+    }
 
     public static String redactRejectionReason(String ruleTriggered, String reason) {
         if (reason == null || reason.isBlank()) {
@@ -52,6 +75,23 @@ public final class OperationalRedactionSupport {
             if (obj.has("budgetSummaries")) {
                 obj.remove("budgetSummaries");
                 mutated = true;
+            }
+            if (obj.get("quickReplies") instanceof ArrayNode replies) {
+                ArrayNode filtered = objectMapper.createArrayNode();
+                boolean dropped = false;
+                for (JsonNode qr : replies) {
+                    String label = qr.hasNonNull("label") ? qr.get("label").asText() : "";
+                    String message = qr.hasNonNull("message") ? qr.get("message").asText() : "";
+                    if (isBudgetQuickReply(label, message)) {
+                        dropped = true;
+                    } else {
+                        filtered.add(qr);
+                    }
+                }
+                if (dropped) {
+                    obj.set("quickReplies", filtered);
+                    mutated = true;
+                }
             }
             if (obj.get("catalogOptions") instanceof ArrayNode options) {
                 for (JsonNode node : options) {

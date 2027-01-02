@@ -83,8 +83,9 @@ export function createManualOrderModal({ notify, navigate }) {
     min: 1,
   });
 
+  const advancedSummary = el("summary", { text: "Opções avançadas (Fornecedor e Prazo SLA)" });
   const advancedDetails = el("details", { id: "manual-order-advanced", class: "disclosure" }, [
-    el("summary", { text: "Opções avançadas (Fornecedor e Prazo SLA)" }),
+    advancedSummary,
     el("div", { class: "disclosure-body grid-2" }, [
       el("div", { class: "field" }, [
         el("label", { for: "direct-supplier", text: "Fornecedor (opcional)" }),
@@ -294,12 +295,18 @@ export function createManualOrderModal({ notify, navigate }) {
       renderLookupOptions();
       return;
     }
-    if (lookupsLoadedForToken === sessionKey && (catalogItems.length > 0 || suppliers.length > 0)) {
+    const privileged = isPrivilegedSession(getCurrentSession());
+    const cacheKey = `${sessionKey}:${privileged ? "priv" : "op"}`;
+    advancedSummary.textContent = privileged
+      ? "Opções avançadas (Fornecedor e Prazo SLA)"
+      : "Opções avançadas (Prazo SLA)";
+    supplierSelect.closest?.(".field")?.classList.toggle("hidden", !privileged);
+    supplierHint.classList.toggle("hidden", !privileged || !supplierSelect.value);
+    if (lookupsLoadedForToken === cacheKey && (catalogItems.length > 0 || suppliers.length > 0)) {
       renderLookupOptions();
       return;
     }
     const seq = ++lookupSeq;
-    const privileged = isPrivilegedSession(getCurrentSession());
     const requests = [api.listCatalog()];
     if (privileged) {
       requests.push(api.listSuppliers());
@@ -311,7 +318,7 @@ export function createManualOrderModal({ notify, navigate }) {
     catalogItems = catalogRes.status === "fulfilled" && Array.isArray(catalogRes.value) ? catalogRes.value : [];
     suppliers = suppliersRes.status === "fulfilled" && Array.isArray(suppliersRes.value) ? suppliersRes.value : [];
     if (catalogRes.status === "fulfilled" || (privileged && suppliersRes.status === "fulfilled")) {
-      lookupsLoadedForToken = sessionKey;
+      lookupsLoadedForToken = cacheKey;
     }
     const lookupErrors = [];
     if (catalogRes.status === "rejected" && catalogRes.reason?.status !== 401) {

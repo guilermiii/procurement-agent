@@ -988,4 +988,58 @@ class AgentConversationIntegrationTest extends AbstractPostgresIntegrationTest {
         assertThat(aliceDeleteExpiredResp.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
         assertThat(conversationRepository.findById(conv3)).isEmpty();
     }
+
+    @Test
+    void shouldRedactConversationHistoryAndQuickRepliesAfterUserDemotion() {
+        String user = "demoted-" + UUID.randomUUID();
+        UUID convId = UUID.randomUUID();
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        conversationRepository.saveAndFlush(
+                new AgentConversation(
+                        convId, user, "TI", AgentConversationStatus.ACTIVE, now.plusDays(30), now));
+
+        String rawPayload =
+                """
+                {
+                  "ruleTriggered": "INTERNAL_STOCK_OR_LICENSE_AVAILABLE",
+                  "budgetSummaries": [{"department":"TI","expenseType":"CAPEX","availableBudget":50000}],
+                  "catalogOptions": [{"itemName":"monitor 27","referenceUnitPrice":1800.00,"expenseType":"CAPEX","availableInternalQuantity":4,"activeQuotesCount":3}],
+                  "quickReplies": [
+                    {"label":"Consultar meu orçamento","message":"Qual meu orçamento disponível?"},
+                    {"label":"Ver meus pedidos","message":"Quais são meus pedidos?"}
+                  ]
+                }
+                """;
+        messageRepository.saveAndFlush(
+                new AgentMessage(
+                        convId,
+                        "demote-k1-" + UUID.randomUUID(),
+                        AgentMessageRole.ASSISTANT,
+                        "Saldo interno disponivel (4 unid.) para alocacao via Service Desk/ITAM. Fontes: LOT-88",
+                        AgentResponseMode.TRANSACTION,
+                        null,
+                        rawPayload,
+                        10,
+                        20,
+                        BigDecimal.ZERO,
+                        now));
+
+        ResponseEntity<String> resp =
+                restTemplate.exchange(
+                        "/api/agent/conversations/" + convId,
+                        HttpMethod.GET,
+                        new HttpEntity<>(authHeaders(user, "TI", null)),
+                        String.class);
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        String body = resp.getBody();
+        assertThat(body)
+                .doesNotContain("Fontes:")
+                .doesNotContain("LOT-88")
+                .doesNotContain("budgetSummaries")
+                .doesNotContain("50000")
+                .doesNotContain("Consultar meu orçamento")
+                .contains("Ver meus pedidos");
+        assertThat(body).contains("\\\"referenceUnitPrice\\\":null");
+        assertThat(body).contains("\\\"availableInternalQuantity\\\":null");
+    }
 }

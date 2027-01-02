@@ -88,16 +88,11 @@ public class FederatedOAuthSuccessHandler implements AuthenticationSuccessHandle
         }
     }
 
-    private static final java.util.Set<String> PRIVILEGED_ROLES =
-            java.util.Set.of(
-                    JwtClaimExtractor.ROLE_IT_COORDINATOR,
-                    JwtClaimExtractor.ROLE_IT_MANAGER,
-                    JwtClaimExtractor.ROLE_IT_DIRECTOR,
-                    JwtClaimExtractor.ROLE_ADMIN,
-                    JwtClaimExtractor.ROLE_OPS);
-
     private String safeRedirectTarget(String nextRoute, List<String> roles) {
-        boolean privileged = roles != null && roles.stream().anyMatch(PRIVILEGED_ROLES::contains);
+        boolean privileged =
+                roles != null
+                        && roles.stream()
+                                .anyMatch(JwtClaimExtractor.PRIVILEGED_READ_ROLES::contains);
         if (!privileged) {
             return "orders".equals(nextRoute) ? "/#orders" : "/#assistant";
         }
