@@ -103,7 +103,7 @@ class MultiTurnAndAntiSplitEvalTest {
 
         assertThat(confirmed.purchaseOrderId()).isNotNull();
         assertThat(confirmed.status()).isEqualTo(OrderStatus.PENDING_APPROVAL);
-        assertThat(confirmed.requiredApproverRole()).isEqualTo(ApproverRole.IT_MANAGER);
+        assertThat(confirmed.requiredApproverRole()).isEqualTo(ApproverRole.IT_COORDINATOR);
 
         PurchaseOrder saved = orderRepository.findById(confirmed.purchaseOrderId()).orElseThrow();
         assertThat(saved.getBeneficiaryTeam()).isEqualToIgnoringCase("engenharia");
@@ -137,7 +137,7 @@ class MultiTurnAndAntiSplitEvalTest {
                         false);
 
         assertThat(turn2.status()).isEqualTo(OrderStatus.PENDING_APPROVAL);
-        assertThat(turn2.requiredApproverRole()).isEqualTo(ApproverRole.IT_MANAGER);
+        assertThat(turn2.requiredApproverRole()).isEqualTo(ApproverRole.IT_COORDINATOR);
     }
 
     @Test
@@ -185,7 +185,7 @@ class MultiTurnAndAntiSplitEvalTest {
         assertThat(order1.ruleTriggered()).isEqualTo("AUTO_APPROVAL_UP_TO_500");
 
         // 2nd order: 1x kit limpeza ti (R$ 500.00, cumulative R$ 650.00 > 500.00)
-        // -> PENDING_APPROVAL / IT_MANAGER / ANTI_SPLIT_24H_THRESHOLD_EXCEEDED
+        // -> PENDING_APPROVAL / IT_COORDINATOR / ANTI_SPLIT_24H_THRESHOLD_EXCEEDED
         AgentOrderResponse order2 =
                 procurementAgent.handleRequest(
                         "as-2-" + UUID.randomUUID(),
@@ -194,7 +194,7 @@ class MultiTurnAndAntiSplitEvalTest {
                         "Comprar 1 kit limpeza ti para o departamento TI.");
 
         assertThat(order2.status()).isEqualTo(OrderStatus.PENDING_APPROVAL);
-        assertThat(order2.requiredApproverRole()).isEqualTo(ApproverRole.IT_MANAGER);
+        assertThat(order2.requiredApproverRole()).isEqualTo(ApproverRole.IT_COORDINATOR);
         assertThat(order2.ruleTriggered()).isEqualTo("ANTI_SPLIT_24H_THRESHOLD_EXCEEDED");
 
         // 3rd order: 1x estacao dock usb (R$ 5.000.00, cumulative R$ 5.650.00 > 5.000.00)

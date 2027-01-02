@@ -28,6 +28,8 @@ class MasterDataManagementIntegrationTest extends AbstractPostgresIntegrationTes
     @Test
     void enforcesRbacAcrossSupplierCatalogAndQuoteMutations() throws Exception {
         String employeeBearer = "Bearer " + TestJwtHelper.token("emp", "TI", List.of("EMPLOYEE"));
+        String coordBearer =
+                "Bearer " + TestJwtHelper.token("coord", "TI", List.of("IT_COORDINATOR"));
         String managerBearer = "Bearer " + TestJwtHelper.token("mgr", "TI", List.of("IT_MANAGER"));
 
         // 401 without JWT across all mutation endpoints
@@ -61,8 +63,8 @@ class MasterDataManagementIntegrationTest extends AbstractPostgresIntegrationTes
                                 .content("{\"unitPrice\":99.00,\"deliveryDays\":2}"))
                 .andExpect(status().isUnauthorized());
 
-        // 403 ProblemDetail for ROLE_EMPLOYEE and ROLE_IT_MANAGER
-        for (String bearer : List.of(employeeBearer, managerBearer)) {
+        // 403 ProblemDetail for ROLE_EMPLOYEE, ROLE_IT_COORDINATOR and ROLE_IT_MANAGER
+        for (String bearer : List.of(employeeBearer, coordBearer, managerBearer)) {
             mockMvc.perform(
                             post("/api/suppliers")
                                     .header("Authorization", bearer)
@@ -100,6 +102,13 @@ class MasterDataManagementIntegrationTest extends AbstractPostgresIntegrationTes
                                     .header("Authorization", bearer)
                                     .contentType(MediaType.APPLICATION_JSON)
                                     .content("{\"unitPrice\":99.00,\"deliveryDays\":2}"))
+                    .andExpect(status().isForbidden());
+
+            mockMvc.perform(
+                            post("/api/catalog/inclusion-requests/1/triage")
+                                    .header("Authorization", bearer)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content("{\"decision\":\"REJECTED\",\"note\":\"blocked\"}"))
                     .andExpect(status().isForbidden());
         }
     }

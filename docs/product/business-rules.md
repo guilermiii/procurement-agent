@@ -12,7 +12,7 @@
   - **Login federado GitHub/Google (`V16`, `federated_users`):** `FederatedUserService` provisiona ou atualiza contas via `PROPAGATION_REQUIRES_NEW` (até `3` tentativas em `DataIntegrityViolationException`), exige `email_verified = true` no Google, aplica namespace `gh.`/`gg.` em `app_subject` (`provider_subject <= 160` chars), define `department_id = 'TI'` e `roles_csv = 'ROLE_EMPLOYEE'` por padrão, emite JWT `HS256` (`iss = https://procurement-agent.internal/federated`, `FederatedAwareJwtDecoder`) em cookie `HttpOnly` e revalida `active`/`roles_csv` ao vivo no banco a cada requisição federada. O fluxo OAuth2 usa `HttpCookieOAuth2AuthorizationRequestRepository` assinado com HMAC-SHA256 (`<= 3800` bytes) e `NoOpOAuth2AuthorizedClientRepository`; falhas redirecionam para `/#login?error=account_disabled` ou `/#login?error=oauth_failed`.
   - **Proteções CSRF e chave de assinatura:** `CsrfOriginFilter` atua *fail-closed* em mutações `/api/**` autenticadas por cookie (valida `Sec-Fetch-Site` e mesma origem via `Origin`/`Referer`, isentando `Authorization: Bearer` não vazio). Quando `JWT_SECRET` é configurado, deve possuir ao menos `32` bytes (`256` bits).
   - `requester`, `department`, `approver` e `approverRole` são extraídos **exclusivamente** do JWT (`sub`, `department_id` e `roles`/`scope`/`scp`) via `JwtClaimExtractor` — nunca confiados ao body JSON ou ao LLM. (`getDepartmentBudgets` e `submitPurchaseOrder` em `ProcurementTools.java` leem identidade/departamento exclusivamente do `ToolContext`; `GET /api/budgets?department=` impõe escopo por `department_id` para usuários não privilegiados e retorna `403 Forbidden` se outro departamento for informado.)
-  - Aprovação humana (`POST /api/approvals/{orderId}/decision`) exige `ROLE_IT_MANAGER` ou `ROLE_IT_DIRECTOR` (`403 Forbidden` para outros papéis).
+  - Aprovação humana (`POST /api/approvals/{orderId}/decision`) exige `ROLE_IT_COORDINATOR`, `ROLE_IT_MANAGER` ou `ROLE_IT_DIRECTOR` (`403 Forbidden` para outros papéis).
   - Endpoints `/actuator/prometheus` e `/actuator/info` exigem `ROLE_OPS` ou `ROLE_ADMIN`.
   - Mutações administrativas de cadastros mestres (`POST`/`PATCH` em `/api/suppliers/**` e `/api/catalog/**`) exigem `ROLE_IT_DIRECTOR` ou `ROLE_ADMIN`; leituras `GET` são liberadas a qualquer usuário autenticado.
 
@@ -47,9 +47,11 @@
     - `totalAmount > availableBudget` → `REJECTED` (`INSUFFICIENT_BUDGET`)
     - `totalAmount > R$ 5.000,00` → `PENDING_APPROVAL` / `IT_DIRECTOR` (`DIRECTOR_APPROVAL_UP_TO_25000`)
     - `cumulative24h > R$ 5.000,00` → `PENDING_APPROVAL` / `IT_DIRECTOR` (`ANTI_SPLIT_24H_DIRECTOR_THRESHOLD_EXCEEDED`)
-    - `totalAmount > R$ 500,00` → `PENDING_APPROVAL` / `IT_MANAGER` (`MANAGER_APPROVAL_UP_TO_5000`)
-    - `quantity > 1` → `PENDING_APPROVAL` / `IT_MANAGER` (`MULTIPLE_UNITS_REQUIRE_APPROVAL`)
-    - `cumulative24h > R$ 500,00` → `PENDING_APPROVAL` / `IT_MANAGER` (`ANTI_SPLIT_24H_THRESHOLD_EXCEEDED`)
+    - `totalAmount > R$ 2.000,00` → `PENDING_APPROVAL` / `IT_MANAGER` (`MANAGER_APPROVAL_UP_TO_5000`)
+    - `cumulative24h > R$ 2.000,00` → `PENDING_APPROVAL` / `IT_MANAGER` (`ANTI_SPLIT_24H_MANAGER_THRESHOLD_EXCEEDED`)
+    - `totalAmount > R$ 500,00` → `PENDING_APPROVAL` / `IT_COORDINATOR` (`COORDINATOR_APPROVAL_UP_TO_2000`)
+    - `quantity > 1` → `PENDING_APPROVAL` / `IT_COORDINATOR` (`MULTIPLE_UNITS_REQUIRE_APPROVAL`)
+    - `cumulative24h > R$ 500,00` → `PENDING_APPROVAL` / `IT_COORDINATOR` (`ANTI_SPLIT_24H_THRESHOLD_EXCEEDED`)
     - Caso contrário → `APPROVED` (`AUTO_APPROVAL_UP_TO_500`).
 12. **Efeitos no Orçamento (`CAPEX` / `OPEX`) & *Budget Hold*:** buckets independentes `(TI, CAPEX)` e `(TI, OPEX)` com invariante `total_budget = available_budget + reserved_budget + spent_budget`.
     - `APPROVED` automático: `available -> spent` (`budget_state = DEBITED`, `hold_expires_at = NULL`).
@@ -81,7 +83,7 @@
 ## Agente de IA (`ProcurementAgent`) e Governança Transversal
 
 - **RN-13 (*SoD*):** solicitante nunca pode aprovar/rejeitar o próprio pedido (`APPROVAL_DENIED` / `SOD_VIOLATION`, HTTP `422`, `noRollbackFor`).
-- **RN-14 (Hierarquia de Cargo):** `IT_DIRECTOR > IT_MANAGER`. `IT_MANAGER` tentando decidir pedido de `IT_DIRECTOR` → `APPROVAL_DENIED` / `INSUFFICIENT_APPROVER_ROLE`, HTTP `422`.
+- **RN-14 (Hierarquia de Cargo):** `IT_DIRECTOR > IT_MANAGER > IT_COORDINATOR`. Aprovador de nível inferior (ou `requiredApproverRole`/`approverRole` nulo, *fail-closed*) → `APPROVAL_DENIED` / `INSUFFICIENT_APPROVER_ROLE`, HTTP `422`.
 - **RN-15 (Idempotência):** `Idempotency-Key` (max `100` chars) + `SHA-256` canônico (`AGENT|`, `AGENT_V2|P=0/1|`, `AGENT_CONFIRM|` e `ORDER|`), sem colisão com `|PREVIEW`, incluindo `beneficiaryTeam` e `justification` no `confirm`. `IdempotencyKeyRecord` usa gravação *insert-only* (`Persistable<String>`) e `fillResponsePayloadIfNull` condicional (evitando overwrite por `em.merge()`). Criação inicial em `POST /api/orders` retorna **`201 Created`**; replay com mesmo hash → **`200 OK`**; payload divergente → **`409 Conflict`**. Comparação em tempo constante (`MessageDigest.isEqual`). Em `OrderService.decideApproval`, decisão repetida na mesma direção (`APPROVED` já aprovado / `REJECTED` já rejeitado) é idempotente e retorna a PO existente (`200 OK`).
 - **RN-16 (Auditoria & Telemetria):** toda decisão (automática, humana, negada por SoD/cargo ou expirada por TTL) grava em `audit_logs` com tokens e custo estimado em USD; no agente, sempre que existe PO persistida (`APPROVED`/`PENDING_APPROVAL`/`REJECTED`), grava `AGENT_TELEMETRY`; sem PO, grava o próprio status (`NEEDS_CLARIFICATION`/`REJECTED`).
 - **RN-19 (Fronteira *untrusted* do LLM e `reportPolicyRejection`):**

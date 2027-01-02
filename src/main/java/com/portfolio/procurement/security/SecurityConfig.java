@@ -170,7 +170,7 @@ public class SecurityConfig {
                                         .requestMatchers("/actuator/prometheus", "/actuator/info")
                                         .hasAnyRole("OPS", "ADMIN")
                                         .requestMatchers("/api/approvals/**")
-                                        .hasAnyRole("IT_MANAGER", "IT_DIRECTOR")
+                                        .hasAnyRole("IT_COORDINATOR", "IT_MANAGER", "IT_DIRECTOR")
                                         .requestMatchers(
                                                 HttpMethod.POST,
                                                 "/api/catalog/inclusion-requests/*/triage")

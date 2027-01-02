@@ -24,6 +24,7 @@ public class PolicyService {
 
     public static final String ALLOWED_DEPARTMENT = "TI";
     public static final BigDecimal AUTO_APPROVAL_LIMIT = new BigDecimal("500.00");
+    public static final BigDecimal COORDINATOR_APPROVAL_LIMIT = new BigDecimal("2000.00");
     public static final BigDecimal MANAGER_APPROVAL_LIMIT = new BigDecimal("5000.00");
     public static final BigDecimal DIRECTOR_APPROVAL_LIMIT = new BigDecimal("25000.00");
     public static final BigDecimal CAPEX_THRESHOLD = new BigDecimal("1200.00");
@@ -259,8 +260,9 @@ public class PolicyService {
             title = "Alcada multinivel DoA",
             phase = "DOA_LOCKS",
             summary =
-                    "R$ 500,01..5.000,00 ou qtd > 1 -> IT_MANAGER; R$ 5.000,01..25.000,00 -> IT_DIRECTOR.",
+                    "R$ 500,01..2.000,00 ou qtd > 1 -> IT_COORDINATOR; R$ 2.000,01..5.000,00 -> IT_MANAGER; R$ 5.000,01..25.000,00 -> IT_DIRECTOR.",
             codes = {
+                RuleCode.COORDINATOR_APPROVAL_UP_TO_2000,
                 RuleCode.MANAGER_APPROVAL_UP_TO_5000,
                 RuleCode.DIRECTOR_APPROVAL_UP_TO_25000,
                 RuleCode.MULTIPLE_UNITS_REQUIRE_APPROVAL
@@ -273,6 +275,7 @@ public class PolicyService {
                     "Soma pedidos APPROVED/PENDING_APPROVAL das ultimas 24h do solicitante para aplicar teto e alcada.",
             codes = {
                 RuleCode.ANTI_SPLIT_24H_THRESHOLD_EXCEEDED,
+                RuleCode.ANTI_SPLIT_24H_MANAGER_THRESHOLD_EXCEEDED,
                 RuleCode.ANTI_SPLIT_24H_DIRECTOR_THRESHOLD_EXCEEDED,
                 RuleCode.ANTI_SPLIT_24H_MAX_LIMIT_EXCEEDED
             })
@@ -361,7 +364,7 @@ public class PolicyService {
                     null);
         }
 
-        if (totalAmount.compareTo(AUTO_APPROVAL_LIMIT) > 0) {
+        if (totalAmount.compareTo(COORDINATOR_APPROVAL_LIMIT) > 0) {
             return new PolicyDecision(
                     OrderStatus.PENDING_APPROVAL,
                     ApproverRole.IT_MANAGER,
@@ -369,10 +372,26 @@ public class PolicyService {
                     null);
         }
 
-        if (quantity > 1) {
+        if (cumulative24h.compareTo(COORDINATOR_APPROVAL_LIMIT) > 0) {
             return new PolicyDecision(
                     OrderStatus.PENDING_APPROVAL,
                     ApproverRole.IT_MANAGER,
+                    RuleCode.ANTI_SPLIT_24H_MANAGER_THRESHOLD_EXCEEDED.code(),
+                    null);
+        }
+
+        if (totalAmount.compareTo(AUTO_APPROVAL_LIMIT) > 0) {
+            return new PolicyDecision(
+                    OrderStatus.PENDING_APPROVAL,
+                    ApproverRole.IT_COORDINATOR,
+                    RuleCode.COORDINATOR_APPROVAL_UP_TO_2000.code(),
+                    null);
+        }
+
+        if (quantity > 1) {
+            return new PolicyDecision(
+                    OrderStatus.PENDING_APPROVAL,
+                    ApproverRole.IT_COORDINATOR,
                     RuleCode.MULTIPLE_UNITS_REQUIRE_APPROVAL.code(),
                     null);
         }
@@ -380,7 +399,7 @@ public class PolicyService {
         if (cumulative24h.compareTo(AUTO_APPROVAL_LIMIT) > 0) {
             return new PolicyDecision(
                     OrderStatus.PENDING_APPROVAL,
-                    ApproverRole.IT_MANAGER,
+                    ApproverRole.IT_COORDINATOR,
                     RuleCode.ANTI_SPLIT_24H_THRESHOLD_EXCEEDED.code(),
                     null);
         }

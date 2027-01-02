@@ -211,7 +211,7 @@ class OrderConfirmationPreviewServiceTest {
                         false);
 
         assertEquals(OrderStatus.PENDING_APPROVAL, preview.predictedStatus());
-        assertEquals(ApproverRole.IT_MANAGER, preview.expectedApproverRole());
+        assertEquals(ApproverRole.IT_COORDINATOR, preview.expectedApproverRole());
         assertEquals("MULTIPLE_UNITS_REQUIRE_APPROVAL", preview.ruleTriggered());
         assertEquals(new BigDecimal("300.00"), preview.totalAmount());
         assertTrue(preview.requiresConfirmation());

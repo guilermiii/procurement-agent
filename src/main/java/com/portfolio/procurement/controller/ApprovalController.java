@@ -38,7 +38,7 @@ public class ApprovalController {
     @Operation(
             summary = "Aprovar ou rejeitar pedido pendente",
             description =
-                    "Exige ROLE_IT_MANAGER ou ROLE_IT_DIRECTOR no JWT; aplica SoD (422), hierarquia de cargo (422) e guarda de TTL (409).")
+                    "Exige ROLE_IT_COORDINATOR, ROLE_IT_MANAGER ou ROLE_IT_DIRECTOR no JWT; aplica SoD (422), hierarquia de cargo (422) e guarda de TTL (409).")
     @ApiResponses({
         @ApiResponse(
                 responseCode = "200",

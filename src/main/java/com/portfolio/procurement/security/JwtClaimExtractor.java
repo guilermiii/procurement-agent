@@ -27,13 +27,14 @@ public class JwtClaimExtractor {
     public static final String CLAIM_SCOPE = "scope";
     public static final String CLAIM_SCP = "scp";
 
+    public static final String ROLE_IT_COORDINATOR = "ROLE_IT_COORDINATOR";
     public static final String ROLE_IT_MANAGER = "ROLE_IT_MANAGER";
     public static final String ROLE_IT_DIRECTOR = "ROLE_IT_DIRECTOR";
     public static final String ROLE_ADMIN = "ROLE_ADMIN";
     public static final String ROLE_OPS = "ROLE_OPS";
 
     private static final Set<String> PRIVILEGED_READ_ROLES =
-            Set.of(ROLE_IT_MANAGER, ROLE_IT_DIRECTOR, ROLE_ADMIN, ROLE_OPS);
+            Set.of(ROLE_IT_COORDINATOR, ROLE_IT_MANAGER, ROLE_IT_DIRECTOR, ROLE_ADMIN, ROLE_OPS);
 
     public String extractSubject(Jwt jwt) {
         String subject = jwt != null ? jwt.getSubject() : null;
@@ -103,8 +104,15 @@ public class JwtClaimExtractor {
         if (isManager) {
             return ApproverRole.IT_MANAGER;
         }
+        boolean isCoordinator =
+                authorities.stream()
+                        .map(GrantedAuthority::getAuthority)
+                        .anyMatch(ROLE_IT_COORDINATOR::equals);
+        if (isCoordinator) {
+            return ApproverRole.IT_COORDINATOR;
+        }
         throw new AccessDeniedException(
-                "Usuario nao possui papel de aprovacao autorizado (ROLE_IT_MANAGER ou ROLE_IT_DIRECTOR)");
+                "Usuario nao possui papel de aprovacao autorizado (ROLE_IT_COORDINATOR, ROLE_IT_MANAGER ou ROLE_IT_DIRECTOR)");
     }
 
     private void addClaimAsRoles(Object claim, Set<GrantedAuthority> target) {

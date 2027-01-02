@@ -78,7 +78,13 @@ const PRODUCT_MODULES = [
 const DOA_ROWS = [
   { range: "Até R$ 500,00 (1 un.)", approver: "Aprovação automática", rule: "AUTO_APPROVAL_UP_TO_500", tone: "ok" },
   {
-    range: "R$ 500,01 a R$ 5.000,00",
+    range: "R$ 500,01 a R$ 2.000,00",
+    approver: "Coordenador de TI (N0)",
+    rule: "COORDINATOR_APPROVAL_UP_TO_2000",
+    tone: "warn",
+  },
+  {
+    range: "R$ 2.000,01 a R$ 5.000,00",
     approver: "Gestor de TI (N1)",
     rule: "MANAGER_APPROVAL_UP_TO_5000",
     tone: "warn",

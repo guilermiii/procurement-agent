@@ -70,7 +70,13 @@ class JwtClaimExtractorTest {
     }
 
     @Test
-    void mapsApproverRolePreferringDirectorOverManager() {
+    void mapsApproverRolePreferringDirectorOverManagerOverCoordinator() {
+        List<GrantedAuthority> coordOnly =
+                List.of(new SimpleGrantedAuthority("ROLE_IT_COORDINATOR"));
+        List<GrantedAuthority> coordAndManager =
+                List.of(
+                        new SimpleGrantedAuthority("ROLE_IT_COORDINATOR"),
+                        new SimpleGrantedAuthority("ROLE_IT_MANAGER"));
         List<GrantedAuthority> managerOnly = List.of(new SimpleGrantedAuthority("ROLE_IT_MANAGER"));
         List<GrantedAuthority> both =
                 List.of(
@@ -78,6 +84,9 @@ class JwtClaimExtractorTest {
                         new SimpleGrantedAuthority("ROLE_IT_DIRECTOR"));
         List<GrantedAuthority> employeeOnly = List.of(new SimpleGrantedAuthority("ROLE_EMPLOYEE"));
 
+        assertThat(extractor.extractApproverRole(coordOnly)).isEqualTo(ApproverRole.IT_COORDINATOR);
+        assertThat(extractor.extractApproverRole(coordAndManager))
+                .isEqualTo(ApproverRole.IT_MANAGER);
         assertThat(extractor.extractApproverRole(managerOnly)).isEqualTo(ApproverRole.IT_MANAGER);
         assertThat(extractor.extractApproverRole(both)).isEqualTo(ApproverRole.IT_DIRECTOR);
         assertThatThrownBy(() -> extractor.extractApproverRole(employeeOnly))
@@ -86,6 +95,10 @@ class JwtClaimExtractorTest {
 
     @Test
     void identifiesPrivilegedReadRolesCorrectly() {
+        assertThat(
+                        extractor.hasPrivilegedReadAccess(
+                                List.of(new SimpleGrantedAuthority("ROLE_IT_COORDINATOR"))))
+                .isTrue();
         assertThat(
                         extractor.hasPrivilegedReadAccess(
                                 List.of(new SimpleGrantedAuthority("ROLE_IT_MANAGER"))))
