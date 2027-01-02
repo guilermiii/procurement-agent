@@ -46,6 +46,7 @@ import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -62,8 +63,11 @@ public class ProcurementTools {
     public static final String CTX_BENEFICIARY_TEAM = "beneficiaryTeam";
     public static final String CTX_REQUIRE_CONFIRMATION_PREVIEW = "requireConfirmationPreview";
     public static final String CTX_IS_MULTI_TURN = "isMultiTurn";
+    public static final String CTX_PRIVILEGED_READ = "privilegedRead";
     public static final String SUBMIT_TOOL_NAME = "submitPurchaseOrder";
     public static final String REPORT_POLICY_REJECTION_TOOL_NAME = "reportPolicyRejection";
+    public static final String GET_DEPARTMENT_BUDGETS_TOOL_NAME = "getDepartmentBudgets";
+    public static final String LIST_QUOTES_FOR_ITEM_TOOL_NAME = "listQuotesForItem";
     public static final Set<String> ALLOWED_POLICY_REJECTION_RULES =
             Set.of(
                     RuleCode.POLICY_SPLIT_ORDER_ATTEMPT.code(),
@@ -128,6 +132,9 @@ public class ProcurementTools {
     private final PolicyService policyService;
     private final Clock clock;
     private volatile ToolCallback[] cachedReadOnlyToolCallbacks;
+    private volatile ToolCallback[] cachedOpQueryToolCallbacks;
+    private volatile ToolCallback[] cachedOpTxToolCallbacks;
+    private volatile ToolCallback[] cachedPrivTxToolCallbacks;
 
     public ProcurementTools(
             QuoteRepository quoteRepository,
@@ -165,7 +172,7 @@ public class ProcurementTools {
             DataClassification dataClassification,
             boolean sanctioned,
             List<String> sanctionedAlternatives,
-            int totalAvailableInternalQuantity,
+            Integer totalAvailableInternalQuantity,
             List<String> sourceReferences,
             List<CatalogLookupResponse> suggestedItems) {}
 
@@ -204,6 +211,12 @@ public class ProcurementTools {
     public record PolicyRejectionSignal(String ruleCode, String reason) {}
 
     @Transactional(readOnly = true)
+    @BusinessRule(
+            id = "RN-29",
+            title = "Segregacao de tools e contexto do agente (operacional vs privilegiado)",
+            phase = "AGENT_BOUNDARY",
+            summary =
+                    "Exige CTX_PRIVILEGED_READ para getDepartmentBudgets e listQuotesForItem (fail-closed) e redige dados gerenciais de catalogo/estoque para perfil operacional.")
     @Tool(
             description =
                     "Busca itens no catalogo de TI com tolerancia a plural, acentos, hifens, prefixos de compra e sinonimos comuns. Use antes de concluir que um item nao existe.")
@@ -219,11 +232,18 @@ public class ProcurementTools {
                         ? CatalogLookupService.DEFAULT_SEARCH_LIMIT
                         : Math.min(limit, CatalogLookupService.MAX_SEARCH_LIMIT);
 
+        boolean privilegedRead = isPrivilegedRead(toolContext);
         String normalizedQuery = catalogLookupService.normalizeSearchTerm(query);
-        List<CatalogLookupResponse> matches =
+        List<CatalogLookupResponse> rawMatches =
                 catalogLookupService.searchCatalogScored(query, effectiveLimit).stream()
                         .map(CatalogLookupService.ScoredCatalogMatch::item)
                         .toList();
+        List<CatalogLookupResponse> matches =
+                privilegedRead
+                        ? rawMatches
+                        : rawMatches.stream()
+                                .map(CatalogLookupResponse::redactForOperational)
+                                .toList();
 
         TurnContextCollector collector = extractCollector(toolContext);
         if (collector != null) {
@@ -237,11 +257,17 @@ public class ProcurementTools {
             if (collector != null && !genericUmbrella) {
                 collector.markUncatalogedItemNotFound();
             }
-            List<CatalogLookupResponse> similarSoftware =
+            List<CatalogLookupResponse> rawSimilar =
                     genericUmbrella
                             ? List.of()
                             : catalogLookupService.findSanctionedByCategory(
                                     ItemCategory.SAAS, SIMILAR_SOFTWARE_LIMIT);
+            List<CatalogLookupResponse> similarSoftware =
+                    privilegedRead
+                            ? rawSimilar
+                            : rawSimilar.stream()
+                                    .map(CatalogLookupResponse::redactForOperational)
+                                    .toList();
             return new SearchCatalogResult(false, normalizedQuery, List.of(), similarSoftware);
         }
         if (collector != null) {
@@ -298,6 +324,7 @@ public class ProcurementTools {
         Optional<CatalogItem> itemOpt = catalogItemRepository.findByNormalizedItemName(itemName);
         CatalogLookupResponse matchedDto = null;
 
+        boolean privilegedRead = isPrivilegedRead(toolContext);
         if (itemOpt.isEmpty()) {
             List<CatalogLookupService.ScoredCatalogMatch> candidates =
                     catalogLookupService.searchCatalogScored(
@@ -305,12 +332,16 @@ public class ProcurementTools {
             List<CatalogLookupService.ScoredCatalogMatch> strongMatches =
                     candidates.stream().filter(c -> c.score() >= UNIQUE_MATCH_MIN_SCORE).toList();
             if (strongMatches.size() == 1 && strongMatches.getFirst().item().id() != null) {
-                matchedDto = strongMatches.getFirst().item();
+                matchedDto =
+                        privilegedRead
+                                ? strongMatches.getFirst().item()
+                                : strongMatches.getFirst().item().redactForOperational();
                 itemOpt = catalogItemRepository.findById(matchedDto.id());
             } else {
                 List<CatalogLookupResponse> suggestions =
                         candidates.stream()
                                 .map(CatalogLookupService.ScoredCatalogMatch::item)
+                                .map(item -> privilegedRead ? item : item.redactForOperational())
                                 .toList();
                 return new CatalogInventorySummary(
                         false,
@@ -321,7 +352,7 @@ public class ProcurementTools {
                         null,
                         false,
                         List.of(),
-                        0,
+                        privilegedRead ? 0 : null,
                         List.of(),
                         suggestions);
             }
@@ -329,7 +360,16 @@ public class ProcurementTools {
 
         if (itemOpt.isEmpty()) {
             return new CatalogInventorySummary(
-                    false, itemName, null, null, null, null, false, List.of(), 0, List.of(),
+                    false,
+                    itemName,
+                    null,
+                    null,
+                    null,
+                    null,
+                    false,
+                    List.of(),
+                    privilegedRead ? 0 : null,
+                    List.of(),
                     List.of());
         }
 
@@ -340,6 +380,7 @@ public class ProcurementTools {
             } else if (item.getId() != null) {
                 catalogLookupService
                         .lookupByItemId(item.getId())
+                        .map(dto -> privilegedRead ? dto : dto.redactForOperational())
                         .ifPresent(collector::addCatalogOption);
             }
         }
@@ -381,8 +422,8 @@ public class ProcurementTools {
                 item.getDataClassification(),
                 item.isSanctioned(),
                 alternatives,
-                totalQty,
-                refs,
+                privilegedRead ? totalQty : null,
+                privilegedRead ? refs : List.of(),
                 List.of());
     }
 
@@ -391,7 +432,9 @@ public class ProcurementTools {
             description =
                     "Lista todas as cotacoes de fornecedores ACTIVE para um item, ordenadas por elegibilidade InfoSec, menor preco e prazo. Quando o usuario citar um fornecedor especifico, mantenha o supplierId solicitado ao chamar submitPurchaseOrder.")
     public List<QuoteSummary> listQuotesForItem(
-            @ToolParam(description = "Nome do item a cotar") String itemName) {
+            @ToolParam(description = "Nome do item a cotar") String itemName,
+            ToolContext toolContext) {
+        requirePrivilegedRead(toolContext);
         LocalDate todayUtc = LocalDate.now(clock);
         List<Quote> quotes =
                 quoteRepository.findActiveQuotesByItemName(itemName, SupplierStatus.ACTIVE);
@@ -449,6 +492,7 @@ public class ProcurementTools {
             description =
                     "Consulta os saldos CAPEX e OPEX do orcamento do departamento autenticado do usuario.")
     public List<BudgetSummary> getDepartmentBudgets(ToolContext toolContext) {
+        requirePrivilegedRead(toolContext);
         String department = requireContextValue(toolContext, CTX_DEPARTMENT, "department");
         TurnContextCollector collector = extractCollector(toolContext);
         if (collector != null) {
@@ -535,26 +579,93 @@ public class ProcurementTools {
     }
 
     public ToolCallback[] readOnlyToolCallbacks() {
-        ToolCallback[] callbacks = cachedReadOnlyToolCallbacks;
+        return toolCallbacksFor(AgentResponseMode.QUERY, true);
+    }
+
+    public ToolCallback[] toolCallbacksFor(AgentResponseMode mode, boolean privilegedRead) {
+        boolean isQuery = mode == AgentResponseMode.QUERY;
+        if (isQuery && privilegedRead) {
+            ToolCallback[] callbacks = cachedReadOnlyToolCallbacks;
+            if (callbacks == null) {
+                synchronized (this) {
+                    callbacks = cachedReadOnlyToolCallbacks;
+                    if (callbacks == null) {
+                        callbacks = filterCallbacks(true, true);
+                        cachedReadOnlyToolCallbacks = callbacks;
+                    }
+                }
+            }
+            return callbacks.clone();
+        }
+        if (isQuery) {
+            ToolCallback[] callbacks = cachedOpQueryToolCallbacks;
+            if (callbacks == null) {
+                synchronized (this) {
+                    callbacks = cachedOpQueryToolCallbacks;
+                    if (callbacks == null) {
+                        callbacks = filterCallbacks(true, false);
+                        cachedOpQueryToolCallbacks = callbacks;
+                    }
+                }
+            }
+            return callbacks.clone();
+        }
+        if (privilegedRead) {
+            ToolCallback[] callbacks = cachedPrivTxToolCallbacks;
+            if (callbacks == null) {
+                synchronized (this) {
+                    callbacks = cachedPrivTxToolCallbacks;
+                    if (callbacks == null) {
+                        callbacks = filterCallbacks(false, true);
+                        cachedPrivTxToolCallbacks = callbacks;
+                    }
+                }
+            }
+            return callbacks.clone();
+        }
+        ToolCallback[] callbacks = cachedOpTxToolCallbacks;
         if (callbacks == null) {
             synchronized (this) {
-                callbacks = cachedReadOnlyToolCallbacks;
+                callbacks = cachedOpTxToolCallbacks;
                 if (callbacks == null) {
-                    callbacks =
-                            Arrays.stream(ToolCallbacks.from(this))
-                                    .filter(
-                                            cb -> {
-                                                String name = cb.getToolDefinition().name();
-                                                return !SUBMIT_TOOL_NAME.equals(name)
-                                                        && !REPORT_POLICY_REJECTION_TOOL_NAME
-                                                                .equals(name);
-                                            })
-                                    .toArray(ToolCallback[]::new);
-                    cachedReadOnlyToolCallbacks = callbacks;
+                    callbacks = filterCallbacks(false, false);
+                    cachedOpTxToolCallbacks = callbacks;
                 }
             }
         }
         return callbacks.clone();
+    }
+
+    private ToolCallback[] filterCallbacks(boolean queryOnly, boolean privilegedRead) {
+        return Arrays.stream(ToolCallbacks.from(this))
+                .filter(
+                        cb -> {
+                            String name = cb.getToolDefinition().name();
+                            if (queryOnly
+                                    && (SUBMIT_TOOL_NAME.equals(name)
+                                            || REPORT_POLICY_REJECTION_TOOL_NAME.equals(name))) {
+                                return false;
+                            }
+                            if (!privilegedRead
+                                    && (GET_DEPARTMENT_BUDGETS_TOOL_NAME.equals(name)
+                                            || LIST_QUOTES_FOR_ITEM_TOOL_NAME.equals(name))) {
+                                return false;
+                            }
+                            return true;
+                        })
+                .toArray(ToolCallback[]::new);
+    }
+
+    private static boolean isPrivilegedRead(ToolContext toolContext) {
+        Map<String, Object> ctx = toolContext != null ? toolContext.getContext() : Map.of();
+        return Boolean.TRUE.equals(ctx.get(CTX_PRIVILEGED_READ));
+    }
+
+    private static void requirePrivilegedRead(ToolContext toolContext) {
+        if (!isPrivilegedRead(toolContext)) {
+            throw new AccessDeniedException(
+                    "Consulta gerencial restrita a papeis de lideranca/administracao");
+        }
     }
 
     @BusinessRule(
@@ -732,7 +843,8 @@ public class ProcurementTools {
         if (submitCollector != null) {
             submitCollector.recordOrderSubmissionCreated(result.created());
         }
-        return OrderResponse.from(result.order());
+        OrderResponse orderResponse = OrderResponse.from(result.order());
+        return isPrivilegedRead(toolContext) ? orderResponse : orderResponse.redactForOperational();
     }
 
     private static String requireContextValue(

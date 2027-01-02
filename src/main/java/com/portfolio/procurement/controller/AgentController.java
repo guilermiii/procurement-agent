@@ -81,13 +81,15 @@ public class AgentController {
             JwtAuthenticationToken authentication) {
         String requester = jwtClaimExtractor.extractSubject(authentication.getToken());
         String department = jwtClaimExtractor.extractDepartment(authentication.getToken());
+        boolean privilegedRead = jwtClaimExtractor.hasPrivilegedReadAccess(authentication);
         return procurementAgent.handleRequest(
                 idempotencyKey,
                 requester,
                 department,
                 request.message(),
                 request.conversationId(),
-                request.requireConfirmationPreview());
+                request.requireConfirmationPreview(),
+                privilegedRead);
     }
 
     @PostMapping(path = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -118,6 +120,7 @@ public class AgentController {
         response.setHeader("X-Accel-Buffering", "no");
         String requester = jwtClaimExtractor.extractSubject(authentication.getToken());
         String department = jwtClaimExtractor.extractDepartment(authentication.getToken());
+        boolean privilegedRead = jwtClaimExtractor.hasPrivilegedReadAccess(authentication);
         AgentStepStreamService service =
                 stepStreamService != null
                         ? stepStreamService
@@ -129,7 +132,8 @@ public class AgentController {
                 department,
                 request.message(),
                 request.conversationId(),
-                request.requireConfirmationPreview());
+                request.requireConfirmationPreview(),
+                privilegedRead);
     }
 
     @PostMapping("/confirm")
@@ -160,6 +164,8 @@ public class AgentController {
             JwtAuthenticationToken authentication) {
         String requester = jwtClaimExtractor.extractSubject(authentication.getToken());
         String department = jwtClaimExtractor.extractDepartment(authentication.getToken());
-        return procurementAgent.confirmOrder(idempotencyKey, requester, department, request);
+        boolean privilegedRead = jwtClaimExtractor.hasPrivilegedReadAccess(authentication);
+        return procurementAgent.confirmOrder(
+                idempotencyKey, requester, department, request, privilegedRead);
     }
 }

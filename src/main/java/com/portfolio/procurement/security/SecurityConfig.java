@@ -66,6 +66,12 @@ import org.springframework.security.web.util.matcher.RequestMatcher;
         phase = "SECURITY",
         summary =
                 "Exige JWT valido em /api/**, aplica RBAC para aprovacoes, cadastros e Prometheus, e mantem CSP restritiva.")
+@BusinessRule(
+        id = "RN-28",
+        title = "Bloqueio estrito de endpoints gerenciais para perfil operacional",
+        phase = "SECURITY",
+        summary =
+                "Restringe GET /api/budgets/**, /api/inventory/**, /api/suppliers/** e /api/audit/** a papeis privilegiados (403 para operacional).")
 public class SecurityConfig {
 
     private static final Logger log = LoggerFactory.getLogger(SecurityConfig.class);
@@ -191,6 +197,18 @@ public class SecurityConfig {
                                                 "/api/suppliers/**",
                                                 "/api/catalog/**")
                                         .hasAnyRole("IT_DIRECTOR", "ADMIN")
+                                        .requestMatchers(
+                                                HttpMethod.GET,
+                                                "/api/budgets/**",
+                                                "/api/inventory/**",
+                                                "/api/suppliers/**",
+                                                "/api/audit/**")
+                                        .hasAnyRole(
+                                                "IT_COORDINATOR",
+                                                "IT_MANAGER",
+                                                "IT_DIRECTOR",
+                                                "ADMIN",
+                                                "OPS")
                                         .requestMatchers("/api/**")
                                         .authenticated()
                                         .anyRequest()

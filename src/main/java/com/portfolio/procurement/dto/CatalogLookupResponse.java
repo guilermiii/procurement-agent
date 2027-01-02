@@ -16,5 +16,21 @@ public record CatalogLookupResponse(
         boolean sanctioned,
         BigDecimal referenceUnitPrice,
         ExpenseType expenseType,
-        int availableInternalQuantity,
-        long activeQuotesCount) {}
+        Integer availableInternalQuantity,
+        Long activeQuotesCount) {
+
+    public CatalogLookupResponse redactForOperational() {
+        return new CatalogLookupResponse(
+                id,
+                itemName,
+                category,
+                capabilityKey,
+                billingCycle,
+                dataClassification,
+                sanctioned,
+                null,
+                null,
+                null,
+                null);
+    }
+}

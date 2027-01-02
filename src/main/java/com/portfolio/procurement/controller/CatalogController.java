@@ -2,6 +2,8 @@ package com.portfolio.procurement.controller;
 
 import com.portfolio.procurement.dto.CatalogLookupResponse;
 import com.portfolio.procurement.dto.CreateCatalogItemRequest;
+import com.portfolio.procurement.rules.BusinessRule;
+import com.portfolio.procurement.security.JwtClaimExtractor;
 import com.portfolio.procurement.service.CatalogEmbeddingIndexService;
 import com.portfolio.procurement.service.CatalogLookupService;
 import com.portfolio.procurement.service.MasterDataAdminService;
@@ -13,6 +15,7 @@ import jakarta.validation.Valid;
 import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -34,27 +37,41 @@ public class CatalogController {
     private final CatalogLookupService catalogLookupService;
     private final MasterDataAdminService adminService;
     private final CatalogEmbeddingIndexService embeddingIndexService;
+    private final JwtClaimExtractor jwtClaimExtractor;
 
     public CatalogController(
             CatalogLookupService catalogLookupService,
             MasterDataAdminService adminService,
-            CatalogEmbeddingIndexService embeddingIndexService) {
+            CatalogEmbeddingIndexService embeddingIndexService,
+            JwtClaimExtractor jwtClaimExtractor) {
         this.catalogLookupService = catalogLookupService;
         this.adminService = adminService;
         this.embeddingIndexService = embeddingIndexService;
+        this.jwtClaimExtractor = jwtClaimExtractor;
     }
 
     @GetMapping
+    @BusinessRule(
+            id = "RN-30",
+            title = "Projecao sanitizada de GET /api/catalog para perfil operacional",
+            phase = "SECURITY",
+            summary =
+                    "Redige referenceUnitPrice, expenseType, availableInternalQuantity e activeQuotesCount como null para usuarios sem papel privilegiado.")
     @Operation(
             summary = "Pesquisar itens do catalogo de TI",
             description =
-                    "Leitura autenticada com preco de referencia filtrado por elegibilidade InfoSec.")
+                    "Retorna projecao sanitizada (sem preco, estoque, cotacoes ou CAPEX/OPEX) para perfil operacional e visao completa para papeis privilegiados (RN-30).")
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "Itens encontrados"),
         @ApiResponse(responseCode = "401", description = "JWT ausente ou invalido")
     })
-    public List<CatalogLookupResponse> listCatalog(@RequestParam(required = false) String q) {
-        return catalogLookupService.listCatalog(q);
+    public List<CatalogLookupResponse> listCatalog(
+            @RequestParam(required = false) String q, JwtAuthenticationToken authentication) {
+        List<CatalogLookupResponse> items = catalogLookupService.listCatalog(q);
+        if (jwtClaimExtractor.hasPrivilegedReadAccess(authentication)) {
+            return items;
+        }
+        return items.stream().map(CatalogLookupResponse::redactForOperational).toList();
     }
 
     @PostMapping

@@ -5,6 +5,7 @@ import com.portfolio.procurement.model.BudgetState;
 import com.portfolio.procurement.model.ExpenseType;
 import com.portfolio.procurement.model.OrderStatus;
 import com.portfolio.procurement.model.PurchaseOrder;
+import com.portfolio.procurement.security.OperationalRedactionSupport;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 
@@ -57,5 +58,34 @@ public record OrderResponse(
                 order.getHoldExpiresAt(),
                 order.getCreatedAt(),
                 order.getUpdatedAt());
+    }
+
+    public OrderResponse redactForOperational() {
+        String redactedReason =
+                OperationalRedactionSupport.redactRejectionReason(ruleTriggered, rejectionReason);
+        return new OrderResponse(
+                id,
+                idempotencyKey,
+                requester,
+                department,
+                beneficiaryTeam,
+                catalogItemId,
+                itemName,
+                quantity,
+                maxDeliveryDays,
+                supplierId,
+                unitPrice,
+                totalAmount,
+                expenseType,
+                status,
+                requiredApproverRole,
+                approvedBy,
+                approvedRole,
+                ruleTriggered,
+                redactedReason,
+                budgetState,
+                holdExpiresAt,
+                createdAt,
+                updatedAt);
     }
 }

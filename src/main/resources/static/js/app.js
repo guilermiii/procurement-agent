@@ -6,7 +6,7 @@ import {
   hasActiveSession,
   refreshSession,
 } from "./api.js";
-import { describeApproverRole } from "./domain.js";
+import { describeApproverRole, isPrivilegedSession } from "./domain.js";
 import { el } from "./ui/dom.js";
 import { createBannerController } from "./ui/feedback.js";
 import { createManualOrderModal } from "./ui/manual-order-modal.js";
@@ -23,6 +23,7 @@ const DT_FORMATTER = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", time
 const LEADING_HASH_RE = /^#/;
 const WHITESPACE_RE = /\s+/;
 const PUBLIC_VIEWS = new Set(["home", "login"]);
+const BACKOFFICE_VIEWS = new Set(["approvals", "resources", "suppliers", "audit"]);
 const HOME_SECTION_ANCHORS = new Set(["como-funciona", "recursos", "governanca"]);
 const VIEW_TITLES = {
   home: "Procurement Agent — Compras de TI com IA e Governança",
@@ -102,8 +103,24 @@ function formatProviderLabel(provider) {
   return code || "Federado";
 }
 
+function updateNavigationVisibility() {
+  const session = getCurrentSession();
+  const restrictOperational = hasActiveSession() && !isPrivilegedSession(session);
+  navButtons.forEach((btn) => {
+    const view = btn.dataset.view || "";
+    btn.classList.toggle("hidden", restrictOperational && BACKOFFICE_VIEWS.has(view));
+  });
+  document.querySelectorAll(".nav-group").forEach((group) => {
+    const hasVisibleItem = Array.from(group.querySelectorAll(".nav-btn")).some(
+      (btn) => !btn.classList.contains("hidden"),
+    );
+    group.classList.toggle("hidden", !hasVisibleItem);
+  });
+}
+
 function updateSessionUi() {
   const session = getCurrentSession();
+  updateNavigationVisibility();
   sessionChip.classList.remove("session-chip--empty", "session-chip--active", "session-chip--expired");
 
   if (!session || session.isExpired) {
@@ -268,7 +285,12 @@ async function navigate(route, updateHash = true) {
   const parsed = parseRouteInput(route);
   const initialSection = HOME_SECTION_ANCHORS.has(parsed.view) ? parsed.view : "";
   const fallback = hasActiveSession() ? "assistant" : "home";
-  const target = initialSection ? "home" : VIEWS[parsed.view] ? parsed.view : fallback;
+  let target = initialSection ? "home" : VIEWS[parsed.view] ? parsed.view : fallback;
+  let redirectedFromRestricted = false;
+  if (hasActiveSession() && !isPrivilegedSession(getCurrentSession()) && BACKOFFICE_VIEWS.has(target)) {
+    target = "assistant";
+    redirectedFromRestricted = true;
+  }
   const isPublic = PUBLIC_VIEWS.has(target);
   const seq = ++navigationSeq;
   const isActive = () => seq === navigationSeq;
@@ -277,6 +299,7 @@ async function navigate(route, updateHash = true) {
   cleanupOrdersListeners();
   cleanupSuppliersListeners();
   setMobileSidebarOpen(false);
+  updateNavigationVisibility();
   document.body.classList.toggle("is-public-route", isPublic);
   if (banner) {
     if (isPublic && publicBannerWrap && banner.parentElement !== publicBannerWrap) {
@@ -301,16 +324,22 @@ async function navigate(route, updateHash = true) {
   });
   const targetHash = initialSection
     ? `#${initialSection}`
-    : parsed.queryString
+    : !redirectedFromRestricted && parsed.queryString
       ? `#${target}?${parsed.queryString}`
       : `#${target}`;
-  if (updateHash && location.hash !== targetHash) {
+  if (redirectedFromRestricted) {
+    lastRenderedHash = "#assistant";
+    if (location.hash !== "#assistant") {
+      history.replaceState(null, "", "#assistant");
+    }
+    notify("Área gerencial restrita ao perfil de liderança.", "warn");
+  } else if (updateHash && location.hash !== targetHash) {
     lastRenderedHash = targetHash;
     location.hash = targetHash;
   } else {
     lastRenderedHash = location.hash || "";
   }
-  const query = updateHash ? parsed.query : currentHashQuery();
+  const query = redirectedFromRestricted ? new URLSearchParams() : updateHash ? parsed.query : currentHashQuery();
   try {
     await VIEWS[target]({ isActive, query, initialSection });
   } catch (err) {

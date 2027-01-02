@@ -82,6 +82,24 @@ public class AgentStepStreamService {
             String message,
             UUID conversationId,
             boolean requireConfirmationPreview) {
+        return streamOrder(
+                idempotencyKey,
+                requester,
+                department,
+                message,
+                conversationId,
+                requireConfirmationPreview,
+                false);
+    }
+
+    public SseEmitter streamOrder(
+            String idempotencyKey,
+            String requester,
+            String department,
+            String message,
+            UUID conversationId,
+            boolean requireConfirmationPreview,
+            boolean privilegedRead) {
         SseEmitter emitter = new SseEmitter(streamTimeout.toMillis());
         AtomicBoolean closed = new AtomicBoolean(false);
         String traceId = MDC.get(TRACE_ID_KEY);
@@ -141,6 +159,7 @@ public class AgentStepStreamService {
                                                 message,
                                                 conversationId,
                                                 requireConfirmationPreview,
+                                                privilegedRead,
                                                 sink,
                                                 traceId,
                                                 spanId,
@@ -174,6 +193,32 @@ public class AgentStepStreamService {
             String traceId,
             String spanId,
             AtomicBoolean closed) {
+        executeStream(
+                idempotencyKey,
+                requester,
+                department,
+                message,
+                conversationId,
+                requireConfirmationPreview,
+                false,
+                sink,
+                traceId,
+                spanId,
+                closed);
+    }
+
+    void executeStream(
+            String idempotencyKey,
+            String requester,
+            String department,
+            String message,
+            UUID conversationId,
+            boolean requireConfirmationPreview,
+            boolean privilegedRead,
+            StreamSink sink,
+            String traceId,
+            String spanId,
+            AtomicBoolean closed) {
         if (closed.get()) {
             return;
         }
@@ -199,7 +244,8 @@ public class AgentStepStreamService {
                             message,
                             conversationId,
                             requireConfirmationPreview,
-                            listener);
+                            listener,
+                            privilegedRead);
 
             sink.sendFinalResultAndComplete(response);
         } catch (RuntimeException ex) {

@@ -35,14 +35,11 @@ public class BudgetController {
     @GetMapping
     @Operation(
             summary = "Consultar orcamentos por departamento",
-            description =
-                    "Usuarios comuns so consultam o proprio department_id (403 para outro departamento); papeis privilegiados tem visao global.")
+            description = "Restrito a papeis privilegiados (403 para perfil operacional — RN-28).")
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "Saldos CAPEX e OPEX do departamento"),
         @ApiResponse(responseCode = "401", description = "JWT ausente ou invalido"),
-        @ApiResponse(
-                responseCode = "403",
-                description = "Tentativa de acesso a orcamento de outro departamento")
+        @ApiResponse(responseCode = "403", description = "Papel sem acesso ao orcamento")
     })
     public List<BudgetResponse> getBudgets(
             @RequestParam(required = false) String department,

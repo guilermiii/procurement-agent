@@ -8,7 +8,7 @@ Mapeamento entre as **personas de produto** ([conversational-agent.md](../prd/co
 
 | Persona | Papel JWT (`ROLE_*`) | Objetivos principais | Limites e invariantes |
 | :--- | :--- | :--- | :--- |
-| **Colaborador de TI (Solicitante)** | *Qualquer JWT válido* *(ilustrativamente `ROLE_EMPLOYEE`, não exigido em `SecurityConfig`)* | Pedir equipamentos/licenças em linguagem natural ou formulário estruturado; consultar orçamento do próprio `department_id`, estoque, catálogo e **próprios** pedidos/auditoria. | Não aprova/rejeita pedidos (`403`); não altera fornecedores/catálogo/cotações (`403`); não acessa pedidos/auditoria/conversas de terceiros (`404`/vazio); não consulta orçamento de outro departamento (`403`). |
+| **Colaborador de TI (Solicitante)** | *Qualquer JWT válido* *(ilustrativamente `ROLE_EMPLOYEE`, não exigido em `SecurityConfig`)* | Pedir equipamentos/licenças em linguagem natural ou formulário estruturado; consultar catálogo sanitizado (`RN-30`) e **próprios** pedidos/conversas. | Não aprova/rejeita pedidos (`403`); não acessa orçamento `CAPEX`/`OPEX`, estoque gerencial, fornecedores/cotações ou auditoria (`403` — `RN-28`); não altera cadastros (`403`); não acessa pedidos/conversas de terceiros (`404`/vazio). |
 | **Coordenador de TI (Aprovador N0 / Liderança)** | `ROLE_IT_COORDINATOR` | Decidir pedidos `PENDING_APPROVAL` na faixa `IT_COORDINATOR` (`R$ 500,01..2.000,00`, `qty > 1` ou anti-split 24h > `R$ 500,00`); leitura global de pedidos, orçamento, estoque, fornecedores/catálogo e auditoria. | Não pode decidir o próprio pedido (`422 SOD_VIOLATION`); não pode decidir pedido `IT_MANAGER`/`IT_DIRECTOR` (`422 INSUFFICIENT_APPROVER_ROLE`); não altera fornecedores/catálogo/cotações (`403`). |
 | **Gestor de TI (Aprovador N1)** | `ROLE_IT_MANAGER` | Decidir pedidos `PENDING_APPROVAL` até a faixa `IT_MANAGER` (`R$ 2.000,01..5.000,00` ou anti-split 24h > `R$ 2.000,00`, e herda `IT_COORDINATOR`). | Não pode decidir o próprio pedido (`422 SOD_VIOLATION`); não pode decidir pedido de `IT_DIRECTOR` (`422 INSUFFICIENT_APPROVER_ROLE`). |
 | **Diretor de TI (Aprovador N2 / Admin)** | `ROLE_IT_DIRECTOR` | Decidir pedidos até `R$ 25.000,00` (herda `IT_COORDINATOR` e `IT_MANAGER`); homologar/bloquear fornecedores, cadastrar itens no catálogo e atualizar cotações. | Não pode decidir o próprio pedido (`422 SOD_VIOLATION`); não pode aprovar acima de `R$ 25.000,00` nem sem saldo. |
@@ -33,10 +33,11 @@ Mapeamento entre as **personas de produto** ([conversational-agent.md](../prd/co
 | `POST /api/catalog/inclusion-requests`, `GET /api/catalog/inclusion-requests` | Não (`401`) | Próprias | Próprias | Próprias | Global | Global | Próprias |
 | `POST /api/catalog/inclusion-requests/{id}/triage` | Não (`401`) | Não (`403`) | Não (`403`) | Não (`403`) | Sim | Sim | Não (`403`) |
 | `POST /api/catalog/embeddings/reindex` | Não (`401`) | Não (`403`) | Não (`403`) | Não (`403`) | Sim | Sim | Não (`403`) |
-| `GET /api/budgets?department=` *(escopo por `department_id`; `403` para outro dept)* | Não (`401`) | Próprio dept | Global | Global | Global | Global | Global |
-| `GET /api/audit`, `GET /api/audit/orders/{orderId}` *(escopo por `jwt.sub`; `404` anti-IDOR)* | Não (`401`) | Próprios | Global | Global | Global | Global | Global |
-| `GET /api/inventory` | Não (`401`) | Sim | Sim | Sim | Sim | Sim | Sim |
-| `GET /api/catalog`, `/api/suppliers`, `/api/suppliers/{id}/quotes` | Não (`401`) | Sim | Sim | Sim | Sim | Sim | Sim |
+| `GET /api/budgets?department=` *(restrito a privilegiados — `RN-28`)* | Não (`401`) | Não (`403`) | Global | Global | Global | Global | Global |
+| `GET /api/audit`, `GET /api/audit/orders/{orderId}` *(restrito a privilegiados — `RN-28`)* | Não (`401`) | Não (`403`) | Global | Global | Global | Global | Global |
+| `GET /api/inventory` *(restrito a privilegiados — `RN-28`)* | Não (`401`) | Não (`403`) | Sim | Sim | Sim | Sim | Sim |
+| `GET /api/catalog` *(sanitizado para operacional — `RN-30`)* | Não (`401`) | Sanitizado | Completo | Completo | Completo | Completo | Completo |
+| `GET /api/suppliers`, `/api/suppliers/{id}/quotes` *(restrito a privilegiados — `RN-28`)* | Não (`401`) | Não (`403`) | Sim | Sim | Sim | Sim | Sim |
 | `POST /api/approvals/{orderId}/decision` | Não (`401`) | Não (`403`) | Sim *(até `IT_COORDINATOR` / N0)* | Sim *(até `IT_MANAGER` / N1)* | Sim *(N0, N1 e N2)* | Não (`403`) | Não (`403`) |
 | `POST`/`PATCH` em `/api/suppliers/**` e `/api/catalog/**` | Não (`401`) | Não (`403`) | Não (`403`) | Não (`403`) | Sim | Sim | Não (`403`) |
 
@@ -48,9 +49,9 @@ Mapeamento entre as **personas de produto** ([conversational-agent.md](../prd/co
 | **Login SSO (`#login` — GitHub / Google)** | Sim | Redireciona | Redireciona | Redireciona | Redireciona | Redireciona |
 | **Assistente IA (`#assistant`, default autenticado)** | Redireciona `#login` | Leitura + criação *(split-view 3 colunas)* | Leitura + criação | Leitura + criação | Leitura + criação | Leitura + criação |
 | **Pedidos (`#orders`)** | Redireciona `#login` | Leitura + criação *(tabela 6 colunas + modal)* | Leitura + criação | Leitura + criação | Leitura + criação | Leitura + criação |
-| **Aprovações (`#approvals`)** | Redireciona `#login` | Somente aviso `403` no backend | Decidir faixa Coordenador (N0) | Decidir até N1 | Decidir N0, N1 e N2 | Somente aviso `403` no backend |
-| **Orçamento & Estoque (`#resources`)** | Redireciona `#login` | Leitura | Leitura | Leitura | Leitura | Leitura |
-| **Fornecedores & Catálogo (`#suppliers`)** | Redireciona `#login` | Somente leitura *(botões ocultos na UX)* | Somente leitura *(botões ocultos na UX)* | Somente leitura | Leitura + mutação *(modais CRUD)* | Leitura + mutação *(modais CRUD)* |
-| **Auditoria (`#audit`)** | Redireciona `#login` | Leitura *(ledger + drawer)* | Leitura | Leitura | Leitura | Leitura |
+| **Aprovações (`#approvals`)** | Redireciona `#login` | Oculto / redireciona `#assistant` | Decidir faixa Coordenador (N0) | Decidir até N1 | Decidir N0, N1 e N2 | Somente aviso `403` no backend |
+| **Orçamento & Estoque (`#resources`)** | Redireciona `#login` | Oculto / redireciona `#assistant` | Leitura | Leitura | Leitura | Leitura |
+| **Fornecedores & Catálogo (`#suppliers`)** | Redireciona `#login` | Oculto / redireciona `#assistant` | Somente leitura *(botões ocultos na UX)* | Somente leitura | Leitura + mutação *(modais CRUD)* | Leitura + mutação *(modais CRUD)* |
+| **Auditoria (`#audit`)** | Redireciona `#login` | Oculto / redireciona `#assistant` | Leitura | Leitura | Leitura | Leitura |
 
 > **Regra de frontend:** a UI não armazena nem decodifica JWT no cliente (`HttpOnly` `pa_session`). Os metadados de sessão retornados por `GET /api/auth/me` (mantidos apenas em memória em `js/api.js`) servem **exclusivamente para UX** (exibir sessão, aviso de SoD e ocultar botões admin). Toda autorização real ocorre no backend via Spring Security, `FederatedUserService` e `service/`.
