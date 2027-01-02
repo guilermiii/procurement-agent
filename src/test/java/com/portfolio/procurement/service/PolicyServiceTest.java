@@ -140,14 +140,30 @@ class PolicyServiceTest {
         assertThat(toCoordinator.requiredApproverRole()).isEqualTo(ApproverRole.IT_COORDINATOR);
         assertThat(toCoordinator.ruleTriggered()).isEqualTo("ANTI_SPLIT_24H_THRESHOLD_EXCEEDED");
 
-        // cumulative 1700 + 400 = 2100 > 2000 -> IT_MANAGER
+        // cumulative 1600 + 400 = 2000 == COORDINATOR_APPROVAL_LIMIT -> IT_COORDINATOR
+        var atCoordinatorLimit =
+                policyService.evaluateWithDoA(
+                        "TI",
+                        supplier,
+                        budget,
+                        new BigDecimal("400.00"),
+                        new BigDecimal("1600.00"),
+                        1,
+                        3L);
+        assertThat(atCoordinatorLimit.status()).isEqualTo(OrderStatus.PENDING_APPROVAL);
+        assertThat(atCoordinatorLimit.requiredApproverRole())
+                .isEqualTo(ApproverRole.IT_COORDINATOR);
+        assertThat(atCoordinatorLimit.ruleTriggered())
+                .isEqualTo("ANTI_SPLIT_24H_THRESHOLD_EXCEEDED");
+
+        // cumulative 1600.01 + 400 = 2000.01 > 2000 -> IT_MANAGER
         var toManager =
                 policyService.evaluateWithDoA(
                         "TI",
                         supplier,
                         budget,
                         new BigDecimal("400.00"),
-                        new BigDecimal("1700.00"),
+                        new BigDecimal("1600.01"),
                         1,
                         3L);
         assertThat(toManager.status()).isEqualTo(OrderStatus.PENDING_APPROVAL);

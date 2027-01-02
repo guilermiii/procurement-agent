@@ -18,17 +18,17 @@ const ACCESS_ROLES = [
   {
     role: "Coordenador de TI",
     code: "ROLE_IT_COORDINATOR",
-    access: "Decide aprovações (R$ 500,01 a R$ 2.000,00) e consulta gestão em leitura global.",
+    access: "Decide aprovações N0 (R$ 500,01 a R$ 2.000,00) e consulta gestão em leitura global.",
   },
   {
     role: "Gestor de TI",
     code: "ROLE_IT_MANAGER",
-    access: "Decide aprovações até R$ 5.000,00 com verificação de SoD.",
+    access: "Decide aprovações N0/N1 (até R$ 5.000,00) com verificação de SoD.",
   },
   {
     role: "Diretor de TI",
     code: "ROLE_IT_DIRECTOR",
-    access: "Decide N1/N2 (até R$ 25.000,00) e gerencia catálogo e fornecedores.",
+    access: "Decide N0/N1/N2 (até R$ 25.000,00) e gerencia catálogo e fornecedores.",
   },
   { role: "Admin", code: "ROLE_ADMIN", access: "Gere cadastros mestres e consulta telemetria operacional." },
 ];

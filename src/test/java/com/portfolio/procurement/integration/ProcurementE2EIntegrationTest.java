@@ -189,7 +189,15 @@ class ProcurementE2EIntegrationTest extends AbstractPostgresIntegrationTest {
                         String.class);
         assertThat(sodResp.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
 
-        // Insufficient role -> 422
+        // Insufficient role -> 422 (IT_COORDINATOR and IT_MANAGER on IT_DIRECTOR order)
+        ResponseEntity<String> coordRoleResp =
+                postDecision(
+                        order.id(),
+                        new ApprovalDecisionRequest(
+                                "coord.ti", ApproverRole.IT_COORDINATOR, true, "try"),
+                        String.class);
+        assertThat(coordRoleResp.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
+
         ResponseEntity<String> roleResp =
                 postDecision(
                         order.id(),

@@ -151,4 +151,40 @@ class SecurityJwtIntegrationTest extends AbstractPostgresIntegrationTest {
                 .andExpect(jsonPath("$.department").value("TI"))
                 .andExpect(jsonPath("$.status").value("APPROVED"));
     }
+
+    @Test
+    void authMeResolvesCoordinatorAsPrimaryRoleEvenWithAdminRole() throws Exception {
+        mockMvc.perform(
+                        org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(
+                                        "/api/auth/me")
+                                .with(
+                                        jwt().jwt(
+                                                        j ->
+                                                                j.subject("coord-1")
+                                                                        .claim(
+                                                                                "department_id",
+                                                                                "TI"))
+                                                .authorities(
+                                                        new SimpleGrantedAuthority(
+                                                                "ROLE_IT_COORDINATOR"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.primaryRole").value("IT_COORDINATOR"));
+
+        mockMvc.perform(
+                        org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(
+                                        "/api/auth/me")
+                                .with(
+                                        jwt().jwt(
+                                                        j ->
+                                                                j.subject("coord-admin")
+                                                                        .claim(
+                                                                                "department_id",
+                                                                                "TI"))
+                                                .authorities(
+                                                        new SimpleGrantedAuthority("ROLE_ADMIN"),
+                                                        new SimpleGrantedAuthority(
+                                                                "ROLE_IT_COORDINATOR"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.primaryRole").value("IT_COORDINATOR"));
+    }
 }

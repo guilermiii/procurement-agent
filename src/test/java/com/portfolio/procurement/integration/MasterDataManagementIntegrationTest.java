@@ -103,6 +103,13 @@ class MasterDataManagementIntegrationTest extends AbstractPostgresIntegrationTes
                                     .contentType(MediaType.APPLICATION_JSON)
                                     .content("{\"unitPrice\":99.00,\"deliveryDays\":2}"))
                     .andExpect(status().isForbidden());
+
+            mockMvc.perform(
+                            post("/api/catalog/inclusion-requests/1/triage")
+                                    .header("Authorization", bearer)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content("{\"decision\":\"REJECTED\",\"note\":\"blocked\"}"))
+                    .andExpect(status().isForbidden());
         }
     }
 

@@ -58,7 +58,9 @@ function jwtToSessionPayload(token) {
       ? "IT_DIRECTOR"
       : roles.includes("IT_MANAGER")
         ? "IT_MANAGER"
-        : roles[0] || "-";
+        : roles.includes("IT_COORDINATOR")
+          ? "IT_COORDINATOR"
+          : roles[0] || "-";
     return {
       authenticated: true,
       sub: payload.sub || "-",
@@ -4507,7 +4509,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator("#home-hero-title")).toContainText("Compras de TI com IA e regras que nunca alucinam.");
     await expect(page.locator("#sidebar")).toBeHidden();
     await expect(page.locator(".home-module-card")).toHaveCount(6);
-    await expect(page.locator(".home-doa-row")).toHaveCount(4);
+    await expect(page.locator(".home-doa-row")).toHaveCount(5);
     await expect(page.locator("#public-banner-wrap")).not.toHaveAttribute("aria-live");
 
     // 2. Navigate to #login and verify GitHub & Google SSO buttons (zero JWT textarea!)
@@ -4582,5 +4584,69 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     expect(logoutCalls).toBe(1);
     await expect(page).toHaveURL(HOME_HASH_RE);
     await expect(page.locator("body")).toHaveClass(PUBLIC_ROUTE_CLASS_RE);
+  });
+
+  test("PROCU-59: displays IT_COORDINATOR tier in home DoA, login roles, and approvals warning UX", async ({
+    page,
+  }) => {
+    await page.route("**/api/auth/providers", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ github: true, google: false }),
+      }),
+    );
+    await page.route("**/api/auth/me", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          authenticated: true,
+          sub: "coord-ti",
+          displayName: "Coord TI",
+          email: "coord@corp.local",
+          provider: "GITHUB",
+          departmentId: "TI",
+          roles: ["IT_COORDINATOR"],
+          primaryRole: "IT_COORDINATOR",
+          expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+        }),
+      }),
+    );
+    await page.route("**/api/orders*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([
+          {
+            id: 901,
+            requester: "alice",
+            department: "TI",
+            itemName: "Dock USB",
+            quantity: 1,
+            totalAmount: 3500.0,
+            expenseType: "CAPEX",
+            status: "PENDING_APPROVAL",
+            requiredApproverRole: "IT_MANAGER",
+            budgetState: "RESERVED",
+            ruleTriggered: "MANAGER_APPROVAL_UP_TO_5000",
+            createdAt: new Date().toISOString(),
+            holdExpiresAt: new Date(Date.now() + 3600_000 * 12).toISOString(),
+          },
+        ]),
+      }),
+    );
+
+    await page.goto("/#home");
+    await expect(page.locator("#governanca")).toContainText("Coordenador de TI (N0)");
+    await expect(page.locator("#governanca")).toContainText("COORDINATOR_APPROVAL_UP_TO_2000");
+
+    await page.goto("/#login");
+    await page.locator("#login-active-session").waitFor({ state: "visible" });
+
+    await page.goto("/#approvals");
+    await expect(page.locator("#app-root")).toContainText("Gestor de TI");
+    await expect(page.locator("#app-root")).toContainText("Aviso prévio de alçada");
+    await expect(page.locator("#app-root")).toContainText("Coordenador de TI (IT_COORDINATOR)");
   });
 });

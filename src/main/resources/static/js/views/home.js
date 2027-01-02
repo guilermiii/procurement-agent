@@ -79,7 +79,7 @@ const DOA_ROWS = [
   { range: "Até R$ 500,00 (1 un.)", approver: "Aprovação automática", rule: "AUTO_APPROVAL_UP_TO_500", tone: "ok" },
   {
     range: "R$ 500,01 a R$ 2.000,00",
-    approver: "Coordenador de TI",
+    approver: "Coordenador de TI (N0)",
     rule: "COORDINATOR_APPROVAL_UP_TO_2000",
     tone: "warn",
   },

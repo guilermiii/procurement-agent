@@ -787,10 +787,86 @@ class OrderServiceTest {
                         eq(0),
                         eq(0),
                         eq(BigDecimal.ZERO));
+
+        PurchaseOrder nullActualOrder =
+                new PurchaseOrder(
+                        "k-null-actual",
+                        "alice",
+                        "TI",
+                        1L,
+                        "Monitor",
+                        1,
+                        null,
+                        1L,
+                        new BigDecimal("1000.00"),
+                        new BigDecimal("1000.00"),
+                        ExpenseType.OPEX,
+                        OrderStatus.PENDING_APPROVAL,
+                        "COORDINATOR_APPROVAL_UP_TO_2000",
+                        null,
+                        OffsetDateTime.now().minusHours(1));
+        setId(nullActualOrder, 93L);
+        nullActualOrder.setRequiredApproverRole(ApproverRole.IT_COORDINATOR);
+        nullActualOrder.markBudgetState(BudgetState.RESERVED, OffsetDateTime.now());
+        when(orderRepository.findByIdForNoKeyUpdate(93L)).thenReturn(Optional.of(nullActualOrder));
+
+        assertThatThrownBy(
+                        () ->
+                                orderService.decideApproval(
+                                        93L,
+                                        new ApprovalDecisionRequest("coord.ti", null, true, "ok")))
+                .isInstanceOf(UnprocessableEntityException.class)
+                .hasMessageContaining("INDEFINIDO");
+
+        verify(auditService)
+                .record(
+                        eq(93L),
+                        eq("coord.ti"),
+                        any(),
+                        eq("APPROVAL_DENIED"),
+                        eq("INSUFFICIENT_APPROVER_ROLE"),
+                        any(),
+                        eq(0),
+                        eq(0),
+                        eq(BigDecimal.ZERO));
     }
 
     @Test
     void shouldEnforceThreeTierApproverHierarchyCoordinatorManagerDirector() {
+        PurchaseOrder directorOrder =
+                new PurchaseOrder(
+                        "k-dir-tier",
+                        "alice",
+                        "TI",
+                        1L,
+                        "Notebook",
+                        1,
+                        null,
+                        1L,
+                        new BigDecimal("6200.00"),
+                        new BigDecimal("6200.00"),
+                        ExpenseType.CAPEX,
+                        OrderStatus.PENDING_APPROVAL,
+                        "DIRECTOR_APPROVAL_UP_TO_25000",
+                        null,
+                        OffsetDateTime.now().minusHours(1));
+        setId(directorOrder, 94L);
+        directorOrder.setRequiredApproverRole(ApproverRole.IT_DIRECTOR);
+        directorOrder.markBudgetState(BudgetState.RESERVED, OffsetDateTime.now());
+        when(orderRepository.findByIdForNoKeyUpdate(94L)).thenReturn(Optional.of(directorOrder));
+
+        assertThatThrownBy(
+                        () ->
+                                orderService.decideApproval(
+                                        94L,
+                                        new ApprovalDecisionRequest(
+                                                "coord.ti",
+                                                ApproverRole.IT_COORDINATOR,
+                                                true,
+                                                "try")))
+                .isInstanceOf(UnprocessableEntityException.class)
+                .hasMessageContaining("IT_DIRECTOR");
+
         PurchaseOrder managerOrder =
                 new PurchaseOrder(
                         "k-mgr-tier",
@@ -859,5 +935,39 @@ class OrderServiceTest {
                                 "coord.ti", ApproverRole.IT_COORDINATOR, true, "aprovado"));
         assertThat(approved.getStatus()).isEqualTo(OrderStatus.APPROVED);
         assertThat(approved.getApprovedRole()).isEqualTo(ApproverRole.IT_COORDINATOR);
+
+        Budget mgrBudget = new Budget("TI", ExpenseType.CAPEX, new BigDecimal("10000.00"));
+        mgrBudget.reserve(new BigDecimal("1800.00"));
+        PurchaseOrder coordOrderForMgr =
+                new PurchaseOrder(
+                        "k-coord-mgr",
+                        "alice",
+                        "TI",
+                        1L,
+                        "Monitor",
+                        1,
+                        null,
+                        1L,
+                        new BigDecimal("1800.00"),
+                        new BigDecimal("1800.00"),
+                        ExpenseType.CAPEX,
+                        OrderStatus.PENDING_APPROVAL,
+                        "COORDINATOR_APPROVAL_UP_TO_2000",
+                        null,
+                        OffsetDateTime.now().minusHours(1));
+        setId(coordOrderForMgr, 95L);
+        coordOrderForMgr.setRequiredApproverRole(ApproverRole.IT_COORDINATOR);
+        coordOrderForMgr.markBudgetState(BudgetState.RESERVED, OffsetDateTime.now());
+        when(orderRepository.findByIdForNoKeyUpdate(95L)).thenReturn(Optional.of(coordOrderForMgr));
+        when(budgetRepository.findByDepartmentAndExpenseTypeForUpdate("TI", ExpenseType.CAPEX))
+                .thenReturn(Optional.of(mgrBudget));
+
+        PurchaseOrder approvedByMgr =
+                orderService.decideApproval(
+                        95L,
+                        new ApprovalDecisionRequest(
+                                "mgr.ti", ApproverRole.IT_MANAGER, true, "aprovado mgr"));
+        assertThat(approvedByMgr.getStatus()).isEqualTo(OrderStatus.APPROVED);
+        assertThat(approvedByMgr.getApprovedRole()).isEqualTo(ApproverRole.IT_MANAGER);
     }
 }
