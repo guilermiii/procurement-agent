@@ -1887,6 +1887,7 @@ public final class ProcurementAgent {
             return "Autoaprovação";
         }
         return switch (role) {
+            case IT_COORDINATOR -> "Coordenador de TI";
             case IT_MANAGER -> "Gestor de TI";
             case IT_DIRECTOR -> "Diretor de TI";
         };

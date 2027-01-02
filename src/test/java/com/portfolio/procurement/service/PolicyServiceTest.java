@@ -33,7 +33,7 @@ class PolicyServiceTest {
     }
 
     @Test
-    void shouldRequireManagerApprovalWhenQuantityGreaterThanOneEvenUpTo500() {
+    void shouldRequireCoordinatorApprovalWhenQuantityGreaterThanOneEvenUpTo500() {
         Supplier supplier = new Supplier("TechCorp", SupplierStatus.ACTIVE);
         Budget budget = new Budget("TI", ExpenseType.OPEX, new BigDecimal("20000.00"));
 
@@ -41,7 +41,7 @@ class PolicyServiceTest {
                 policyService.evaluate("TI", supplier, budget, new BigDecimal("300.00"), 2, 3L);
 
         assertThat(decision.status()).isEqualTo(OrderStatus.PENDING_APPROVAL);
-        assertThat(decision.requiredApproverRole()).isEqualTo(ApproverRole.IT_MANAGER);
+        assertThat(decision.requiredApproverRole()).isEqualTo(ApproverRole.IT_COORDINATOR);
         assertThat(decision.ruleTriggered()).isEqualTo("MULTIPLE_UNITS_REQUIRE_APPROVAL");
     }
 
@@ -58,12 +58,30 @@ class PolicyServiceTest {
     }
 
     @Test
-    void shouldRequireManagerApprovalBetween500And5000() {
+    void shouldRequireCoordinatorApprovalBetween500And2000() {
         Supplier supplier = new Supplier("TechCorp", SupplierStatus.ACTIVE);
         Budget budget = new Budget("TI", ExpenseType.OPEX, new BigDecimal("20000.00"));
 
         var decision =
                 policyService.evaluate("TI", supplier, budget, new BigDecimal("500.01"), 1, 3L);
+        assertThat(decision.status()).isEqualTo(OrderStatus.PENDING_APPROVAL);
+        assertThat(decision.requiredApproverRole()).isEqualTo(ApproverRole.IT_COORDINATOR);
+        assertThat(decision.ruleTriggered()).isEqualTo("COORDINATOR_APPROVAL_UP_TO_2000");
+
+        var atBoundary =
+                policyService.evaluate("TI", supplier, budget, new BigDecimal("2000.00"), 1, 3L);
+        assertThat(atBoundary.status()).isEqualTo(OrderStatus.PENDING_APPROVAL);
+        assertThat(atBoundary.requiredApproverRole()).isEqualTo(ApproverRole.IT_COORDINATOR);
+        assertThat(atBoundary.ruleTriggered()).isEqualTo("COORDINATOR_APPROVAL_UP_TO_2000");
+    }
+
+    @Test
+    void shouldRequireManagerApprovalBetween2000And5000() {
+        Supplier supplier = new Supplier("TechCorp", SupplierStatus.ACTIVE);
+        Budget budget = new Budget("TI", ExpenseType.OPEX, new BigDecimal("20000.00"));
+
+        var decision =
+                policyService.evaluate("TI", supplier, budget, new BigDecimal("2000.01"), 1, 3L);
         assertThat(decision.status()).isEqualTo(OrderStatus.PENDING_APPROVAL);
         assertThat(decision.requiredApproverRole()).isEqualTo(ApproverRole.IT_MANAGER);
         assertThat(decision.ruleTriggered()).isEqualTo("MANAGER_APPROVAL_UP_TO_5000");
@@ -108,8 +126,8 @@ class PolicyServiceTest {
         Supplier supplier = new Supplier("TechCorp", SupplierStatus.ACTIVE);
         Budget budget = new Budget("TI", ExpenseType.CAPEX, new BigDecimal("50000.00"));
 
-        // cumulative 300 + 300 = 600 > 500 -> IT_MANAGER
-        var toManager =
+        // cumulative 300 + 300 = 600 > 500 -> IT_COORDINATOR
+        var toCoordinator =
                 policyService.evaluateWithDoA(
                         "TI",
                         supplier,
@@ -118,9 +136,24 @@ class PolicyServiceTest {
                         new BigDecimal("300.00"),
                         1,
                         3L);
+        assertThat(toCoordinator.status()).isEqualTo(OrderStatus.PENDING_APPROVAL);
+        assertThat(toCoordinator.requiredApproverRole()).isEqualTo(ApproverRole.IT_COORDINATOR);
+        assertThat(toCoordinator.ruleTriggered()).isEqualTo("ANTI_SPLIT_24H_THRESHOLD_EXCEEDED");
+
+        // cumulative 1700 + 400 = 2100 > 2000 -> IT_MANAGER
+        var toManager =
+                policyService.evaluateWithDoA(
+                        "TI",
+                        supplier,
+                        budget,
+                        new BigDecimal("400.00"),
+                        new BigDecimal("1700.00"),
+                        1,
+                        3L);
         assertThat(toManager.status()).isEqualTo(OrderStatus.PENDING_APPROVAL);
         assertThat(toManager.requiredApproverRole()).isEqualTo(ApproverRole.IT_MANAGER);
-        assertThat(toManager.ruleTriggered()).isEqualTo("ANTI_SPLIT_24H_THRESHOLD_EXCEEDED");
+        assertThat(toManager.ruleTriggered())
+                .isEqualTo("ANTI_SPLIT_24H_MANAGER_THRESHOLD_EXCEEDED");
 
         // cumulative 5000 + 5000 = 10000 -> IT_DIRECTOR
         var toDirector =

@@ -92,7 +92,7 @@ class AgentConfirmationPreviewIntegrationTest extends AbstractPostgresIntegratio
                         .andExpect(status().isOk())
                         .andExpect(jsonPath("$.responseMode").value("TRANSACTION"))
                         .andExpect(jsonPath("$.status").value("PENDING_APPROVAL"))
-                        .andExpect(jsonPath("$.requiredApproverRole").value("IT_MANAGER"))
+                        .andExpect(jsonPath("$.requiredApproverRole").value("IT_COORDINATOR"))
                         .andExpect(jsonPath("$.beneficiaryTeam").value("engenharia"))
                         .andReturn()
                         .getResponse()

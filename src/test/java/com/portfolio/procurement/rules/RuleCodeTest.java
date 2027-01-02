@@ -25,7 +25,7 @@ class RuleCodeTest {
                 Arrays.stream(RuleCode.values()).map(RuleCode::code).collect(Collectors.toSet());
 
         assertThat(uniqueCodes).hasSize(RuleCode.values().length);
-        assertThat(RuleCode.values()).hasSize(54);
+        assertThat(RuleCode.values()).hasSize(56);
 
         for (RuleCode ruleCode : RuleCode.values()) {
             assertThat(ruleCode.code()).isEqualTo(ruleCode.name());

@@ -16,9 +16,14 @@ const ACCESS_ROLES = [
     access: "Cria pedidos, usa Assistente IA e consulta próprios registros.",
   },
   {
+    role: "Coordenador de TI",
+    code: "ROLE_IT_COORDINATOR",
+    access: "Decide aprovações (R$ 500,01 a R$ 2.000,00) e consulta gestão em leitura global.",
+  },
+  {
     role: "Gestor de TI",
     code: "ROLE_IT_MANAGER",
-    access: "Decide aprovações N1 (até R$ 5.000,00) com verificação de SoD.",
+    access: "Decide aprovações até R$ 5.000,00 com verificação de SoD.",
   },
   {
     role: "Diretor de TI",
