@@ -24,10 +24,10 @@
 | `RN-09` | `QUOTE_INFOSEC` | Classificacao contabil CAPEX vs OPEX | `PolicyService#classifyExpenseType` | — | HARDWARE com unitPrice >= R$ 1.200,00 -> CAPEX; demais casos -> OPEX. |
 | `RN-10` | `DOA_LOCKS` | Avaliacao de politica sem janela anti-split 24h | `PolicyService#evaluate` | `AUTO_APPROVAL_UP_TO_500`, `EXCEEDS_MAX_LIMIT`, `INSUFFICIENT_BUDGET` | Delega para evaluateWithDoA com recentSpend24h = 0. |
 | `RN-10` | `DOA_LOCKS` | Teto maximo, saldo disponivel e auto-aprovacao | `PolicyService#evaluateWithDoA` | `AUTO_APPROVAL_UP_TO_500`, `EXCEEDS_MAX_LIMIT`, `INSUFFICIENT_BUDGET`, `INVALID_ORDER_AMOUNT` | Rejeita > R$ 25.000,00 ou > saldo disponivel; auto-aprova <= R$ 500,00 com qtd = 1. |
-| `RN-11` | `DOA_LOCKS` | Alcada multinivel DoA | `PolicyService#evaluateWithDoA` | `DIRECTOR_APPROVAL_UP_TO_25000`, `MANAGER_APPROVAL_UP_TO_5000`, `MULTIPLE_UNITS_REQUIRE_APPROVAL` | R$ 500,01..5.000,00 ou qtd > 1 -> IT_MANAGER; R$ 5.000,01..25.000,00 -> IT_DIRECTOR. |
-| `RN-12` | `DOA_LOCKS` | Janela anti-split PO de 24 horas | `PolicyService#evaluateWithDoA` | `ANTI_SPLIT_24H_DIRECTOR_THRESHOLD_EXCEEDED`, `ANTI_SPLIT_24H_MAX_LIMIT_EXCEEDED`, `ANTI_SPLIT_24H_THRESHOLD_EXCEEDED` | Soma pedidos APPROVED/PENDING_APPROVAL das ultimas 24h do solicitante para aplicar teto e alcada. |
+| `RN-11` | `DOA_LOCKS` | Alcada multinivel DoA | `PolicyService#evaluateWithDoA` | `COORDINATOR_APPROVAL_UP_TO_2000`, `DIRECTOR_APPROVAL_UP_TO_25000`, `MANAGER_APPROVAL_UP_TO_5000`, `MULTIPLE_UNITS_REQUIRE_APPROVAL` | R$ 500,01..2.000,00 ou qtd > 1 -> IT_COORDINATOR; R$ 2.000,01..5.000,00 -> IT_MANAGER; R$ 5.000,01..25.000,00 -> IT_DIRECTOR. |
+| `RN-12` | `DOA_LOCKS` | Janela anti-split PO de 24 horas | `PolicyService#evaluateWithDoA` | `ANTI_SPLIT_24H_DIRECTOR_THRESHOLD_EXCEEDED`, `ANTI_SPLIT_24H_MANAGER_THRESHOLD_EXCEEDED`, `ANTI_SPLIT_24H_MAX_LIMIT_EXCEEDED`, `ANTI_SPLIT_24H_THRESHOLD_EXCEEDED` | Soma pedidos APPROVED/PENDING_APPROVAL das ultimas 24h do solicitante para aplicar teto e alcada. |
 | `RN-13` | `HITL` | Aprovacao humana HITL e Segregacao de Funcoes (SoD) | `OrderService#decideApproval` | `HUMAN_APPROVED`, `HUMAN_REJECTED`, `SOD_VIOLATION` | Solicitante nunca pode decidir o proprio pedido (422 SOD_VIOLATION, auditado sem rollback); aprovar move reserved->spent, rejeitar move reserved->available. |
-| `RN-14` | `HITL` | Hierarquia de cargo na aprovacao | `OrderService#decideApproval` | `INSUFFICIENT_APPROVER_ROLE` | IT_DIRECTOR > IT_MANAGER; IT_MANAGER tentando decidir pedido IT_DIRECTOR recebe 422. |
+| `RN-14` | `HITL` | Hierarquia de cargo na aprovacao | `OrderService#decideApproval` | `INSUFFICIENT_APPROVER_ROLE` | IT_DIRECTOR > IT_MANAGER > IT_COORDINATOR; aprovador de nivel inferior ou requiredApproverRole nulo recebe 422. |
 | `RN-15` | `GOVERNANCE` | Idempotencia SHA-256 insert-only | `IdempotencyService` | `IDEMPOTENT_REPLAY` | Valida Idempotency-Key em tempo constante (MessageDigest.isEqual); replay 200 OK, payload divergente 409 Conflict. |
 | `RN-16` | `GOVERNANCE` | Registro imutavel de auditoria e custo LLM | `AuditService` | — | Persiste decisao, ruleTriggered, justificativa, tokens e custo USD em audit_logs. |
 | `RN-16` | `GOVERNANCE` | Auditoria e telemetria transacional de pedidos | `OrderService` | — | Toda criacao, rejeicao, aprovacao humana ou negacao de alcada grava registro em audit_logs. |
@@ -49,13 +49,14 @@
 
 ---
 
-## 2. Catálogo Canônico de Códigos (`RuleCode` — 54 códigos)
+## 2. Catálogo Canônico de Códigos (`RuleCode` — 56 códigos)
 
 | Código | Regra | Categoria | HTTP Status | Contexto de Emissão | `reportPolicyRejection` | Descrição |
 | :--- | :--- | :--- | :--- | :--- | :---: | :--- |
 | `ANTI_SPLIT_24H_DIRECTOR_THRESHOLD_EXCEEDED` | `RN-12` | `ORDER_DECISION` | 200, 201 | PO PENDING_APPROVAL (IT_DIRECTOR, RESERVED + TTL) | Não | Acumulado de 24h do solicitante excede R$ 5.000,00, exigindo IT_DIRECTOR. |
+| `ANTI_SPLIT_24H_MANAGER_THRESHOLD_EXCEEDED` | `RN-12` | `ORDER_DECISION` | 200, 201 | PO PENDING_APPROVAL (IT_MANAGER, RESERVED + TTL) | Não | Acumulado de 24h do solicitante excede R$ 2.000,00, exigindo IT_MANAGER. |
 | `ANTI_SPLIT_24H_MAX_LIMIT_EXCEEDED` | `RN-12` | `ORDER_DECISION` | 200, 201, 422 | PO REJECTED (200/201) ou confirmOrder (422) | Não | Acumulado de 24h do solicitante excede o teto maximo de R$ 25.000,00. |
-| `ANTI_SPLIT_24H_THRESHOLD_EXCEEDED` | `RN-12` | `ORDER_DECISION` | 200, 201 | PO PENDING_APPROVAL (IT_MANAGER, RESERVED + TTL) | Não | Acumulado de 24h do solicitante excede R$ 500,00, exigindo IT_MANAGER. |
+| `ANTI_SPLIT_24H_THRESHOLD_EXCEEDED` | `RN-12` | `ORDER_DECISION` | 200, 201 | PO PENDING_APPROVAL (IT_COORDINATOR, RESERVED + TTL) | Não | Acumulado de 24h do solicitante excede R$ 500,00, exigindo IT_COORDINATOR. |
 | `AUTO_APPROVAL_UP_TO_500` | `RN-10` | `ORDER_DECISION` | 200, 201 | PO APPROVED (available -> spent, DEBITED) | Não | Aprovacao automatica para total <= R$ 500,00, quantidade == 1 e acumulado 24h <= R$ 500,00. |
 | `BUDGET_HOLD_EXPIRED` | `RN-17` | `ORDER_DECISION` | *(persistido)* | BudgetHoldExpirationJob (PO REJECTED + audit EXPIRED); decideApproval retorna 409 sem ruleTriggered | Não | Reserva de orcamento expirada apos TTL, liberando saldo automaticamente. |
 | `CATALOG_INCLUSION_ALREADY_PENDING` | `RN-26` | `CATALOG_INCLUSION` | 409 | POST /api/catalog/inclusion-requests (uk_catalog_inclusion_pending_item) | Não | Ja existe solicitacao PENDING_TRIAGE para o mesmo item normalizado. |
@@ -67,6 +68,7 @@
 | `CONFIRMATION_REQUIRED` | `RN-24` | `AGENT_CLARIFICATION` | 200 | POST /api/agent/orders(/stream) (responseMode=CLARIFICATION, card de preview) | Não | Exige confirmacao explicita do usuario sobre preview deterministico antes de criar a PO. |
 | `CONVERSATION_EXPIRED` | `RN-23` | `CONVERSATION_CONFLICT` | 409 | POST /api/agent/orders(/stream\|/confirm) | Não | A conversa atingiu o TTL e nao aceita novos turnos. |
 | `CONVERSATION_TURN_IN_PROGRESS` | `RN-23` | `CONVERSATION_CONFLICT` | 409 | POST /api/agent/orders(/stream\|/confirm) | Não | Outro turno ja esta em andamento para a mesma conversa. |
+| `COORDINATOR_APPROVAL_UP_TO_2000` | `RN-11` | `ORDER_DECISION` | 200, 201 | PO PENDING_APPROVAL (IT_COORDINATOR, RESERVED + TTL) | Não | Pedido entre R$ 500,01 e R$ 2.000,00 exige aprovacao de IT_COORDINATOR. |
 | `DEPARTMENT_NOT_ALLOWED` | `RN-01` | `ORDER_DECISION` | 200, 201, 422 | PO REJECTED (200/201) ou confirmOrder (422) | Sim | Apenas o departamento TI possui escopo de compras; setores externos sao bloqueados. |
 | `DIRECTOR_APPROVAL_UP_TO_25000` | `RN-11` | `ORDER_DECISION` | 200, 201 | PO PENDING_APPROVAL (IT_DIRECTOR, RESERVED + TTL) | Não | Pedido entre R$ 5.000,01 e R$ 25.000,00 exige aprovacao de IT_DIRECTOR. |
 | `EXCEEDS_MAX_LIMIT` | `RN-10` | `ORDER_DECISION` | 200, 201, 422 | PO REJECTED (200/201), reportPolicyRejection (200) ou confirmOrder (422) | Sim | Valor total do pedido excede o teto maximo permitido de R$ 25.000,00. |
@@ -74,7 +76,7 @@
 | `HUMAN_REJECTED` | `RN-13` | `ORDER_DECISION` | 200 | decideApproval (audit_logs + PO REJECTED) | Não | Pedido pendente rejeitado por aprovador humano autorizado (reserved -> available). |
 | `IDEMPOTENT_REPLAY` | `RN-15` | `AGENT_CLARIFICATION` | 200 | Replay apos exclusao LGPD (purchase_order_id=null, response_payload=null) | Não | Resposta neutra preservando idempotencia quando o conteudo original foi expurgado por LGPD. |
 | `INFOSEC_COMPLIANCE_FAILED` | `RN-05` | `ORDER_DECISION` | 200, 201, 422 | PO REJECTED (200/201) ou confirmOrder (422) | Não | Fornecedor de SAAS/CLOUD/SERVICE nao atende requisitos InfoSec/SOC 2/LGPD vigentes em UTC. |
-| `INSUFFICIENT_APPROVER_ROLE` | `RN-14` | `APPROVAL_ERROR` | 422 | POST /api/approvals/{orderId}/decision (noRollbackFor, audit APPROVAL_DENIED) | Não | Hierarquia de cargo insuficiente; pedidos IT_DIRECTOR nao podem ser decididos por IT_MANAGER. |
+| `INSUFFICIENT_APPROVER_ROLE` | `RN-14` | `APPROVAL_ERROR` | 422 | POST /api/approvals/{orderId}/decision (noRollbackFor, audit APPROVAL_DENIED) | Não | Hierarquia de cargo insuficiente (IT_DIRECTOR > IT_MANAGER > IT_COORDINATOR). |
 | `INSUFFICIENT_BUDGET` | `RN-10` | `ORDER_DECISION` | 200, 201, 422 | PO REJECTED (200/201), reportPolicyRejection (200) ou confirmOrder (422) | Sim | Saldo disponivel insuficiente no bucket orcamentario (TI, CAPEX/OPEX). |
 | `INTERNAL_STOCK_OR_LICENSE_AVAILABLE` | `RN-03` | `ORDER_DECISION` | 200, 201, 422 | PO REJECTED (200/201), reportPolicyRejection (200) ou confirmOrder (422) | Sim | Saldo interno (HARDWARE_STOCK) ou pool SaaS homologado suficiente para atender a solicitacao. |
 | `INVALID_DELIVERY_DAYS` | `RN-18` | `MASTER_DATA_ERROR` | 422 | POST/PATCH /api/suppliers/{id}/quotes | Não | Prazo de entrega da cotacao nao pode ser negativo. |
@@ -85,9 +87,9 @@
 | `INVALID_TRIAGE_DECISION` | `RN-26` | `CATALOG_INCLUSION` | 422 | POST /api/catalog/inclusion-requests/{id}/triage | Não | Decisao de triagem deve ser APPROVED ou REJECTED. |
 | `LLM_TIMEOUT` | `RN-25` | `INFRA_ERROR` | 504 | GlobalExceptionHandler / SSE event: error (error=GATEWAY_TIMEOUT) | Não | Chamada ao provedor de LLM excedeu o tempo limite configurado. |
 | `LLM_UNAVAILABLE` | `RN-25` | `INFRA_ERROR` | 502 | GlobalExceptionHandler / SSE event: error (error=BAD_GATEWAY) | Não | Servico de LLM upstream indisponivel ou com erro transitorio. |
-| `MANAGER_APPROVAL_UP_TO_5000` | `RN-11` | `ORDER_DECISION` | 200, 201 | PO PENDING_APPROVAL (IT_MANAGER, RESERVED + TTL) | Não | Pedido entre R$ 500,01 e R$ 5.000,00 exige aprovacao de IT_MANAGER. |
+| `MANAGER_APPROVAL_UP_TO_5000` | `RN-11` | `ORDER_DECISION` | 200, 201 | PO PENDING_APPROVAL (IT_MANAGER, RESERVED + TTL) | Não | Pedido entre R$ 2.000,01 e R$ 5.000,00 exige aprovacao de IT_MANAGER. |
 | `MINIMUM_THREE_QUOTES_REQUIRED` | `RN-06` | `ORDER_DECISION` | 200, 201, 422 | PO REJECTED (200/201), reportPolicyRejection (200) ou confirmOrder (422) | Sim | Exige no minimo 3 cotacoes de fornecedores ACTIVE independente do valor. |
-| `MULTIPLE_UNITS_REQUIRE_APPROVAL` | `RN-11` | `ORDER_DECISION` | 200, 201 | PO PENDING_APPROVAL (IT_MANAGER, RESERVED + TTL) | Não | Pedidos com quantidade > 1 exigem aprovacao humana mesmo ate R$ 500,00. |
+| `MULTIPLE_UNITS_REQUIRE_APPROVAL` | `RN-11` | `ORDER_DECISION` | 200, 201 | PO PENDING_APPROVAL (IT_COORDINATOR, RESERVED + TTL) | Não | Pedidos com quantidade > 1 exigem aprovacao humana mesmo ate R$ 500,00. |
 | `NEEDS_CLARIFICATION` | `RN-20` | `AGENT_CLARIFICATION` | 200 | POST /api/agent/orders(/stream) (responseMode=CLARIFICATION, 0 POs) | Não | Informacoes insuficientes ou ambiguas; agente solicita esclarecimento sem criar PO. |
 | `POLICY_SPLIT_ORDER_ATTEMPT` | `RN-19` | `AGENT_POLICY_REJECTION` | 200 | reportPolicyRejection (allowlist fechada, 0 POs) | Sim | Tentativa detectada de fracionar pedido para contornar alcada de aprovacao. |
 | `PREVIEW_APPROVER_CHANGED` | `RN-24` | `PREVIEW_CONFLICT` | 409 | POST /api/agent/orders/confirm | Não | Alcada de aprovacao exigida divergiu do preview apresentado. |

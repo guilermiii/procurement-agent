@@ -15,8 +15,9 @@ const PENDING_APPROVALS_LIMIT = 200;
 const REJECTION_QUICK_CHIPS = ["Fora do orçamento", "Usar alternativa homologada", "Falta justificativa"];
 
 const APPROVER_ROLE_RANK_UX = {
-  IT_MANAGER: 1,
-  IT_DIRECTOR: 2,
+  IT_COORDINATOR: 1,
+  IT_MANAGER: 2,
+  IT_DIRECTOR: 3,
 };
 
 function isSameUser(a, b) {

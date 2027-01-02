@@ -1,6 +1,6 @@
 # Tabelas de Decisão — Procurement Agent
 
-Matrizes determinísticas *as-built* extraídas diretamente de `PolicyService`, `OrderService`, `DepartmentScopeGuard` e `AgentIntentClassifier` (schema `V1..V16`). Complementam [business-rules.md](business-rules.md) e o catálogo gerado [rule-catalog.md](rule-catalog.md).
+Matrizes determinísticas *as-built* extraídas diretamente de `PolicyService`, `OrderService`, `DepartmentScopeGuard` e `AgentIntentClassifier` (schema `V1..V17`). Complementam [business-rules.md](business-rules.md) e o catálogo gerado [rule-catalog.md](rule-catalog.md).
 
 ---
 
@@ -19,10 +19,12 @@ Ordem exata de avaliação em `PolicyService.evaluateWithDoA` (primeira linha ve
 | 7 | `totalAmount > availableBudget` | `REJECTED` | `null` | Sem efeito | `INSUFFICIENT_BUDGET` |
 | 8 | `totalAmount > R$ 5.000,00` | `PENDING_APPROVAL` | `IT_DIRECTOR` | `RESERVED` (+ TTL `PT24H`) | `DIRECTOR_APPROVAL_UP_TO_25000` |
 | 9 | `cumulative24h > R$ 5.000,00` | `PENDING_APPROVAL` | `IT_DIRECTOR` | `RESERVED` (+ TTL `PT24H`) | `ANTI_SPLIT_24H_DIRECTOR_THRESHOLD_EXCEEDED` |
-| 10 | `totalAmount > R$ 500,00` | `PENDING_APPROVAL` | `IT_MANAGER` | `RESERVED` (+ TTL `PT24H`) | `MANAGER_APPROVAL_UP_TO_5000` |
-| 11 | `quantity > 1` | `PENDING_APPROVAL` | `IT_MANAGER` | `RESERVED` (+ TTL `PT24H`) | `MULTIPLE_UNITS_REQUIRE_APPROVAL` |
-| 12 | `cumulative24h > R$ 500,00` | `PENDING_APPROVAL` | `IT_MANAGER` | `RESERVED` (+ TTL `PT24H`) | `ANTI_SPLIT_24H_THRESHOLD_EXCEEDED` |
-| 13 | Caso contrário (`total <= 500`, `qty == 1`, `24h <= 500`) | `APPROVED` | `null` | `DEBITED` (`available -> spent`) | `AUTO_APPROVAL_UP_TO_500` |
+| 10 | `totalAmount > R$ 2.000,00` | `PENDING_APPROVAL` | `IT_MANAGER` | `RESERVED` (+ TTL `PT24H`) | `MANAGER_APPROVAL_UP_TO_5000` |
+| 11 | `cumulative24h > R$ 2.000,00` | `PENDING_APPROVAL` | `IT_MANAGER` | `RESERVED` (+ TTL `PT24H`) | `ANTI_SPLIT_24H_MANAGER_THRESHOLD_EXCEEDED` |
+| 12 | `totalAmount > R$ 500,00` | `PENDING_APPROVAL` | `IT_COORDINATOR` | `RESERVED` (+ TTL `PT24H`) | `COORDINATOR_APPROVAL_UP_TO_2000` |
+| 13 | `quantity > 1` | `PENDING_APPROVAL` | `IT_COORDINATOR` | `RESERVED` (+ TTL `PT24H`) | `MULTIPLE_UNITS_REQUIRE_APPROVAL` |
+| 14 | `cumulative24h > R$ 500,00` | `PENDING_APPROVAL` | `IT_COORDINATOR` | `RESERVED` (+ TTL `PT24H`) | `ANTI_SPLIT_24H_THRESHOLD_EXCEEDED` |
+| 15 | Caso contrário (`total <= 500`, `qty == 1`, `24h <= 500`) | `APPROVED` | `null` | `DEBITED` (`available -> spent`) | `AUTO_APPROVAL_UP_TO_500` |
 
 > `cumulative24h = recentSpend24h + totalAmount`, onde `recentSpend24h` soma pedidos `APPROVED` e `PENDING_APPROVAL` do mesmo `requester` nas últimas 24h (`pg_advisory_xact_lock` garante serialização por solicitante).
 
@@ -97,6 +99,6 @@ Ordem exata de avaliação em `PolicyService.evaluateWithDoA` (primeira linha ve
 | Decisão repetida na mesma direção (`APPROVED` / `REJECTED`) | `200 OK` (idempotente) | *(mantém anterior)* |
 | PO fora de `PENDING_APPROVAL` ou `hold_expires_at <= now` | `409 Conflict` | — |
 | `approver == requester` (case-insensitive) | `422 Unprocessable Entity` (`noRollbackFor`, audit `APPROVAL_DENIED`) | `SOD_VIOLATION` |
-| `requiredApproverRole == IT_DIRECTOR` e `approverRole != IT_DIRECTOR` | `422 Unprocessable Entity` (`noRollbackFor`, audit `APPROVAL_DENIED`) | `INSUFFICIENT_APPROVER_ROLE` |
+| `requiredApproverRole == null \|\| approverRole == null \|\| !approverRole.canDecide(requiredApproverRole)` (`IT_DIRECTOR > IT_MANAGER > IT_COORDINATOR`) | `422 Unprocessable Entity` (`noRollbackFor`, audit `APPROVAL_DENIED`) | `INSUFFICIENT_APPROVER_ROLE` |
 | Aprovado (`approved = true`) | `200 OK`, `reserved -> spent` (`DEBITED`), audit `APPROVED` | `HUMAN_APPROVED` |
 | Rejeitado (`approved = false`) | `200 OK`, `reserved -> available` (`RELEASED`), audit `REJECTED` | `HUMAN_REJECTED` |

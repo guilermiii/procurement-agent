@@ -1,6 +1,6 @@
 # Fluxos de Negócio — Procurement Agent
 
-Visão ponta a ponta dos principais fluxos operacionais **vigentes** (*as-built*, schema `V1..V16`) cobrindo API direta, agente conversacional V1–V3, streaming SSE, preview/confirmação, inclusão no catálogo, aprovação humana HITL, expiração TTL/LGPD e cadastros mestres (ver [conversational-agent.md](../prd/conversational-agent.md) e [ADR-0003](../adr/0003-conversational-multi-turn-and-query-mode.md)..[ADR-0007](../adr/0007-authenticated-step-event-streaming.md)).
+Visão ponta a ponta dos principais fluxos operacionais **vigentes** (*as-built*, schema `V1..V17`) cobrindo API direta, agente conversacional V1–V3, streaming SSE, preview/confirmação, inclusão no catálogo, aprovação humana HITL, expiração TTL/LGPD e cadastros mestres (ver [conversational-agent.md](../prd/conversational-agent.md) e [ADR-0003](../adr/0003-conversational-multi-turn-and-query-mode.md)..[ADR-0007](../adr/0007-authenticated-step-event-streaming.md)).
 
 > **Referências:** [business-rules.md](business-rules.md) · [use-cases.md](use-cases.md) · [personas-and-roles.md](personas-and-roles.md)
 
@@ -29,6 +29,7 @@ flowchart TD
     Locks --> DoA{"RN-10..RN-12: Teto, anti-split 24h, saldo e alcada"}
     DoA -->|"Excede teto, anti-split 24h max ou saldo"| RejBudget["REJECTED (EXCEEDS_MAX_LIMIT / ANTI_SPLIT_24H_MAX_LIMIT_EXCEEDED / INSUFFICIENT_BUDGET)"]
     DoA -->|"<= R$500 e qty=1 e 24h<=R$500"| AutoApp["APPROVED (available -> spent, DEBITED)"]
+    DoA -->|"Faixa COORDINATOR"| PendCoord["PENDING_APPROVAL IT_COORDINATOR (RESERVED + TTL)"]
     DoA -->|"Faixa MANAGER"| PendMgr["PENDING_APPROVAL IT_MANAGER (RESERVED + TTL)"]
     DoA -->|"Faixa DIRECTOR"| PendDir["PENDING_APPROVAL IT_DIRECTOR (RESERVED + TTL)"]
 ```
@@ -80,7 +81,7 @@ stateDiagram-v2
     [*] --> PENDING_APPROVAL: Pedido reservado (RESERVED + hold_expires_at)
     PENDING_APPROVAL --> DENIED_SOD: Aprovador == requester (422 SOD_VIOLATION)
     DENIED_SOD --> PENDING_APPROVAL: Mantem reserva (noRollbackFor, auditado)
-    PENDING_APPROVAL --> DENIED_ROLE: IT_MANAGER tenta pedido IT_DIRECTOR (422)
+    PENDING_APPROVAL --> DENIED_ROLE: Papel inferior ou nulo (IT_DIRECTOR > IT_MANAGER > IT_COORDINATOR, 422)
     DENIED_ROLE --> PENDING_APPROVAL: Mantem reserva (noRollbackFor, auditado)
     PENDING_APPROVAL --> APPROVED: Decisao aprovada (reserved -> spent, DEBITED)
     PENDING_APPROVAL --> REJECTED: Decisao rejeitada (reserved -> available, RELEASED)

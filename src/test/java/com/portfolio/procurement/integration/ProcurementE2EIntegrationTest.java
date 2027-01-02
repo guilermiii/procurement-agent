@@ -189,7 +189,15 @@ class ProcurementE2EIntegrationTest extends AbstractPostgresIntegrationTest {
                         String.class);
         assertThat(sodResp.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
 
-        // Insufficient role -> 422
+        // Insufficient role -> 422 (IT_COORDINATOR and IT_MANAGER on IT_DIRECTOR order)
+        ResponseEntity<String> coordRoleResp =
+                postDecision(
+                        order.id(),
+                        new ApprovalDecisionRequest(
+                                "coord.ti", ApproverRole.IT_COORDINATOR, true, "try"),
+                        String.class);
+        assertThat(coordRoleResp.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
+
         ResponseEntity<String> roleResp =
                 postDecision(
                         order.id(),
@@ -218,6 +226,50 @@ class ProcurementE2EIntegrationTest extends AbstractPostgresIntegrationTest {
                                 "helena.diretora", ApproverRole.IT_DIRECTOR, true, "ok"),
                         OrderResponse.class);
         assertThat(dup.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        // IT_COORDINATOR tier (R$ 500.01..2000.00): monitor 27 polegadas = R$ 1800.00
+        String coordRequester = "coord-req-" + UUID.randomUUID();
+        ResponseEntity<OrderResponse> coordCreated =
+                postOrder(
+                        "e2e-coord-" + UUID.randomUUID(),
+                        new CreateOrderRequest(
+                                coordRequester,
+                                "TI",
+                                "monitor 27 polegadas",
+                                1,
+                                null,
+                                null,
+                                "monitor novo",
+                                0,
+                                0,
+                                BigDecimal.ZERO));
+        assertThat(coordCreated.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        OrderResponse coordOrder = coordCreated.getBody();
+        assertThat(coordOrder).isNotNull();
+        assertThat(coordOrder.status()).isEqualTo(OrderStatus.PENDING_APPROVAL);
+        assertThat(coordOrder.requiredApproverRole()).isEqualTo(ApproverRole.IT_COORDINATOR);
+        assertThat(coordOrder.ruleTriggered()).isEqualTo("COORDINATOR_APPROVAL_UP_TO_2000");
+
+        // Coordinator SoD -> 422
+        ResponseEntity<String> coordSod =
+                postDecision(
+                        coordOrder.id(),
+                        new ApprovalDecisionRequest(
+                                coordRequester, ApproverRole.IT_COORDINATOR, true, "self"),
+                        String.class);
+        assertThat(coordSod.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
+
+        // Coordinator approves IT_COORDINATOR order -> 200 OK (validates V17 CHECK constraint)
+        ResponseEntity<OrderResponse> coordApproved =
+                postDecision(
+                        coordOrder.id(),
+                        new ApprovalDecisionRequest(
+                                "coord.aprovador", ApproverRole.IT_COORDINATOR, true, "ok"),
+                        OrderResponse.class);
+        assertThat(coordApproved.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(coordApproved.getBody()).isNotNull();
+        assertThat(coordApproved.getBody().status()).isEqualTo(OrderStatus.APPROVED);
+        assertThat(coordApproved.getBody().approvedRole()).isEqualTo(ApproverRole.IT_COORDINATOR);
     }
 
     @Test

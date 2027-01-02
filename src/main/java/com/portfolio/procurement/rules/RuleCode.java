@@ -111,12 +111,19 @@ public enum RuleCode {
             "PO REJECTED (200/201), reportPolicyRejection (200) ou confirmOrder (422)",
             "Saldo disponivel insuficiente no bucket orcamentario (TI, CAPEX/OPEX).",
             true),
+    COORDINATOR_APPROVAL_UP_TO_2000(
+            "RN-11",
+            RuleCategory.ORDER_DECISION,
+            Set.of(200, 201),
+            "PO PENDING_APPROVAL (IT_COORDINATOR, RESERVED + TTL)",
+            "Pedido entre R$ 500,01 e R$ 2.000,00 exige aprovacao de IT_COORDINATOR.",
+            false),
     MANAGER_APPROVAL_UP_TO_5000(
             "RN-11",
             RuleCategory.ORDER_DECISION,
             Set.of(200, 201),
             "PO PENDING_APPROVAL (IT_MANAGER, RESERVED + TTL)",
-            "Pedido entre R$ 500,01 e R$ 5.000,00 exige aprovacao de IT_MANAGER.",
+            "Pedido entre R$ 2.000,01 e R$ 5.000,00 exige aprovacao de IT_MANAGER.",
             false),
     DIRECTOR_APPROVAL_UP_TO_25000(
             "RN-11",
@@ -129,15 +136,22 @@ public enum RuleCode {
             "RN-11",
             RuleCategory.ORDER_DECISION,
             Set.of(200, 201),
-            "PO PENDING_APPROVAL (IT_MANAGER, RESERVED + TTL)",
+            "PO PENDING_APPROVAL (IT_COORDINATOR, RESERVED + TTL)",
             "Pedidos com quantidade > 1 exigem aprovacao humana mesmo ate R$ 500,00.",
             false),
     ANTI_SPLIT_24H_THRESHOLD_EXCEEDED(
             "RN-12",
             RuleCategory.ORDER_DECISION,
             Set.of(200, 201),
+            "PO PENDING_APPROVAL (IT_COORDINATOR, RESERVED + TTL)",
+            "Acumulado de 24h do solicitante excede R$ 500,00, exigindo IT_COORDINATOR.",
+            false),
+    ANTI_SPLIT_24H_MANAGER_THRESHOLD_EXCEEDED(
+            "RN-12",
+            RuleCategory.ORDER_DECISION,
+            Set.of(200, 201),
             "PO PENDING_APPROVAL (IT_MANAGER, RESERVED + TTL)",
-            "Acumulado de 24h do solicitante excede R$ 500,00, exigindo IT_MANAGER.",
+            "Acumulado de 24h do solicitante excede R$ 2.000,00, exigindo IT_MANAGER.",
             false),
     ANTI_SPLIT_24H_DIRECTOR_THRESHOLD_EXCEEDED(
             "RN-12",
@@ -188,7 +202,7 @@ public enum RuleCode {
             RuleCategory.APPROVAL_ERROR,
             Set.of(422),
             "POST /api/approvals/{orderId}/decision (noRollbackFor, audit APPROVAL_DENIED)",
-            "Hierarquia de cargo insuficiente; pedidos IT_DIRECTOR nao podem ser decididos por IT_MANAGER.",
+            "Hierarquia de cargo insuficiente (IT_DIRECTOR > IT_MANAGER > IT_COORDINATOR).",
             false),
 
     // MASTER_DATA_ERROR

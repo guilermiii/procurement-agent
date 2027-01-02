@@ -1074,7 +1074,7 @@ public class OrderService {
             title = "Hierarquia de cargo na aprovacao",
             phase = "HITL",
             summary =
-                    "IT_DIRECTOR > IT_MANAGER; IT_MANAGER tentando decidir pedido IT_DIRECTOR recebe 422.",
+                    "IT_DIRECTOR > IT_MANAGER > IT_COORDINATOR; aprovador de nivel inferior ou requiredApproverRole nulo recebe 422.",
             codes = {RuleCode.INSUFFICIENT_APPROVER_ROLE})
     public PurchaseOrder decideApproval(Long orderId, ApprovalDecisionRequest request) {
         // Lock ordenado aciclico: FOR NO KEY UPDATE em purchase_orders ANTES de FOR UPDATE em
@@ -1126,22 +1126,26 @@ public class OrderService {
                     "Solicitante nao pode aprovar ou rejeitar o proprio pedido");
         }
 
-        // RN-14: Hierarquia de cargo (IT_DIRECTOR > IT_MANAGER)
-        if (order.getRequiredApproverRole() == ApproverRole.IT_DIRECTOR
-                && request.approverRole() != ApproverRole.IT_DIRECTOR) {
+        // RN-14: Hierarquia numerica de cargo (IT_DIRECTOR > IT_MANAGER > IT_COORDINATOR),
+        // fail-closed se requiredApproverRole ou approverRole estiverem nulos
+        ApproverRole requiredRole = order.getRequiredApproverRole();
+        ApproverRole actualRole = request.approverRole();
+        if (requiredRole == null || actualRole == null || !actualRole.canDecide(requiredRole)) {
+            String requiredLabel = requiredRole != null ? requiredRole.name() : "INDEFINIDO";
+            String actualLabel = actualRole != null ? actualRole.name() : "INDEFINIDO";
             auditService.record(
                     order.getId(),
                     approver,
                     order.getSupplierId(),
                     "APPROVAL_DENIED",
                     RuleCode.INSUFFICIENT_APPROVER_ROLE.code(),
-                    "Pedido exige aprovacao de IT_DIRECTOR",
+                    "Pedido exige aprovacao de " + requiredLabel,
                     0,
                     0,
                     BigDecimal.ZERO);
             throw new UnprocessableEntityException(
                     RuleCode.INSUFFICIENT_APPROVER_ROLE.code(),
-                    "Cargo " + request.approverRole() + " insuficiente; pedido exige IT_DIRECTOR");
+                    "Cargo " + actualLabel + " insuficiente; pedido exige " + requiredLabel);
         }
 
         String orderDepartment =
