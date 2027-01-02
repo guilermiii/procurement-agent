@@ -41,7 +41,7 @@ class ProcurementE2EIntegrationTest extends AbstractPostgresIntegrationTest {
 
     private HttpEntity<Void> authEntity() {
         HttpHeaders headers = new HttpHeaders();
-        headers.setBearerAuth(TestJwtHelper.token("reader", "TI", List.of("EMPLOYEE")));
+        headers.setBearerAuth(TestJwtHelper.token("reader", "TI", List.of("IT_COORDINATOR")));
         return new HttpEntity<>(headers);
     }
 

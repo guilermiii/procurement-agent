@@ -196,11 +196,21 @@ class MasterDataManagementIntegrationTest extends AbstractPostgresIntegrationTes
                         .getContentAsString();
         long catalogItemId = objectMapper.readTree(catalogBody).get("id").asLong();
 
-        // Newly committed catalog item must be immediately visible in catalog search
+        // Newly committed catalog item is visible in catalog search (redacted for employee, full
+        // for director)
         mockMvc.perform(
                         get("/api/catalog")
                                 .param("q", itemName)
                                 .header("Authorization", employeeBearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].id").value(catalogItemId))
+                .andExpect(jsonPath("$[0].activeQuotesCount").doesNotExist());
+
+        mockMvc.perform(
+                        get("/api/catalog")
+                                .param("q", itemName)
+                                .header("Authorization", directorBearer))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1))
                 .andExpect(jsonPath("$[0].id").value(catalogItemId))
@@ -249,6 +259,8 @@ class MasterDataManagementIntegrationTest extends AbstractPostgresIntegrationTes
                                 .content("{\"status\":\"BLOCKED\"}"))
                 .andExpect(status().isNotFound());
         mockMvc.perform(get("/api/suppliers/999999/quotes").header("Authorization", employeeBearer))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/suppliers/999999/quotes").header("Authorization", directorBearer))
                 .andExpect(status().isNotFound());
         mockMvc.perform(
                         patch("/api/suppliers/" + supplierId + "/quotes/999999")
@@ -317,11 +329,11 @@ class MasterDataManagementIntegrationTest extends AbstractPostgresIntegrationTes
                 .andExpect(jsonPath("$.deliveryDays").value(2))
                 .andExpect(jsonPath("$.infosecEligible").value(true));
 
-        // Catalog lookup must immediately reflect live quote price (Quote is never cached)
+        // Catalog lookup must immediately reflect live quote price for privileged role
         mockMvc.perform(
                         get("/api/catalog")
                                 .param("q", itemName)
-                                .header("Authorization", employeeBearer))
+                                .header("Authorization", directorBearer))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].referenceUnitPrice").value(400.0))
                 .andExpect(jsonPath("$[0].activeQuotesCount").value(1));
@@ -341,16 +353,21 @@ class MasterDataManagementIntegrationTest extends AbstractPostgresIntegrationTes
         mockMvc.perform(
                         get("/api/catalog")
                                 .param("q", itemName)
-                                .header("Authorization", employeeBearer))
+                                .header("Authorization", directorBearer))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].referenceUnitPrice").doesNotExist())
                 .andExpect(jsonPath("$[0].activeQuotesCount").value(1));
 
-        // Employee can read supplier quotes and sees updated TCV + infosecEligible false
+        // Employee receives 403 on supplier quotes (RN-28); privileged role reads quotes
+        mockMvc.perform(
+                        get("/api/suppliers/" + supplierId + "/quotes")
+                                .header("Authorization", employeeBearer))
+                .andExpect(status().isForbidden());
+
         String listBody =
                 mockMvc.perform(
                                 get("/api/suppliers/" + supplierId + "/quotes")
-                                        .header("Authorization", employeeBearer))
+                                        .header("Authorization", directorBearer))
                         .andExpect(status().isOk())
                         .andExpect(jsonPath("$.length()").value(greaterThan(0)))
                         .andReturn()

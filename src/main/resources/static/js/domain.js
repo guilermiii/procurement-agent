@@ -216,8 +216,23 @@ export function describeCatalogInclusionStatus(status) {
 }
 
 /**
- * UX-only hint to show/hide admin buttons; backend enforces RBAC strictly.
+ * UX-only hints to show/hide privileged navigation and actions; backend enforces RBAC strictly.
  */
+const PRIVILEGED_READ_ROLES = new Set(["IT_COORDINATOR", "IT_MANAGER", "IT_DIRECTOR", "ADMIN", "OPS"]);
+const APPROVER_ROLES = new Set(["IT_COORDINATOR", "IT_MANAGER", "IT_DIRECTOR"]);
+
+export function isPrivilegedSession(session) {
+  if (!session?.validFormat || session.isExpired) return false;
+  const roles = Array.isArray(session.roles) ? session.roles : [];
+  return roles.some((r) => PRIVILEGED_READ_ROLES.has(r));
+}
+
+export function isApproverSession(session) {
+  if (!session?.validFormat || session.isExpired) return false;
+  const roles = Array.isArray(session.roles) ? session.roles : [];
+  return roles.some((r) => APPROVER_ROLES.has(r));
+}
+
 export function isMasterDataAdminSession(session) {
   if (!session?.validFormat || session.isExpired) return false;
   const roles = Array.isArray(session.roles) ? session.roles : [];

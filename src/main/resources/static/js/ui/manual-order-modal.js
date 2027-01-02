@@ -1,5 +1,5 @@
 import { api, getCurrentSession, hasActiveSession, newIdempotencyKey } from "../api.js";
-import { describeOrderStatus, describeRuleTriggered, describeSupplierStatus } from "../domain.js";
+import { describeOrderStatus, describeRuleTriggered, describeSupplierStatus, isPrivilegedSession } from "../domain.js";
 import { el, formatMoney, notificationTypeForStatus, sessionIdentityNote } from "./dom.js";
 
 function isRecoverableError(err) {
@@ -181,15 +181,17 @@ export function createManualOrderModal({ notify, navigate }) {
     if (match.expenseType) {
       badges.push(el("span", { class: "badge", text: String(match.expenseType) }));
     }
-    if (match.availableInternalQuantity > 0) {
-      badges.push(
-        el("span", {
-          class: "badge badge-warn",
-          text: `Estoque interno: ${match.availableInternalQuantity}`,
-        }),
-      );
-    } else {
-      badges.push(el("span", { class: "badge", text: "Sem estoque interno" }));
+    if (match.availableInternalQuantity !== null && match.availableInternalQuantity !== undefined) {
+      if (match.availableInternalQuantity > 0) {
+        badges.push(
+          el("span", {
+            class: "badge badge-warn",
+            text: `Estoque interno: ${match.availableInternalQuantity}`,
+          }),
+        );
+      } else {
+        badges.push(el("span", { class: "badge", text: "Sem estoque interno" }));
+      }
     }
     if (match.referenceUnitPrice !== null && match.referenceUnitPrice !== undefined) {
       badges.push(
@@ -206,7 +208,7 @@ export function createManualOrderModal({ notify, navigate }) {
     const noteText =
       match.referenceUnitPrice !== null && match.referenceUnitPrice !== undefined
         ? "Valor apenas informativo — preço final, elegibilidade e alçada são recalculados no servidor."
-        : "Sem cotação ativa de referência — elegibilidade e alçada são validadas no servidor.";
+        : "Preço, disponibilidade e alçada são validados automaticamente no servidor.";
 
     itemHint.className = match.sanctioned ? "lookup-hint" : "lookup-hint lookup-hint--danger";
     itemHint.replaceChildren(
@@ -250,7 +252,13 @@ export function createManualOrderModal({ notify, navigate }) {
       ...catalogItems.map((item) => {
         const parts = [];
         if (item.expenseType) parts.push(item.expenseType);
-        if (item.availableInternalQuantity > 0) parts.push(`Estoque: ${item.availableInternalQuantity}`);
+        if (
+          item.availableInternalQuantity !== null &&
+          item.availableInternalQuantity !== undefined &&
+          item.availableInternalQuantity > 0
+        ) {
+          parts.push(`Estoque: ${item.availableInternalQuantity}`);
+        }
         if (item.referenceUnitPrice !== null && item.referenceUnitPrice !== undefined) {
           parts.push(`Ref. ${formatMoney(item.referenceUnitPrice)}`);
         }
@@ -291,23 +299,32 @@ export function createManualOrderModal({ notify, navigate }) {
       return;
     }
     const seq = ++lookupSeq;
-    const [catalogRes, suppliersRes] = await Promise.allSettled([api.listCatalog(), api.listSuppliers()]);
+    const privileged = isPrivilegedSession(getCurrentSession());
+    const requests = [api.listCatalog()];
+    if (privileged) {
+      requests.push(api.listSuppliers());
+    }
+    const results = await Promise.allSettled(requests);
+    const catalogRes = results[0];
+    const suppliersRes = privileged ? results[1] : { status: "fulfilled", value: [] };
     if (seq !== lookupSeq) return;
     catalogItems = catalogRes.status === "fulfilled" && Array.isArray(catalogRes.value) ? catalogRes.value : [];
     suppliers = suppliersRes.status === "fulfilled" && Array.isArray(suppliersRes.value) ? suppliersRes.value : [];
-    if (catalogRes.status === "fulfilled" || suppliersRes.status === "fulfilled") {
+    if (catalogRes.status === "fulfilled" || (privileged && suppliersRes.status === "fulfilled")) {
       lookupsLoadedForToken = sessionKey;
     }
     const lookupErrors = [];
     if (catalogRes.status === "rejected" && catalogRes.reason?.status !== 401) {
       lookupErrors.push(`catálogo (${catalogRes.reason?.message || "erro"})`);
     }
-    if (suppliersRes.status === "rejected" && suppliersRes.reason?.status !== 401) {
+    if (privileged && suppliersRes.status === "rejected" && suppliersRes.reason?.status !== 401) {
       lookupErrors.push(`fornecedores (${suppliersRes.reason?.message || "erro"})`);
     }
     if (lookupErrors.length) {
       notify(`Não foi possível carregar dados auxiliares: ${lookupErrors.join(", ")}.`, "warn");
     }
+    supplierSelect.closest?.(".field")?.classList.toggle("hidden", !privileged);
+    supplierHint.classList.toggle("hidden", !privileged || !supplierSelect.value);
     renderLookupOptions();
   }
 

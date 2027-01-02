@@ -86,15 +86,20 @@ public class OrderController {
                         request.completionTokens(),
                         request.estimatedCostUsd(),
                         request.beneficiaryTeam());
+        boolean privilegedRead = jwtClaimExtractor.hasPrivilegedReadAccess(authentication);
         try {
             OrderService.CreateOrderResult result =
                     orderService.createOrder(idempotencyKey, boundRequest);
             HttpStatus status = result.created() ? HttpStatus.CREATED : HttpStatus.OK;
-            return ResponseEntity.status(status).body(OrderResponse.from(result.order()));
+            OrderResponse body = OrderResponse.from(result.order());
+            return ResponseEntity.status(status)
+                    .body(privilegedRead ? body : body.redactForOperational());
         } catch (DataIntegrityViolationException ex) {
             OrderService.CreateOrderResult replay =
                     orderService.createOrder(idempotencyKey, boundRequest);
-            return ResponseEntity.status(HttpStatus.OK).body(OrderResponse.from(replay.order()));
+            OrderResponse body = OrderResponse.from(replay.order());
+            return ResponseEntity.status(HttpStatus.OK)
+                    .body(privilegedRead ? body : body.redactForOperational());
         }
     }
 
@@ -113,7 +118,8 @@ public class OrderController {
             return OrderResponse.from(orderService.findById(id));
         }
         String requester = jwtClaimExtractor.extractSubject(authentication.getToken());
-        return OrderResponse.from(orderService.findByIdForRequester(id, requester));
+        return OrderResponse.from(orderService.findByIdForRequester(id, requester))
+                .redactForOperational();
     }
 
     @GetMapping
@@ -138,6 +144,7 @@ public class OrderController {
         String requester = jwtClaimExtractor.extractSubject(authentication.getToken());
         return orderService.findAllByRequester(requester, status, limit, page).stream()
                 .map(OrderResponse::from)
+                .map(OrderResponse::redactForOperational)
                 .toList();
     }
 }

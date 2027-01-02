@@ -61,8 +61,10 @@ class CatalogAndSupplierLookupIntegrationTest extends AbstractPostgresIntegratio
                         .andExpect(jsonPath("$[0].billingCycle").isString())
                         .andExpect(jsonPath("$[0].dataClassification").isString())
                         .andExpect(jsonPath("$[0].sanctioned").isBoolean())
-                        .andExpect(jsonPath("$[0].availableInternalQuantity").isNumber())
-                        .andExpect(jsonPath("$[0].activeQuotesCount").isNumber())
+                        .andExpect(jsonPath("$[0].availableInternalQuantity").doesNotExist())
+                        .andExpect(jsonPath("$[0].activeQuotesCount").doesNotExist())
+                        .andExpect(jsonPath("$[0].referenceUnitPrice").doesNotExist())
+                        .andExpect(jsonPath("$[0].expenseType").doesNotExist())
                         .andReturn()
                         .getResponse()
                         .getContentAsString();
@@ -78,13 +80,13 @@ class CatalogAndSupplierLookupIntegrationTest extends AbstractPostgresIntegratio
                                 .with(
                                         jwt().jwt(
                                                         j ->
-                                                                j.subject("alice")
+                                                                j.subject("coord")
                                                                         .claim(
                                                                                 "department_id",
                                                                                 "TI"))
                                                 .authorities(
                                                         new SimpleGrantedAuthority(
-                                                                "ROLE_EMPLOYEE"))))
+                                                                "ROLE_IT_COORDINATOR"))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$", hasSize(greaterThan(0))))
                 .andExpect(jsonPath("$[0].itemName").isString())
@@ -94,19 +96,34 @@ class CatalogAndSupplierLookupIntegrationTest extends AbstractPostgresIntegratio
 
     @Test
     void returnsSeededSuppliersWithStatusAndSearchFilters() throws Exception {
+        // Operational user receives 403 on GET /api/suppliers (RN-28)
+        mockMvc.perform(
+                        get("/api/suppliers")
+                                .with(
+                                        jwt().jwt(
+                                                        j ->
+                                                                j.subject("alice")
+                                                                        .claim(
+                                                                                "department_id",
+                                                                                "TI"))
+                                                .authorities(
+                                                        new SimpleGrantedAuthority(
+                                                                "ROLE_EMPLOYEE"))))
+                .andExpect(status().isForbidden());
+
         String allBody =
                 mockMvc.perform(
                                 get("/api/suppliers")
                                         .with(
                                                 jwt().jwt(
                                                                 j ->
-                                                                        j.subject("alice")
+                                                                        j.subject("coord")
                                                                                 .claim(
                                                                                         "department_id",
                                                                                         "TI"))
                                                         .authorities(
                                                                 new SimpleGrantedAuthority(
-                                                                        "ROLE_EMPLOYEE"))))
+                                                                        "ROLE_IT_COORDINATOR"))))
                         .andExpect(status().isOk())
                         .andExpect(jsonPath("$.length()").value(greaterThan(0)))
                         .andExpect(jsonPath("$[0].id").isNumber())
@@ -133,13 +150,13 @@ class CatalogAndSupplierLookupIntegrationTest extends AbstractPostgresIntegratio
                                         .with(
                                                 jwt().jwt(
                                                                 j ->
-                                                                        j.subject("alice")
+                                                                        j.subject("coord")
                                                                                 .claim(
                                                                                         "department_id",
                                                                                         "TI"))
                                                         .authorities(
                                                                 new SimpleGrantedAuthority(
-                                                                        "ROLE_EMPLOYEE"))))
+                                                                        "ROLE_IT_COORDINATOR"))))
                         .andExpect(status().isOk())
                         .andExpect(jsonPath("$.length()").value(greaterThan(0)))
                         .andReturn()
@@ -158,13 +175,13 @@ class CatalogAndSupplierLookupIntegrationTest extends AbstractPostgresIntegratio
                                         .with(
                                                 jwt().jwt(
                                                                 j ->
-                                                                        j.subject("alice")
+                                                                        j.subject("coord")
                                                                                 .claim(
                                                                                         "department_id",
                                                                                         "TI"))
                                                         .authorities(
                                                                 new SimpleGrantedAuthority(
-                                                                        "ROLE_EMPLOYEE"))))
+                                                                        "ROLE_IT_COORDINATOR"))))
                         .andExpect(status().isOk())
                         .andExpect(jsonPath("$.length()").value(greaterThan(0)))
                         .andReturn()

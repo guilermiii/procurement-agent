@@ -41,11 +41,11 @@ public class AuditController {
     @GetMapping
     @Operation(
             summary = "Listar logs de auditoria",
-            description =
-                    "Usuarios comuns veem apenas proprios registros; papeis privilegiados tem visao global (RN-16).")
+            description = "Restrito a papeis privilegiados (403 para perfil operacional — RN-28).")
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "Lista paginada de auditoria"),
-        @ApiResponse(responseCode = "401", description = "JWT ausente ou invalido")
+        @ApiResponse(responseCode = "401", description = "JWT ausente ou invalido"),
+        @ApiResponse(responseCode = "403", description = "Papel sem acesso a auditoria")
     })
     public List<AuditLogResponse> listAll(
             @RequestParam(defaultValue = "" + PaginationSupport.DEFAULT_LIST_LIMIT) int limit,
@@ -63,11 +63,11 @@ public class AuditController {
     @GetMapping("/orders/{orderId}")
     @Operation(
             summary = "Listar trilha de auditoria de um pedido",
-            description =
-                    "Aplica Anti-IDOR retornando 404 para pedidos de terceiros em usuarios comuns.")
+            description = "Restrito a papeis privilegiados (403 para perfil operacional — RN-28).")
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "Historico de auditoria do pedido"),
         @ApiResponse(responseCode = "401", description = "JWT ausente ou invalido"),
+        @ApiResponse(responseCode = "403", description = "Papel sem acesso a auditoria"),
         @ApiResponse(responseCode = "404", description = "Pedido nao encontrado")
     })
     public List<AuditLogResponse> listByOrder(

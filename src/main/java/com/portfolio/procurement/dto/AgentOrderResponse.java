@@ -8,6 +8,7 @@ import com.portfolio.procurement.model.AgentResponseMode;
 import com.portfolio.procurement.model.ApproverRole;
 import com.portfolio.procurement.model.ExpenseType;
 import com.portfolio.procurement.model.OrderStatus;
+import com.portfolio.procurement.security.OperationalRedactionSupport;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.UUID;
@@ -247,6 +248,33 @@ public record AgentOrderResponse(
                 catalogOptions,
                 orderSummaries,
                 budgetSummaries,
+                confirmationPreview,
+                promptTokens,
+                completionTokens,
+                estimatedCostUsd);
+    }
+
+    public AgentOrderResponse redactForOperational() {
+        List<CatalogLookupResponse> redactedCatalog =
+                catalogOptions.stream().map(CatalogLookupResponse::redactForOperational).toList();
+        String redactedJustification =
+                OperationalRedactionSupport.redactRejectionReason(ruleTriggered, justification);
+        return new AgentOrderResponse(
+                idempotencyKey,
+                conversationId,
+                responseMode,
+                purchaseOrderId,
+                status,
+                expenseType,
+                totalAmount,
+                requiredApproverRole,
+                ruleTriggered,
+                beneficiaryTeam,
+                redactedJustification,
+                quickReplies,
+                redactedCatalog,
+                orderSummaries,
+                List.of(),
                 confirmationPreview,
                 promptTokens,
                 completionTokens,

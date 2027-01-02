@@ -1598,12 +1598,12 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator("#suppliers-view")).toContainText("CRM PII");
   });
 
-  test("10b. Suppliers & Catalog hides mutation controls for ROLE_EMPLOYEE (UX) with read-only guidance", async ({
+  test("10b. Suppliers & Catalog hides mutation controls for ROLE_IT_COORDINATOR (UX) with read-only guidance", async ({
     page,
   }) => {
-    const EMP_JWT = makeJwt({
-      sub: "alice",
-      roles: ["ROLE_EMPLOYEE"],
+    const COORD_JWT = makeJwt({
+      sub: "coord-alice",
+      roles: ["ROLE_IT_COORDINATOR"],
       department_id: "TI",
       exp: Math.floor(Date.now() / 1000) + 3600,
     });
@@ -1652,7 +1652,7 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     );
 
     await page.goto("/#suppliers");
-    await connectSession(page, EMP_JWT);
+    await connectSession(page, COORD_JWT);
 
     await expect(page.locator("#suppliers-view")).toContainText("Modo consulta");
     await expect(page.locator("#suppliers-view")).toContainText("Notebook Dell");
@@ -4648,5 +4648,133 @@ test.describe("Procurement Agent Minimalist Frontend E2E", () => {
     await expect(page.locator("#app-root")).toContainText("Gestor de TI");
     await expect(page.locator("#app-root")).toContainText("Aviso prévio de alçada");
     await expect(page.locator("#app-root")).toContainText("Coordenador de TI (IT_COORDINATOR)");
+  });
+
+  test("PROCU-58: operational user sees only request flow, blocks management routes/APIs, and omits null badges", async ({
+    page,
+  }) => {
+    const forbiddenCalls = [];
+    page.on("request", (req) => {
+      const url = req.url();
+      if (
+        url.includes("/api/budgets") ||
+        url.includes("/api/inventory") ||
+        url.includes("/api/suppliers") ||
+        url.includes("/api/audit")
+      ) {
+        forbiddenCalls.push(url);
+      }
+    });
+
+    await page.route("**/api/auth/me", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          authenticated: true,
+          sub: "emp-ti",
+          displayName: "Suporte N1",
+          email: "n1@corp.local",
+          provider: "GITHUB",
+          departmentId: "TI",
+          roles: ["ROLE_EMPLOYEE"],
+          primaryRole: "EMPLOYEE",
+          expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+        }),
+      }),
+    );
+    await page.route("**/api/agent/conversations*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+    );
+    await page.route("**/api/catalog*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([
+          {
+            id: 1,
+            itemName: "Monitor 27 polegadas",
+            category: "HARDWARE",
+            capabilityKey: "hardware_monitor",
+            billingCycle: "ONE_TIME",
+            dataClassification: "INTERNAL",
+            sanctioned: true,
+            referenceUnitPrice: null,
+            expenseType: null,
+            availableInternalQuantity: null,
+            activeQuotesCount: null,
+          },
+        ]),
+      }),
+    );
+    await page.route("**/api/orders/101", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          id: 101,
+          requester: "emp-ti",
+          department: "TI",
+          itemName: "Monitor 27 polegadas",
+          quantity: 1,
+          totalAmount: 1800,
+          expenseType: "CAPEX",
+          status: "PENDING_APPROVAL",
+          requiredApproverRole: "IT_COORDINATOR",
+          budgetState: "RESERVED",
+          ruleTriggered: "COORDINATOR_APPROVAL_UP_TO_2000",
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        }),
+      }),
+    );
+    await page.route("**/api/orders*", (route) => {
+      if (route.request().url().endsWith("/101")) return route.continue();
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([
+          {
+            id: 101,
+            requester: "emp-ti",
+            department: "TI",
+            itemName: "Monitor 27 polegadas",
+            quantity: 1,
+            totalAmount: 1800,
+            expenseType: "CAPEX",
+            status: "PENDING_APPROVAL",
+            requiredApproverRole: "IT_COORDINATOR",
+            budgetState: "RESERVED",
+            ruleTriggered: "COORDINATOR_APPROVAL_UP_TO_2000",
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          },
+        ]),
+      });
+    });
+
+    // Attempting #resources redirects to #assistant without calling management APIs
+    await page.goto("/#resources");
+    await expect(page).toHaveURL(ASSISTANT_HASH_RE);
+    await expect(page.locator('.nav-btn[data-view="approvals"]')).toBeHidden();
+    await expect(page.locator('.nav-btn[data-view="resources"]')).toBeHidden();
+    await expect(page.locator('.nav-btn[data-view="suppliers"]')).toBeHidden();
+    await expect(page.locator('.nav-btn[data-view="audit"]')).toBeHidden();
+    await expect(page.locator("#banner")).toContainText("Área gerencial restrita");
+
+    // Own order drawer skips /api/audit/orders/* and omits audit link, and manual order modal skips /api/suppliers
+    await page.click('.nav-btn[data-view="orders"]');
+    await page.locator("#orders-manual-btn").click();
+    await page.locator("#manual-order-dialog[open]").waitFor({ state: "visible" });
+    await page.locator("#direct-item").fill("Monitor 27 polegadas");
+    await page.locator("#direct-item").dispatchEvent("input");
+    await expect(page.locator("#manual-order-dialog")).not.toContainText("Sem estoque interno");
+    await page.keyboard.press("Escape");
+
+    await page.locator("table tbody tr").first().click();
+    await page.locator("#order-drawer[open]").waitFor({ state: "visible" });
+    await expect(page.locator("#order-drawer")).not.toContainText("Ver trilha de auditoria");
+
+    expect(forbiddenCalls).toEqual([]);
   });
 });

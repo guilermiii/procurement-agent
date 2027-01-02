@@ -94,17 +94,9 @@ class ReadScopingAndHeadersIntegrationTest extends AbstractPostgresIntegrationTe
                         .andExpect(jsonPath("$.id").value(bobOrderId));
             }
 
-            // GET /api/audit: regular user sees only own audit entries
-            String aliceAuditBody =
-                    mockMvc.perform(get("/api/audit").header("Authorization", aliceUpperBearer))
-                            .andExpect(status().isOk())
-                            .andReturn()
-                            .getResponse()
-                            .getContentAsString();
-            JsonNode aliceAudits = objectMapper.readTree(aliceAuditBody);
-            assertThat(aliceAudits).isNotEmpty();
-            assertThat(aliceAudits)
-                    .allSatisfy(n -> assertThat(n.get("requester").asText()).isEqualTo(aliceSub));
+            // GET /api/audit: operational user receives 403 (RN-28)
+            mockMvc.perform(get("/api/audit").header("Authorization", aliceUpperBearer))
+                    .andExpect(status().isForbidden());
 
             // Privileged role sees both Alice and Bob audit entries
             String directorAuditBody =
@@ -118,19 +110,19 @@ class ReadScopingAndHeadersIntegrationTest extends AbstractPostgresIntegrationTe
                     .extracting(n -> n.get("requester").asText())
                     .contains(aliceSub, bobSub);
 
-            // GET /api/audit/orders/{orderId}: Anti-IDOR 404 for other user's order and unknown ID
+            // GET /api/audit/orders/{orderId}: 403 for operational user, 200 for privileged
             mockMvc.perform(
                             get("/api/audit/orders/" + aliceOrderId)
                                     .header("Authorization", aliceUpperBearer))
-                    .andExpect(status().isOk());
+                    .andExpect(status().isForbidden());
 
             mockMvc.perform(
                             get("/api/audit/orders/" + bobOrderId)
                                     .header("Authorization", aliceBearer))
-                    .andExpect(status().isNotFound());
+                    .andExpect(status().isForbidden());
 
             mockMvc.perform(get("/api/audit/orders/999999999").header("Authorization", aliceBearer))
-                    .andExpect(status().isNotFound());
+                    .andExpect(status().isForbidden());
 
             mockMvc.perform(
                             get("/api/audit/orders/" + bobOrderId)
@@ -169,17 +161,15 @@ class ReadScopingAndHeadersIntegrationTest extends AbstractPostgresIntegrationTe
         String managerTi = "Bearer " + TestJwtHelper.token("mgr-ti", "TI", List.of("IT_MANAGER"));
         String opsTi = "Bearer " + TestJwtHelper.token("ops-ti", "TI", List.of("OPS"));
 
-        // Default (omitted) uses JWT department_id
+        // Operational user receives 403 on all budget queries (RN-28)
         mockMvc.perform(get("/api/budgets").header("Authorization", employeeTi))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$[0].department").value("TI"));
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.title").value("Forbidden"));
 
-        // Matching department (case-insensitive) succeeds
         mockMvc.perform(get("/api/budgets?department=ti").header("Authorization", employeeTi))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$[0].department").value("TI"));
+                .andExpect(status().isForbidden());
 
-        // Different department is forbidden (403)
         mockMvc.perform(
                         get("/api/budgets?department=FINANCEIRO")
                                 .header("Authorization", employeeTi))
@@ -208,7 +198,9 @@ class ReadScopingAndHeadersIntegrationTest extends AbstractPostgresIntegrationTe
                 "Bearer " + TestJwtHelper.token("inv-fin-adm", "Financeiro", List.of("ADMIN"));
 
         mockMvc.perform(get("/api/inventory").header("Authorization", tiEmployee))
-                .andExpect(status().isOk());
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.title").value("Forbidden"));
 
         mockMvc.perform(get("/api/inventory").header("Authorization", finEmployee))
                 .andExpect(status().isForbidden())

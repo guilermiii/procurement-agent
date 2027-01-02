@@ -6,6 +6,7 @@ import {
   describeItemCategory,
   describeOrderStatus,
   describeRuleTriggered,
+  isPrivilegedSession,
 } from "../domain.js";
 import { el, formatMoney, notificationTypeForStatus, statusBadge, unauthorizedEmptyState } from "../ui/dom.js";
 
@@ -1006,12 +1007,22 @@ export async function renderAssistantView(root, notify, onOpenSession, options =
             ]),
             el("div", { class: "chat-struct-card-row" }, [
               el("span", { text: catDesc.label }),
-              el("span", { class: "tabular-nums", text: formatMoney(opt.referenceUnitPrice) }),
+              opt.referenceUnitPrice !== null && opt.referenceUnitPrice !== undefined
+                ? el("span", { class: "tabular-nums", text: formatMoney(opt.referenceUnitPrice) })
+                : null,
             ]),
-            el("div", { class: "chat-struct-card-row" }, [
-              el("span", { class: "tabular-nums", text: `Estoque: ${opt.availableInternalQuantity ?? 0}` }),
-              el("span", { class: "tabular-nums", text: `Cotações ativas: ${opt.activeQuotesCount ?? 0}` }),
-            ]),
+            opt.availableInternalQuantity !== null && opt.availableInternalQuantity !== undefined
+              ? el("div", { class: "chat-struct-card-row" }, [
+                  el("span", { class: "tabular-nums", text: `Estoque: ${opt.availableInternalQuantity}` }),
+                  opt.activeQuotesCount !== null && opt.activeQuotesCount !== undefined
+                    ? el("span", { class: "tabular-nums", text: `Cotações ativas: ${opt.activeQuotesCount}` })
+                    : null,
+                ])
+              : opt.activeQuotesCount !== null && opt.activeQuotesCount !== undefined
+                ? el("div", { class: "chat-struct-card-row" }, [
+                    el("span", { class: "tabular-nums", text: `Cotações ativas: ${opt.activeQuotesCount}` }),
+                  ])
+                : null,
           ]);
         }),
       ),
@@ -1059,11 +1070,13 @@ export async function renderAssistantView(root, notify, onOpenSession, options =
           el("div", { class: "chat-struct-card" }, [
             el("div", { class: "chat-struct-card-header" }, [
               o.id != null
-                ? el("a", {
-                    class: "mono tabular-nums",
-                    href: `#audit?orderId=${encodeURIComponent(o.id)}`,
-                    text: `#${o.id}`,
-                  })
+                ? isPrivilegedSession(getCurrentSession())
+                  ? el("a", {
+                      class: "mono tabular-nums",
+                      href: `#audit?orderId=${encodeURIComponent(o.id)}`,
+                      text: `#${o.id}`,
+                    })
+                  : el("span", { class: "mono tabular-nums", text: `#${o.id}` })
                 : el("span", { text: "-" }),
               statusBadge(o.status),
             ]),
@@ -1215,7 +1228,7 @@ export async function renderAssistantView(root, notify, onOpenSession, options =
   }
 
   async function loadOptionalBudgetImpact(preview, budgetHost) {
-    if (!preview?.expenseType) return;
+    if (!preview?.expenseType || !isPrivilegedSession(getCurrentSession())) return;
     const seq = ++artifactBudgetSeq;
     try {
       const budgets = await api.listBudgets(derivedDepartment || undefined);
@@ -1414,7 +1427,7 @@ export async function renderAssistantView(root, notify, onOpenSession, options =
             class: "muted",
             text: `${preview.quantity}x ${preview.itemName} • Total ${formatMoney(confirmed.totalAmount)}`,
           }),
-          confirmed.purchaseOrderId != null
+          confirmed.purchaseOrderId != null && isPrivilegedSession(getCurrentSession())
             ? el("a", {
                 class: "btn btn-secondary btn-sm btn-link",
                 href: `#audit?orderId=${encodeURIComponent(confirmed.purchaseOrderId)}`,
@@ -1539,11 +1552,16 @@ export async function renderAssistantView(root, notify, onOpenSession, options =
         el("span", { class: modeBadgeClass, text: modeDesc.label }),
         resp.status ? statusBadge(resp.status) : null,
         resp.purchaseOrderId != null
-          ? el("a", {
-              class: "badge badge-neutral mono tabular-nums",
-              href: `#audit?orderId=${encodeURIComponent(resp.purchaseOrderId)}`,
-              text: `Pedido #${resp.purchaseOrderId}`,
-            })
+          ? isPrivilegedSession(getCurrentSession())
+            ? el("a", {
+                class: "badge badge-neutral mono tabular-nums",
+                href: `#audit?orderId=${encodeURIComponent(resp.purchaseOrderId)}`,
+                text: `Pedido #${resp.purchaseOrderId}`,
+              })
+            : el("span", {
+                class: "badge badge-neutral mono tabular-nums",
+                text: `Pedido #${resp.purchaseOrderId}`,
+              })
           : null,
         resp.beneficiaryTeam
           ? el("span", { class: "badge badge-neutral", text: `Time: ${resp.beneficiaryTeam}` })

@@ -160,11 +160,21 @@ class CatalogInclusionRequestIntegrationTest extends AbstractPostgresIntegration
                 .andExpect(jsonPath("$.status").value("REJECTED"))
                 .andExpect(jsonPath("$.ruleTriggered").exists());
 
-        // Verify catalog item exists with 0 activeQuotesCount
+        // Verify catalog item exists with redacted fields for operational user (RN-30)
         mockMvc.perform(
                         get("/api/catalog")
                                 .param("q", uniqueItem)
                                 .header("Authorization", employeeBearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].id").value(catalogItemId))
+                .andExpect(jsonPath("$[0].activeQuotesCount").doesNotExist())
+                .andExpect(jsonPath("$[0].referenceUnitPrice").doesNotExist());
+
+        // Privileged role sees exact 0 activeQuotesCount
+        mockMvc.perform(
+                        get("/api/catalog")
+                                .param("q", uniqueItem)
+                                .header("Authorization", directorBearer))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].id").value(catalogItemId))
                 .andExpect(jsonPath("$[0].activeQuotesCount").value(0));

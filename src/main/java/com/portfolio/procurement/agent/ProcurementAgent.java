@@ -383,7 +383,27 @@ public final class ProcurementAgent {
                 message,
                 conversationId,
                 requireConfirmationPreview,
-                AgentStepListener.NOOP);
+                AgentStepListener.NOOP,
+                false);
+    }
+
+    public AgentOrderResponse handleRequest(
+            String idempotencyKey,
+            String requester,
+            String department,
+            String message,
+            UUID conversationId,
+            boolean requireConfirmationPreview,
+            boolean privilegedRead) {
+        return handleRequest(
+                idempotencyKey,
+                requester,
+                department,
+                message,
+                conversationId,
+                requireConfirmationPreview,
+                AgentStepListener.NOOP,
+                privilegedRead);
     }
 
     public AgentOrderResponse handleRequest(
@@ -394,6 +414,26 @@ public final class ProcurementAgent {
             UUID conversationId,
             boolean requireConfirmationPreview,
             AgentStepListener stepListener) {
+        return handleRequest(
+                idempotencyKey,
+                requester,
+                department,
+                message,
+                conversationId,
+                requireConfirmationPreview,
+                stepListener,
+                false);
+    }
+
+    public AgentOrderResponse handleRequest(
+            String idempotencyKey,
+            String requester,
+            String department,
+            String message,
+            UUID conversationId,
+            boolean requireConfirmationPreview,
+            AgentStepListener stepListener,
+            boolean privilegedRead) {
         AgentStepListener listener = stepListener != null ? stepListener : AgentStepListener.NOOP;
         String effectiveDepartment =
                 department != null && !department.isBlank() ? department.trim() : "TI";
@@ -416,7 +456,8 @@ public final class ProcurementAgent {
         if (existing.isPresent()) {
             listener.onStep(
                     "REPLAYING_RESPONSE", "Recuperando resposta idempotente...", "IN_PROGRESS");
-            AgentOrderResponse replayed = replayExistingResponse(idempotencyKey, existing.get());
+            AgentOrderResponse replayed =
+                    replayExistingResponse(idempotencyKey, existing.get(), privilegedRead);
             listener.onStep("COMPLETED", "Processamento concluído.", "COMPLETED");
             return replayed;
         }
@@ -449,9 +490,10 @@ public final class ProcurementAgent {
                                 requestHash,
                                 conversationId,
                                 history,
-                                listener);
+                                listener,
+                                privilegedRead);
                 listener.onStep("COMPLETED", "Processamento concluído.", "COMPLETED");
-                return queryResp;
+                return privilegedRead ? queryResp : queryResp.redactForOperational();
             }
 
             AgentOrderResponse txResp =
@@ -465,9 +507,10 @@ public final class ProcurementAgent {
                             conversationId,
                             history,
                             requireConfirmationPreview,
-                            listener);
+                            listener,
+                            privilegedRead);
             listener.onStep("COMPLETED", "Processamento concluído.", "COMPLETED");
-            return txResp;
+            return privilegedRead ? txResp : txResp.redactForOperational();
         } finally {
             if (lockAcquired) {
                 conversationService.releaseTurnLock(conversationId, idempotencyKey);
@@ -480,6 +523,15 @@ public final class ProcurementAgent {
             String requester,
             String department,
             AgentOrderConfirmRequest request) {
+        return confirmOrder(idempotencyKey, requester, department, request, false);
+    }
+
+    public AgentOrderResponse confirmOrder(
+            String idempotencyKey,
+            String requester,
+            String department,
+            AgentOrderConfirmRequest request,
+            boolean privilegedRead) {
         String effectiveDepartment =
                 department != null && !department.isBlank() ? department.trim() : "TI";
         String requestHash =
@@ -488,7 +540,7 @@ public final class ProcurementAgent {
         Optional<IdempotencyKeyRecord> existing =
                 idempotencyService.findAndValidate(idempotencyKey, requestHash);
         if (existing.isPresent()) {
-            return replayExistingResponse(idempotencyKey, existing.get());
+            return replayExistingResponse(idempotencyKey, existing.get(), privilegedRead);
         }
 
         UUID conversationId = request.conversationId();
@@ -576,7 +628,8 @@ public final class ProcurementAgent {
                             buildDeterministicQuickReplies(
                                     AgentResponseMode.TRANSACTION,
                                     po.getStatus(),
-                                    new TurnContextCollector()),
+                                    new TurnContextCollector(),
+                                    privilegedRead),
                             List.of(),
                             List.of(),
                             List.of(),
@@ -608,7 +661,7 @@ public final class ProcurementAgent {
                 Optional<IdempotencyKeyRecord> winner =
                         idempotencyService.findAndValidate(idempotencyKey, requestHash);
                 if (winner.isPresent() && winner.get().getResponsePayload() != null) {
-                    return replayExistingResponse(idempotencyKey, winner.get());
+                    return replayExistingResponse(idempotencyKey, winner.get(), privilegedRead);
                 }
             }
 
@@ -618,7 +671,7 @@ public final class ProcurementAgent {
                     po.getId(),
                     po.getStatus().name(),
                     result.created());
-            return confirmedResponse;
+            return privilegedRead ? confirmedResponse : confirmedResponse.redactForOperational();
         } finally {
             if (lockAcquired) {
                 conversationService.releaseTurnLock(conversationId, idempotencyKey);
@@ -634,7 +687,8 @@ public final class ProcurementAgent {
             String requestHash,
             UUID conversationId,
             List<AgentMessage> history,
-            AgentStepListener listener) {
+            AgentStepListener listener,
+            boolean privilegedRead) {
         TurnContextCollector turnCollector = new TurnContextCollector(listener);
         listener.onStep(
                 "EXECUTING_AGENT", "Processando consulta com o assistente...", "IN_PROGRESS");
@@ -647,7 +701,9 @@ public final class ProcurementAgent {
                         ProcurementTools.CTX_DEPARTMENT,
                         effectiveDepartment,
                         ProcurementTools.CTX_TURN_COLLECTOR,
-                        turnCollector);
+                        turnCollector,
+                        ProcurementTools.CTX_PRIVILEGED_READ,
+                        privilegedRead);
 
         List<Message> queryMessages =
                 buildConversationMessages(
@@ -659,7 +715,8 @@ public final class ProcurementAgent {
                         .prompt()
                         .system(systemPrompt)
                         .messages(queryMessages)
-                        .toolCallbacks(resolveReadOnlyToolCallbacks())
+                        .toolCallbacks(
+                                resolveToolCallbacks(AgentResponseMode.QUERY, privilegedRead))
                         .toolContext(queryToolContext)
                         .call()
                         .chatResponse();
@@ -671,7 +728,8 @@ public final class ProcurementAgent {
         BigDecimal cost = costTracker.estimateAndRecordCostUsd(promptTokens, completionTokens);
 
         List<QuickReplyOption> quickReplies =
-                buildDeterministicQuickReplies(AgentResponseMode.QUERY, null, turnCollector);
+                buildDeterministicQuickReplies(
+                        AgentResponseMode.QUERY, null, turnCollector, privilegedRead);
 
         AgentOrderResponse queryResponse =
                 new AgentOrderResponse(
@@ -734,7 +792,8 @@ public final class ProcurementAgent {
             UUID conversationId,
             List<AgentMessage> history,
             boolean requireConfirmationPreview,
-            AgentStepListener listener) {
+            AgentStepListener listener,
+            boolean privilegedRead) {
         listener.onStep("CHECKING_SCOPE", "Verificando escopo do departamento...", "IN_PROGRESS");
         DepartmentScopeGuard.ScopeEvaluation scopeEvaluation =
                 departmentScopeGuard.evaluate(effectiveDepartment, message);
@@ -746,7 +805,8 @@ public final class ProcurementAgent {
                     message,
                     requestHash,
                     scopeEvaluation,
-                    conversationId);
+                    conversationId,
+                    privilegedRead);
         }
         String beneficiaryTeam = scopeEvaluation.beneficiaryTeam();
         if (beneficiaryTeam == null && history != null && !history.isEmpty()) {
@@ -772,6 +832,7 @@ public final class ProcurementAgent {
         toolContext.put(
                 ProcurementTools.CTX_REQUIRE_CONFIRMATION_PREVIEW, requireConfirmationPreview);
         toolContext.put(ProcurementTools.CTX_IS_MULTI_TURN, history != null && !history.isEmpty());
+        toolContext.put(ProcurementTools.CTX_PRIVILEGED_READ, privilegedRead);
         if (beneficiaryTeam != null && !beneficiaryTeam.isBlank()) {
             toolContext.put(ProcurementTools.CTX_BENEFICIARY_TEAM, beneficiaryTeam);
         }
@@ -785,7 +846,8 @@ public final class ProcurementAgent {
                         .prompt()
                         .system(systemPrompt)
                         .messages(promptMessages)
-                        .tools(procurementTools)
+                        .toolCallbacks(
+                                resolveToolCallbacks(AgentResponseMode.TRANSACTION, privilegedRead))
                         .toolContext(toolContext)
                         .call()
                         .chatResponse();
@@ -889,7 +951,10 @@ public final class ProcurementAgent {
             PurchaseOrder po = createdOrder.get();
             List<QuickReplyOption> quickReplies =
                     buildDeterministicQuickReplies(
-                            AgentResponseMode.TRANSACTION, po.getStatus(), turnCollector);
+                            AgentResponseMode.TRANSACTION,
+                            po.getStatus(),
+                            turnCollector,
+                            privilegedRead);
             String resolvedBeneficiary =
                     po.getBeneficiaryTeam() != null ? po.getBeneficiaryTeam() : beneficiaryTeam;
             AgentOrderResponse agentResponse =
@@ -981,7 +1046,8 @@ public final class ProcurementAgent {
                         : AgentResponseMode.CLARIFICATION;
         String resolvedContent = deterministicReject ? policyRejection.reason() : content;
         List<QuickReplyOption> quickReplies =
-                buildDeterministicQuickReplies(resolvedMode, fallbackStatus, turnCollector);
+                buildDeterministicQuickReplies(
+                        resolvedMode, fallbackStatus, turnCollector, privilegedRead);
 
         AgentOrderResponse clarifyResponse =
                 new AgentOrderResponse(
@@ -1043,7 +1109,8 @@ public final class ProcurementAgent {
             String message,
             String requestHash,
             DepartmentScopeGuard.ScopeEvaluation scopeEvaluation,
-            UUID conversationId) {
+            UUID conversationId,
+            boolean privilegedRead) {
         String blockedDepartment = scopeEvaluation.blockedDepartment();
         String reason = scopeEvaluation.rejectionReason();
         String safeItemHint = buildSafeItemHint(message);
@@ -1087,7 +1154,8 @@ public final class ProcurementAgent {
                             buildDeterministicQuickReplies(
                                     AgentResponseMode.TRANSACTION,
                                     OrderStatus.REJECTED,
-                                    new TurnContextCollector()),
+                                    new TurnContextCollector(),
+                                    privilegedRead),
                             List.of(),
                             List.of(),
                             List.of(),
@@ -1135,7 +1203,8 @@ public final class ProcurementAgent {
                         buildDeterministicQuickReplies(
                                 AgentResponseMode.TRANSACTION,
                                 OrderStatus.REJECTED,
-                                new TurnContextCollector()),
+                                new TurnContextCollector(),
+                                privilegedRead),
                         List.of(),
                         List.of(),
                         List.of(),
@@ -1432,35 +1501,55 @@ public final class ProcurementAgent {
         return normalizedRemainder.trim();
     }
 
-    private ToolCallback[] resolveReadOnlyToolCallbacks() {
-        return Optional.ofNullable(procurementTools.readOnlyToolCallbacks())
+    private ToolCallback[] resolveToolCallbacks(AgentResponseMode mode, boolean privilegedRead) {
+        return Optional.ofNullable(procurementTools.toolCallbacksFor(mode, privilegedRead))
                 .orElseGet(
                         () ->
                                 Arrays.stream(ToolCallbacks.from(procurementTools))
                                         .filter(
                                                 cb -> {
                                                     String name = cb.getToolDefinition().name();
-                                                    return !ProcurementTools.SUBMIT_TOOL_NAME
-                                                                    .equals(name)
-                                                            && !ProcurementTools
-                                                                    .REPORT_POLICY_REJECTION_TOOL_NAME
-                                                                    .equals(name);
+                                                    if (mode == AgentResponseMode.QUERY
+                                                            && (ProcurementTools.SUBMIT_TOOL_NAME
+                                                                            .equals(name)
+                                                                    || ProcurementTools
+                                                                            .REPORT_POLICY_REJECTION_TOOL_NAME
+                                                                            .equals(name))) {
+                                                        return false;
+                                                    }
+                                                    if (!privilegedRead
+                                                            && (ProcurementTools
+                                                                            .GET_DEPARTMENT_BUDGETS_TOOL_NAME
+                                                                            .equals(name)
+                                                                    || ProcurementTools
+                                                                            .LIST_QUOTES_FOR_ITEM_TOOL_NAME
+                                                                            .equals(name))) {
+                                                        return false;
+                                                    }
+                                                    return true;
                                                 })
                                         .toArray(ToolCallback[]::new));
     }
 
     private static List<QuickReplyOption> buildDeterministicQuickReplies(
-            AgentResponseMode mode, OrderStatus status, TurnContextCollector collector) {
+            AgentResponseMode mode,
+            OrderStatus status,
+            TurnContextCollector collector,
+            boolean privilegedRead) {
         if (mode == AgentResponseMode.QUERY) {
-            return QuickReplyOption.sanitizeList(
-                    List.of(
-                            new QuickReplyOption(
-                                    "Consultar meu orçamento", "Qual meu orçamento disponível?"),
-                            new QuickReplyOption(
-                                    "Meus pedidos recentes", "Quais são meus pedidos recentes?"),
-                            new QuickReplyOption(
-                                    "Catálogo homologado",
-                                    "Quais itens estão homologados no catálogo?")));
+            List<QuickReplyOption> chips = new ArrayList<>();
+            if (privilegedRead) {
+                chips.add(
+                        new QuickReplyOption(
+                                "Consultar meu orçamento", "Qual meu orçamento disponível?"));
+            }
+            chips.add(
+                    new QuickReplyOption(
+                            "Meus pedidos recentes", "Quais são meus pedidos recentes?"));
+            chips.add(
+                    new QuickReplyOption(
+                            "Catálogo homologado", "Quais itens estão homologados no catálogo?"));
+            return QuickReplyOption.sanitizeList(chips);
         }
 
         if (mode == AgentResponseMode.CLARIFICATION) {
@@ -1493,33 +1582,44 @@ public final class ProcurementAgent {
                                     "Escolher " + itemName,
                                     "1 unidade de " + itemName + ", sem pressa"));
                 }
+                if (privilegedRead) {
+                    chips.add(
+                            new QuickReplyOption(
+                                    "Consultar meu orçamento", "Qual meu orçamento disponível?"));
+                }
+                return QuickReplyOption.sanitizeList(chips);
+            }
+            List<QuickReplyOption> chips = new ArrayList<>();
+            chips.add(
+                    new QuickReplyOption(
+                            "Ver softwares homologados",
+                            "Quais softwares SaaS estão homologados no catálogo?"));
+            chips.add(
+                    new QuickReplyOption(
+                            "Catálogo homologado", "Quais itens estão homologados no catálogo?"));
+            if (privilegedRead) {
                 chips.add(
                         new QuickReplyOption(
                                 "Consultar meu orçamento", "Qual meu orçamento disponível?"));
-                return QuickReplyOption.sanitizeList(chips);
             }
-            return QuickReplyOption.sanitizeList(
-                    List.of(
-                            new QuickReplyOption(
-                                    "Ver softwares homologados",
-                                    "Quais softwares SaaS estão homologados no catálogo?"),
-                            new QuickReplyOption(
-                                    "Catálogo homologado",
-                                    "Quais itens estão homologados no catálogo?"),
-                            new QuickReplyOption(
-                                    "Consultar meu orçamento", "Qual meu orçamento disponível?")));
+            return QuickReplyOption.sanitizeList(chips);
         }
 
         if (status == OrderStatus.REJECTED) {
-            return QuickReplyOption.sanitizeList(
-                    List.of(
-                            new QuickReplyOption(
-                                    "Ver alternativas homologadas",
-                                    "Quais alternativas homologadas existem no catálogo?"),
-                            new QuickReplyOption(
-                                    "Consultar meu orçamento", "Qual meu orçamento disponível?"),
-                            new QuickReplyOption(
-                                    "Meus pedidos recentes", "Quais são meus pedidos recentes?")));
+            List<QuickReplyOption> chips = new ArrayList<>();
+            chips.add(
+                    new QuickReplyOption(
+                            "Ver alternativas homologadas",
+                            "Quais alternativas homologadas existem no catálogo?"));
+            if (privilegedRead) {
+                chips.add(
+                        new QuickReplyOption(
+                                "Consultar meu orçamento", "Qual meu orçamento disponível?"));
+            }
+            chips.add(
+                    new QuickReplyOption(
+                            "Meus pedidos recentes", "Quais são meus pedidos recentes?"));
+            return QuickReplyOption.sanitizeList(chips);
         }
 
         return List.of();
@@ -2007,6 +2107,17 @@ public final class ProcurementAgent {
     }
 
     private AgentOrderResponse replayExistingResponse(
+            String idempotencyKey, IdempotencyKeyRecord record) {
+        return replayExistingResponse(idempotencyKey, record, false);
+    }
+
+    private AgentOrderResponse replayExistingResponse(
+            String idempotencyKey, IdempotencyKeyRecord record, boolean privilegedRead) {
+        AgentOrderResponse replayed = buildReplayResponse(idempotencyKey, record);
+        return privilegedRead ? replayed : replayed.redactForOperational();
+    }
+
+    private AgentOrderResponse buildReplayResponse(
             String idempotencyKey, IdempotencyKeyRecord record) {
         AgentOrderResponse saved = null;
         if (record.getResponsePayload() != null) {

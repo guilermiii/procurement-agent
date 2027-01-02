@@ -125,13 +125,14 @@ class AgentQueryModeIntegrationTest extends AbstractPostgresIntegrationTest {
                         .map((ToolCallback cb) -> cb.getToolDefinition().name())
                         .toList();
         assertThat(toolNames)
-                .contains(
-                        "searchCatalog",
-                        "checkInternalInventoryAndCatalog",
+                .contains("searchCatalog", "checkInternalInventoryAndCatalog", "listMyOrders")
+                .doesNotContain(
                         "listQuotesForItem",
                         "getDepartmentBudgets",
-                        "listMyOrders")
-                .doesNotContain("submitPurchaseOrder", "reportPolicyRejection");
+                        "submitPurchaseOrder",
+                        "reportPolicyRejection");
+        assertThat(body.quickReplies())
+                .noneMatch(qr -> qr.label().toLowerCase().contains("orçamento"));
 
         // Verify audit_logs entry
         List<AuditLog> requesterAudits =

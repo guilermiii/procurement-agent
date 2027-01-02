@@ -47,10 +47,12 @@ public class SupplierController {
     @GetMapping
     @Operation(
             summary = "Listar fornecedores",
-            description = "Filtra por termo e status com validade InfoSec calculada em UTC.")
+            description =
+                    "Filtra por termo e status com validade InfoSec calculada em UTC. Restrito a papeis privilegiados (RN-28).")
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "Fornecedores encontrados"),
-        @ApiResponse(responseCode = "401", description = "JWT ausente ou invalido")
+        @ApiResponse(responseCode = "401", description = "JWT ausente ou invalido"),
+        @ApiResponse(responseCode = "403", description = "Papel sem acesso a fornecedores")
     })
     public List<SupplierLookupResponse> listSuppliers(
             @RequestParam(required = false) String q,
@@ -99,10 +101,12 @@ public class SupplierController {
     @GetMapping("/{id}/quotes")
     @Operation(
             summary = "Listar cotacoes de um fornecedor",
-            description = "Calcula annualTcv e infosecEligible no backend em UTC.")
+            description =
+                    "Calcula annualTcv e infosecEligible no backend em UTC. Restrito a papeis privilegiados (RN-28).")
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "Cotacoes do fornecedor"),
         @ApiResponse(responseCode = "401", description = "JWT ausente ou invalido"),
+        @ApiResponse(responseCode = "403", description = "Papel sem acesso a cotacoes"),
         @ApiResponse(responseCode = "404", description = "Fornecedor nao encontrado")
     })
     public List<QuoteManagementResponse> listSupplierQuotes(@PathVariable Long id) {

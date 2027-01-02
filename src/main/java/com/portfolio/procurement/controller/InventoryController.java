@@ -37,12 +37,11 @@ public class InventoryController {
     @GetMapping
     @Operation(
             summary = "Listar estoque interno e pool de licencas SaaS",
-            description =
-                    "Usuarios nao privilegiados fora de TI recebem 403 Forbidden (RN-01, RN-03).")
+            description = "Restrito a papeis privilegiados (403 para perfil operacional — RN-28).")
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "Lotes paginados de estoque"),
         @ApiResponse(responseCode = "401", description = "JWT ausente ou invalido"),
-        @ApiResponse(responseCode = "403", description = "Departamento sem acesso ao estoque de TI")
+        @ApiResponse(responseCode = "403", description = "Papel sem acesso ao estoque gerencial")
     })
     public List<InventoryResponse> listAll(
             @RequestParam(defaultValue = "" + PaginationSupport.DEFAULT_LIST_LIMIT) int limit,
